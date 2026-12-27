@@ -46,7 +46,7 @@ import {
   classifyStructuredError,
 } from '../mcp/browser-errors.mjs';
 import { createArtifactBridge, CLOUD_PLACEHOLDER_ERROR_CODE } from '../mcp/artifact-bridge.mjs';
-import { computeDesktopBusinessFingerprint } from '../mcp/cross-lane-guard.mjs';
+import { computeDesktopBusinessFingerprint, DirtyEditLedger } from '../mcp/cross-lane-guard.mjs';
 import { STATE_CYCLE_DETECTED } from '../mcp/state-graph.mjs';
 import { TOOL_NAMES, LITE_TOOL_NAMES } from '../mcp/catalog.mjs';
 import { saveCase } from '../mcp/test-cases.mjs';
@@ -64,6 +64,7 @@ const {
   buildDesktopAfterState,
   getServerStateGraph,
   getServerTaintLedger,
+  resolveModalDocumentOwnerKey,
   handleRequest,
 } = await import('../mcp/server.mjs');
 
@@ -298,13 +299,15 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     if ($st -and $st.mutateOn -eq 'find') {
       $script:sentOnce = $true
     }
-    [Console]::WriteLine((@{
+    $findOut = @{
       id = $id
       ok = $true
       action = 'find'
       results = $hitList
       windowObservation = @{ hwnd = $qHwnd; title = $findTitle; processId = $findPid }
-    } | ConvertTo-Json -Depth 20 -Compress))
+    }
+    if ($st -and $null -ne $st.findScannedNodes) { $findOut.scannedNodes = [int]$st.findScannedNodes }
+    [Console]::WriteLine(($findOut | ConvertTo-Json -Depth 20 -Compress))
     continue
   }
 
@@ -343,15 +346,53 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     continue
   }
 
+  if ($action -eq 'ocr') {
+    $ocrMatches = New-Object System.Collections.ArrayList
+    if ($st -and $null -ne $st.ocrMatched) {
+      foreach ($m in @($st.ocrMatched)) { if ($null -ne $m) { [void]$ocrMatches.Add($m) } }
+    }
+    $ocrLines = New-Object System.Collections.ArrayList
+    if ($st -and $null -ne $st.ocrLines) {
+      foreach ($ln in @($st.ocrLines)) { if ($null -ne $ln) { [void]$ocrLines.Add($ln) } }
+    }
+    $ocrOut = @{ id = $id; ok = $true; action = 'ocr'; matched = $ocrMatches; lines = $ocrLines }
+    if ($st -and $st.ocrWarning) { $ocrOut.warning = [string]$st.ocrWarning }
+    [Console]::WriteLine(($ocrOut | ConvertTo-Json -Depth 15 -Compress))
+    continue
+  }
+
   if ($action -eq 'wait') {
     $waitMs = if ($a.milliseconds) { [int]$a.milliseconds } else { 100 }
     [Console]::WriteLine((@{ id = $id; ok = $true; action = 'wait'; milliseconds = $waitMs } | ConvertTo-Json -Depth 10 -Compress))
     continue
   }
 
+  if ($st -and $st.dispatchedErrorOnAction -and $action -eq [string]$st.dispatchedErrorOnAction) {
+    $errMsg = if ($st.dispatchedErrorMessage) {
+      [string]$st.dispatchedErrorMessage
+    } else {
+      'WCU_NEEDS_INPUT: UI Automation readback timed out after input was dispatched; inspect the target before retrying.'
+    }
+    [Console]::WriteLine((@{
+      id = $id
+      ok = $false
+      dispatched = $true
+      error = $errMsg
+    } | ConvertTo-Json -Depth 10 -Compress))
+    continue
+  }
   $hwnd = if ($a.nativeWindowHandle) { [int]$a.nativeWindowHandle } else { 101 }
   $title = if ($st -and $st.windowTitle) { [string]$st.windowTitle } else { 'MockApp - Untitled' }
   $resPid = if ($st -and $st.windowPid) { [int]$st.windowPid } else { 4100 }
+  if ($st -and $null -ne $st.windows) {
+    foreach ($w in @($st.windows)) {
+      if ($w.nativeWindowHandle -and [int]$w.nativeWindowHandle -eq $hwnd) {
+        if ($w.name) { $title = [string]$w.name }
+        if ($w.processId) { $resPid = [int]$w.processId }
+        break
+      }
+    }
+  }
   $res = @{
     id = $id
     ok = $true
@@ -359,6 +400,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     args = $a
     verification = 'sent'
     windowObservation = @{ hwnd = $hwnd; title = $title; processId = $resPid }
+  }
+  if ($action -eq 'close_window') {
+    $res.posted = $true
+    if ($st -and $null -ne $st.closeWindowClosed) { $res.closed = [bool]$st.closeWindowClosed }
+    if ($st -and $st.closeWindowModalDetected -eq $true) { $res.modalDialogDetected = $true }
   }
   if ($st -and $st.microProbeClean -eq $true) { $res.microProbeClean = $true }
   if ($st -and $st.noEffectMode -eq $true) { $res.noVisibleEffect = $true }
@@ -2914,6 +2960,364 @@ try {
       p1_4_unknownTargetStateFailClosedAndSkipSemantics: true,
       p2_3_dragPreconditionAndLazyLoaders: true,
       p2_4_scopedDesktopNoActiveModal: true,
+      ok: true,
+    };
+  }
+
+  // ==========================================================================
+  // GROUP 8 (Issue #257): Save As / Modal Dirty Reconciliation, Duplicate-Title
+  // Focus Drift, Recycled HWND Guard & Readback-Timeout Non-Replay / OCR Hint
+  // ==========================================================================
+  {
+    // 8A: Unit matrix for resolveModalDocumentOwnerKey (nested overwrite confirm, unknown owner, cycles)
+    {
+      const activeModals = new Map([
+        ['301', { hwndKey: '301', ownerWindowHandle: 101, classification: { kind: 'file_save' } }],
+        ['401', { hwndKey: '401', ownerWindowHandle: 301, classification: { kind: 'confirm_overwrite' } }],
+        ['302', { hwndKey: '302', ownerWindowHandle: null, classification: { kind: 'file_save' } }],
+        ['402', { hwndKey: '402', ownerWindowHandle: 302, classification: { kind: 'confirm_overwrite' } }],
+        ['303', { hwndKey: '303', ownerWindowHandle: 403, classification: { kind: 'file_save' } }],
+        ['403', { hwndKey: '403', ownerWindowHandle: 303, classification: { kind: 'confirm_overwrite' } }],
+      ]);
+      const pendingSaves = new Map([
+        ['301', { ownerWindowHandle: 101 }],
+        ['302', { ownerWindowHandle: null }],
+        ['303', { ownerWindowHandle: 403 }],
+      ]);
+      const knownWindows = new Map([
+        ['101', { nativeWindowHandle: 101, className: 'Notepad', processId: 42 }],
+        ['102', { nativeWindowHandle: 102, className: 'Notepad', processId: 42 }],
+        ['304', { nativeWindowHandle: 304, className: '#32770', dialogMeta: { kind: 'file_save', ownerHwnd: 101 } }],
+      ]);
+      assert.equal(
+        resolveModalDocumentOwnerKey(activeModals.get('301'), pendingSaves.get('301'), { hwndKey: '301', pendingKey: '301', activeModals, pendingSaves, knownWindows }),
+        '101',
+        '8A direct Save As resolves to original document owner 101',
+      );
+      assert.equal(
+        resolveModalDocumentOwnerKey(activeModals.get('401'), pendingSaves.get('301'), { hwndKey: '401', pendingKey: '301', activeModals, pendingSaves, knownWindows }),
+        '101',
+        '8A nested Confirm Save As (401 -> 301 -> 101) resolves to original document 101, not Save As 301',
+      );
+      assert.equal(
+        resolveModalDocumentOwnerKey(activeModals.get('401'), null, { hwndKey: '401', activeModals, pendingSaves: new Map(), knownWindows }),
+        '101',
+        '8A nested Confirm Save As without pending entry still walks modal owner chain to 101',
+      );
+      assert.equal(
+        resolveModalDocumentOwnerKey({ hwndKey: '404', ownerWindowHandle: 304, classification: { kind: 'confirm_overwrite' } }, { ownerWindowHandle: null }, { hwndKey: '404', pendingKey: '304', activeModals, pendingSaves, knownWindows }),
+        '101',
+        '8A nested Confirm Save As walks through dismissed #32770 Save As in knownWindows to 101',
+      );
+      assert.equal(
+        resolveModalDocumentOwnerKey(null, { ownerWindowHandle: null }, { hwndKey: '304', pendingKey: '304', activeModals: new Map(), pendingSaves, knownWindows }),
+        '101',
+        '8A evicted modal entry still resolves verified owner from knownWindows dialogMeta.ownerHwnd',
+      );
+      assert.equal(
+        resolveModalDocumentOwnerKey(activeModals.get('402'), pendingSaves.get('302'), { hwndKey: '402', pendingKey: '302', activeModals, pendingSaves, knownWindows }),
+        null,
+        '8A unknown document owner (402 -> 302 -> null) fails closed as null',
+      );
+      assert.equal(
+        resolveModalDocumentOwnerKey(activeModals.get('403'), pendingSaves.get('303'), { hwndKey: '403', pendingKey: '303', activeModals, pendingSaves, knownWindows }),
+        null,
+        '8A cyclic modal owner chain terminates and fails closed as null',
+      );
+
+      // Cross-session DirtyEditLedger isolation on same HWND
+      const ledger = new DirtyEditLedger();
+      ledger.markDirty('sess-a', '101', { action: 'type_text', title: '*Doc A' });
+      ledger.markDirty('sess-b', '101', { action: 'type_text', title: '*Doc A' });
+      ledger.markSaved('sess-a', '101');
+      assert.equal(ledger.isDirty('sess-a', '101'), false, '8A sess-a cleared after save');
+      assert.equal(ledger.isDirty('sess-b', '101'), true, '8A sess-b must stay dirty on cross-session save');
+    }
+
+    // 8B: Same-PID multi-window Save As isolation, modal close/cancel/unchanged-file/unknown-owner fail-closed,
+    //     and document close_window closed:false vs closed:true dirty reconciliation
+    {
+      const sbSave = await createSandbox('g8b-saveas-dirty-reconcile');
+      try {
+        const docA = { name: '*DocA - Notepad', className: 'Notepad', processId: 4200, processName: 'notepad.exe', nativeWindowHandle: 8801, boundingBox: { x: 0, y: 0, width: 800, height: 600 } };
+        const docB = { name: '*DocB - Notepad', className: 'Notepad', processId: 4200, processName: 'notepad.exe', nativeWindowHandle: 8802, boundingBox: { x: 40, y: 40, width: 800, height: 600 } };
+        const saveDlgA = { name: 'Save As', className: '#32770', processId: 4200, processName: 'notepad.exe', nativeWindowHandle: 8810, ownerWindowHandle: 8801, dialogMeta: { kind: 'file_save', ownerHwnd: 8801, fileTypeFilter: 'Text Documents (*.txt)' }, boundingBox: { x: 100, y: 100, width: 500, height: 350 } };
+        const saveTreeA = {
+          id: 'uia:rt:42-8810-root',
+          controlType: 'Window',
+          className: '#32770',
+          name: 'Save As',
+          nativeWindowHandle: 8810,
+          processId: 4200,
+          children: [
+            { id: 'uia:rt:42-8810-edit', controlType: 'Edit', name: 'File name:', isEnabled: true },
+            { id: 'uia:rt:42-8810-save', controlType: 'Button', name: 'Save', isEnabled: true },
+            { id: 'uia:rt:42-8810-cancel', controlType: 'Button', name: 'Cancel', isEnabled: true },
+          ],
+        };
+        const assertDirtyState = async (hwnd, expectedDirty, label) => {
+          const chk = await sbSave.call('keypress', {
+            nativeWindowHandle: hwnd,
+            keys: ['Home'],
+            precondition: { targetState: 'clean' },
+          });
+          if (expectedDirty) {
+            assert.equal(chk.isError, true, `${label}: expected hwnd ${hwnd} to remain dirty`);
+            assert.match(chk.content[0].text, /WCU_PRECONDITION_FAILED/);
+          } else {
+            assert.notEqual(chk.isError, true, `${label}: expected hwnd ${hwnd} to be clean, got: ${JSON.stringify(chk)}`);
+          }
+        };
+
+        await sbSave.setMockState({ windows: [docA, docB] });
+        await sbSave.call('list_windows', {});
+        // Mark BOTH same-PID sibling documents dirty via real type_text calls
+        assert.notEqual((await sbSave.call('type_text', { nativeWindowHandle: 8801, text: 'draft-a' })).isError, true);
+        assert.notEqual((await sbSave.call('type_text', { nativeWindowHandle: 8802, text: 'draft-b' })).isError, true);
+        await assertDirtyState(8801, true, '8B initial docA');
+        await assertDirtyState(8802, true, '8B initial docB');
+
+        // 8B-1: close_window(closed:true) on Save As modal MUST NOT clear parent docA dirty state
+        const cancelPath = path.join(sbSave.allowedDir, 'doc-a-cancelled.txt');
+        await sbSave.setMockState({ windows: [docA, docB, saveDlgA], treeByHwnd: { '8810': saveTreeA }, closeWindowClosed: true });
+        await sbSave.call('list_windows', {});
+        await sbSave.call('set_value', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-edit', value: cancelPath });
+        const closeModalRes = await sbSave.call('close_window', { nativeWindowHandle: 8810 });
+        assert.notEqual(closeModalRes.isError, true);
+        assert.equal(parsePrimary(closeModalRes).closed, true);
+        await sbSave.setMockState({ windows: [docA, docB] });
+        await assertDirtyState(8801, true, '8B-1 close_window on Save As modal must keep parent docA dirty');
+        await assertDirtyState(8802, true, '8B-1 close_window on Save As modal must keep sibling docB dirty');
+
+        // 8B-1b: Cancel button & Escape on Save As modal keep parent docA dirty
+        await sbSave.setMockState({ windows: [docA, docB, saveDlgA], treeByHwnd: { '8810': saveTreeA }, checkHwndsAnyAlive: false });
+        await sbSave.call('list_windows', {});
+        await sbSave.call('accessibility_tree', { nativeWindowHandle: 8810 });
+        await sbSave.call('set_value', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-edit', value: cancelPath });
+        await sbSave.call('click', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-cancel' });
+        await sbSave.setMockState({ windows: [docA, docB] });
+        await assertDirtyState(8801, true, '8B-1b clicking Cancel on Save As must keep parent docA dirty');
+
+        await sbSave.setMockState({ windows: [docA, docB, saveDlgA], treeByHwnd: { '8810': saveTreeA }, checkHwndsAnyAlive: false });
+        await sbSave.call('list_windows', {});
+        await sbSave.call('set_value', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-edit', value: cancelPath });
+        await sbSave.call('keypress', { nativeWindowHandle: 8810, keys: ['Escape'] });
+        await sbSave.setMockState({ windows: [docA, docB] });
+        await assertDirtyState(8801, true, '8B-1b Escape on Save As must keep parent docA dirty');
+
+        // 8B-2: Clicking Save when target file did NOT change on disk must keep parent docA dirty
+        const noWritePath = path.join(sbSave.allowedDir, 'doc-a-unchanged.txt');
+        await sbSave.setMockState({ windows: [docA, docB, saveDlgA], treeByHwnd: { '8810': saveTreeA }, checkHwndsAnyAlive: false });
+        await sbSave.call('list_windows', {});
+        await sbSave.call('accessibility_tree', { nativeWindowHandle: 8810 });
+        await sbSave.call('set_value', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-edit', value: noWritePath });
+        const unchangedSaveRes = await sbSave.call('click', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-save' });
+        assert.notEqual(unchangedSaveRes.isError, true, JSON.stringify(unchangedSaveRes));
+        assert.notEqual(parsePrimary(unchangedSaveRes).saved, true, '8B-2 unchanged disk target must not report saved:true');
+        await sbSave.setMockState({ windows: [docA, docB] });
+        await assertDirtyState(8801, true, '8B-2 unchanged disk target must keep parent docA dirty');
+
+        // 8B-3: Confirmed Save As for docA (8801, PID 4200) clears ONLY docA; same-PID sibling docB (8802) MUST stay dirty!
+        const docASavedPath = path.join(sbSave.allowedDir, 'doc-a-saved.txt');
+        await sbSave.setMockState({
+          windows: [docA, docB, saveDlgA],
+          treeByHwnd: { '8810': saveTreeA },
+          writeSaveFileOnConfirm: docASavedPath,
+          checkHwndsAnyAlive: false,
+        });
+        await sbSave.call('list_windows', {});
+        await sbSave.call('accessibility_tree', { nativeWindowHandle: 8810 });
+        await sbSave.call('set_value', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-edit', value: docASavedPath });
+        const confirmedA = await sbSave.call('click', { nativeWindowHandle: 8810, elementId: 'uia:rt:42-8810-save' });
+        assert.notEqual(confirmedA.isError, true, JSON.stringify(confirmedA));
+        assert.equal(parsePrimary(confirmedA).saved, true, `8B-3 confirmed Save As must set saved:true: ${JSON.stringify(confirmedA)}`);
+        assert.equal(parsePrimary(confirmedA).registeredArtifact?.basename, 'doc-a-saved.txt');
+        await sbSave.setMockState({ windows: [docA, docB] });
+        await assertDirtyState(8801, false, '8B-3 confirmed Save As must clear owner docA');
+        await assertDirtyState(8802, true, '8B-3 confirmed Save As must NOT sweep same-PID sibling docB');
+
+        // 8B-4: Unknown-owner Save As (ownerHwnd: null) MUST NOT fall back to lastWindow (docB=8802) or sweep by PID!
+        await sbSave.call('accessibility_tree', { nativeWindowHandle: 8802 }); // ensure lastWindow points to dirty docB
+        const orphanDlg = { name: 'Save As', className: '#32770', processId: 4200, processName: 'notepad.exe', nativeWindowHandle: 8812, dialogMeta: { kind: 'file_save', fileTypeFilter: 'Text Documents (*.txt)' }, boundingBox: { x: 120, y: 120, width: 500, height: 350 } };
+        const orphanTree = {
+          id: 'uia:rt:42-8812-root',
+          controlType: 'Window',
+          className: '#32770',
+          name: 'Save As',
+          nativeWindowHandle: 8812,
+          processId: 4200,
+          children: [
+            { id: 'uia:rt:42-8812-edit', controlType: 'Edit', name: 'File name:', isEnabled: true },
+            { id: 'uia:rt:42-8812-save', controlType: 'Button', name: 'Save', isEnabled: true },
+          ],
+        };
+        const orphanPath = path.join(sbSave.allowedDir, 'orphan-saved.txt');
+        await sbSave.setMockState({
+          windows: [docA, docB, orphanDlg],
+          treeByHwnd: { '8812': orphanTree },
+          writeSaveFileOnConfirm: orphanPath,
+          checkHwndsAnyAlive: false,
+        });
+        await sbSave.call('list_windows', {});
+        await sbSave.call('accessibility_tree', { nativeWindowHandle: 8812 });
+        await sbSave.call('set_value', { nativeWindowHandle: 8812, elementId: 'uia:rt:42-8812-edit', value: orphanPath });
+        const orphanConfirm = await sbSave.call('click', { nativeWindowHandle: 8812, elementId: 'uia:rt:42-8812-save' });
+        assert.notEqual(orphanConfirm.isError, true, JSON.stringify(orphanConfirm));
+        assert.equal(parsePrimary(orphanConfirm).saved, true);
+        await sbSave.setMockState({ windows: [docA, docB] });
+        await assertDirtyState(8802, true, '8B-4 unknown-owner Save As must NOT clear unrelated dirty lastWindow docB');
+
+        // 8B-5: close_window on dirty docB: posted/closed:false (save prompt) keeps dirty; closed:true clears dirty
+        await sbSave.setMockState({ windows: [docA, docB], closeWindowClosed: false, closeWindowModalDetected: true });
+        const blockedClose = await sbSave.call('close_window', { nativeWindowHandle: 8802 });
+        const blockedBody = parsePrimary(blockedClose);
+        assert.equal(blockedBody.closed, false);
+        assert.equal(blockedBody.posted, true);
+        assert.match(String(blockedBody.verificationNote || ''), /modal|still open/i);
+        await assertDirtyState(8802, true, '8B-5 close_window with closed:false must keep docB dirty');
+
+        await sbSave.setMockState({ windows: [docA, docB], closeWindowClosed: true, closeWindowModalDetected: false });
+        const realClose = await sbSave.call('close_window', { nativeWindowHandle: 8802 });
+        assert.equal(parsePrimary(realClose).closed, true);
+        await assertDirtyState(8802, false, '8B-5 close_window with closed:true clears docB dirty ledger');
+      } finally {
+        await sbSave.close();
+      }
+    }
+
+    // 8C & 8D: Duplicate-title focus drift, recycled HWND/PID batch rejection, readback-timeout non-replay & OCR fallback hint
+    {
+      const sbDrift = await createSandbox('g8cd-drift-nonreplay-ocr');
+      try {
+        const winA0 = { name: 'Untitled - Notepad', className: 'Notepad', processId: 4301, processName: 'notepad.exe', nativeWindowHandle: 8901, boundingBox: { x: 0, y: 0, width: 700, height: 500 } };
+        const winB0 = { name: 'Untitled - Notepad', className: 'Notepad', processId: 4302, processName: 'notepad.exe', nativeWindowHandle: 8902, boundingBox: { x: 60, y: 60, width: 700, height: 500 } };
+        const winADirty = { ...winA0, name: '*Untitled - Notepad' };
+        const winARecycled = { ...winADirty, processId: 4399 };
+        const treeA = {
+          id: 'uia:rt:42-8901-root',
+          controlType: 'Window',
+          className: 'Notepad',
+          name: '*Untitled - Notepad',
+          nativeWindowHandle: 8901,
+          processId: 4301,
+          children: [
+            { id: 'uia:rt:42-8901-edit', controlType: 'Edit', name: 'Text Editor', isEnabled: true },
+          ],
+        };
+        const treeBSparse = {
+          id: 'uia:rt:42-8902-root',
+          controlType: 'Window',
+          className: 'Notepad',
+          name: 'Untitled - Notepad',
+          nativeWindowHandle: 8902,
+          processId: 4302,
+          children: [
+            { id: 'uia:rt:42-8902-edit', controlType: 'Edit', name: 'Text Editor', isEnabled: true },
+          ],
+        };
+
+        await sbDrift.setMockState({ windows: [winA0, winB0], treeByHwnd: { '8901': treeA, '8902': treeBSparse } });
+        await sbDrift.call('list_windows', {});
+
+        // Ambiguous duplicate windowTitle must be rejected by batch before dispatching any write
+        const logBeforeAmbig = (await sbDrift.readLog()).length;
+        const ambigRes = await sbDrift.call('batch', {
+          windowTitle: 'Untitled - Notepad',
+          steps: [{ action: 'type_text', arguments: { text: 'must-not-write' } }],
+        });
+        assert.equal(ambigRes.isError, true, '8C duplicate windowTitle must reject ambiguously');
+        assert.match(ambigRes.content[0].text, /BATCH_TARGET_UNAVAILABLE.*ambiguous|nativeWindowHandle/i);
+        assert.equal(
+          (await sbDrift.readLog()).slice(logBeforeAmbig).filter(e => e.action === 'type_text').length,
+          0,
+          '8C ambiguous duplicate windowTitle must dispatch 0 writes',
+        );
+
+        // Edit winA (title gains dirty star while foreground shifts to winB): pinned nativeWindowHandle stays on 8901 without forcing activate_window
+        const logBeforeDrift = (await sbDrift.readLog()).length;
+        assert.notEqual((await sbDrift.call('type_text', { nativeWindowHandle: 8901, text: 'hello' })).isError, true);
+        await sbDrift.setMockState({ windows: [winB0, winADirty], treeByHwnd: { '8901': treeA, '8902': treeBSparse } });
+        await sbDrift.call('accessibility_tree', { nativeWindowHandle: 8901 });
+        assert.notEqual((await sbDrift.call('set_value', { nativeWindowHandle: 8901, elementId: 'uia:rt:42-8901-edit', value: 'hello world' })).isError, true);
+        const driftLog = (await sbDrift.readLog()).slice(logBeforeDrift);
+        const driftSetValues = driftLog.filter(e => e.action === 'set_value');
+        assert.equal(driftSetValues.length, 1, '8C expected exactly 1 set_value call on pinned HWND 8901');
+        assert.equal(Number(driftSetValues[0].args?.nativeWindowHandle), 8901, '8C set_value must stay pinned to 8901 after title change and focus drift');
+        assert.equal(driftLog.some(e => e.action === 'activate_window'), false, '8C quiet UIA edit must not force foreground activation');
+
+        // Recycled PID on HWND 8901 must reject batch before dispatching any stale element action
+        await sbDrift.setMockState({ windows: [winB0, winARecycled], treeByHwnd: { '8901': { ...treeA, processId: 4399 }, '8902': treeBSparse } });
+        const logBeforeRecycle = (await sbDrift.readLog()).length;
+        const recycledBatch = await sbDrift.call('batch', {
+          nativeWindowHandle: 8901,
+          steps: [{ action: 'set_value', arguments: { elementId: 'uia:rt:42-8901-edit', value: 'must-not-send' } }],
+        });
+        assert.equal(recycledBatch.isError, true, '8C recycled PID on HWND 8901 must abort batch');
+        assert.match(recycledBatch.content[0].text, /BATCH_TARGET_CHANGED/);
+        assert.equal((await sbDrift.readLog()).slice(logBeforeRecycle).filter(e => e.action === 'set_value').length, 0, '8C recycled HWND must dispatch 0 stale writes');
+
+        // 8D-1: Readback timeout after input dispatched (even with WCU_NEEDS_INPUT prefix on quiet-upgradeable set_value) must NEVER replay a second write
+        await sbDrift.setMockState({
+          windows: [winB0, winARecycled],
+          treeByHwnd: { '8902': treeBSparse },
+        });
+        await sbDrift.call('accessibility_tree', { nativeWindowHandle: 8902 });
+        await sbDrift.setMockState({
+          windows: [winB0, winARecycled],
+          treeByHwnd: { '8902': treeBSparse },
+          dispatchedErrorOnAction: 'set_value',
+          dispatchedErrorMessage: 'WCU_NEEDS_INPUT: UI Automation readback timed out after input was dispatched; inspect the target before retrying.',
+        });
+        const logBeforeSetTimeout = (await sbDrift.readLog()).length;
+        const setTimeoutRes = await sbDrift.call('set_value', {
+          nativeWindowHandle: 8902,
+          elementId: 'uia:rt:42-8902-edit',
+          value: 'once-only-set',
+        });
+        assert.equal(setTimeoutRes.isError, true, '8D-1 dispatched set_value readback timeout must surface error');
+        assert.match(setTimeoutRes.content[0].text, /inspect|retrying|timed out/i);
+        const setTimeoutDispatches = (await sbDrift.readLog()).slice(logBeforeSetTimeout).filter(e => e.action === 'set_value');
+        assert.equal(setTimeoutDispatches.length, 1, '8D-1 dispatched quiet set_value must NOT upgrade/replay a second write');
+
+        await sbDrift.setMockState({
+          windows: [winB0, winARecycled],
+          treeByHwnd: { '8902': treeBSparse },
+          dispatchedErrorOnAction: 'type_text',
+          dispatchedErrorMessage: 'UI Automation readback timed out after input was dispatched; inspect the target before retrying.',
+        });
+        const logBeforeTimeout = (await sbDrift.readLog()).length;
+        const timeoutRes = await sbDrift.call('type_text', { nativeWindowHandle: 8902, text: 'once-only' });
+        assert.equal(timeoutRes.isError, true, '8D-1 dispatched readback timeout must surface error');
+        assert.match(timeoutRes.content[0].text, /inspect|retrying|timed out/i);
+        const timeoutDispatches = (await sbDrift.readLog()).slice(logBeforeTimeout).filter(e => e.action === 'type_text');
+        assert.equal(timeoutDispatches.length, 1, '8D-1 dispatched readback timeout must execute exactly 1 write (no replay)');
+
+        // 8D-2: Sparse UIA find with ocrFallback:true degrades explicitly to uia+ocr with screen-coordinate & verify hint
+        await sbDrift.setMockState({
+          windows: [winB0],
+          treeByHwnd: { '8902': treeBSparse },
+          findByHwnd: { '8902': [] },
+          findScannedNodes: 5,
+          ocrMatched: [{ word: { text: 'Export', x: 180, y: 95 }, boundingBox: { x: 150, y: 80, width: 60, height: 30 } }],
+          ocrLines: ['File Edit Export'],
+        });
+        const ocrFindRes = await sbDrift.call('find', { nativeWindowHandle: 8902, query: 'Export', ocrFallback: true });
+        assert.notEqual(ocrFindRes.isError, true, JSON.stringify(ocrFindRes));
+        const ocrFindBody = parsePrimary(ocrFindRes);
+        assert.equal(ocrFindBody.source, 'uia+ocr', '8D-2 OCR fallback must declare source uia+ocr');
+        assert.equal(ocrFindBody.results?.[0]?.source, 'ocr');
+        assert.equal(ocrFindBody.results?.[0]?.x, 180);
+        assert.match(String(ocrFindBody.hint || ''), /OCR fallback found visible text.*screen coordinates/i);
+      } finally {
+        await sbDrift.close();
+      }
+    }
+
+    results.group8_issue257_saveas_drift_nonreplay = {
+      modalOwnerChainAndCrossSessionUnit: true,
+      samePidSaveAsIsolationAndModalCloseGuard: true,
+      duplicateTitleDriftAndRecycledHwndGuard: true,
+      readbackTimeoutNonReplayAndOcrHint: true,
       ok: true,
     };
   }
