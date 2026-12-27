@@ -47,6 +47,17 @@ try{
   const result=await lane.run('set_value',{elementId:'new-tab',value:origin+'/'},{});
   const tab=lane.tabs.get(result.meta.opened.id);
   await writeFile(path.join(root,'initial-outline.txt'),result.text);
+  const FRAME_READY_MS=8000;
+  const waitForFrameItem=async(read,match,label,timeoutMs=FRAME_READY_MS)=>{
+    const deadline=Date.now()+timeoutMs;
+    for(;;){
+      const results=await read();
+      const item=results.find(match);
+      if(item)return item;
+      if(Date.now()>=deadline)assert.fail(`Timed out waiting for ${label} (last results: ${JSON.stringify(results)})`);
+      await delay(100);
+    }
+  };
   const find=async query=>{
     const response=await lane.find(tab,{query,maxResults:20});
     const item=response.meta.results.find(item=>item.role!=='text')??response.meta.results[0];
@@ -55,11 +66,12 @@ try{
   // Navigation can return the parent before the isolated frame renderer is ready.
   // Check redaction on every observation, including the initial response.
   let outline=result.text;
+  const outlineDeadline=Date.now()+FRAME_READY_MS;
   for(let attempt=0;;attempt++){
     assert.equal(outline.includes('frame-secret'),false);
     assert.equal(outline.replaceAll(tab.key,' ').includes('123456'),false,'OTP must be absent from the outline text');
     // Exercise the refresh path even when the first observation already has all frames.
-    if(attempt===10 || (attempt>0 && ['Frame input','Same input','Nested click'].every(label=>outline.includes(label))))break;
+    if(attempt>0 && (Date.now()>=outlineDeadline || ['Frame input','Same input','Nested click'].every(label=>outline.includes(label))))break;
     await delay(100);
     outline=(await lane.run('tree',{browserTab:tab.key},{})).text;
   }
@@ -91,11 +103,26 @@ try{
   // CSS scaling crosses the process boundary; the event must reach the child.
   await lane.send(tab,'Runtime.evaluate',{expression:"document.getElementById('remote').style.transform='scale(.8)';document.getElementById('remote').style.transformOrigin='top left'"});
   await lane.run('click',{elementId:clicked,button:'left'},{});checks.push('scaled-frame-coordinate-click');
-  const oldInput=input;
-  await lane.send(tab,'Runtime.evaluate',{expression:`document.getElementById('remote').src=${JSON.stringify(cross+'/changed')}`});await delay(500);
+  const oldInput=input,oldNode=lane.nodeFor(tab,Number(oldInput.split(':')[1]));
+  await lane.send(tab,'Runtime.evaluate',{expression:`document.getElementById('remote').src=${JSON.stringify(cross+'/changed')}`});
+  for(const deadline=Date.now()+FRAME_READY_MS;Date.now()<deadline;){
+    const current=tab.frames.get(oldNode.frameId);
+    if(!current||current.document!==oldNode.document)break;
+    await delay(50);
+  }
+  const navigatedFrame=tab.frames.get(oldNode.frameId);
+  assert.ok(!navigatedFrame||navigatedFrame.document!==oldNode.document,'Timed out waiting for child frame navigation to invalidate old document');
   await assert.rejects(lane.run('set_value',{elementId:oldInput,value:'must not write'},{}),/STALE/);checks.push('child-navigation-invalidates-id');
-  const fresh=await find('Frame input');
-  await lane.send(tab,'Runtime.evaluate',{expression:"document.getElementById('remote').remove()"});await delay(100);
+  const fresh=(await waitForFrameItem(
+    async()=>(await lane.find(tab,{query:'Frame input',maxResults:20})).meta.results,
+    item=>item.role==='textbox',
+    'reloaded Frame input',
+  )).id;
+  const freshNode=lane.nodeFor(tab,Number(fresh.split(':')[1]));
+  assert.match(lane.frames.frame(tab,freshNode)?.url??'',/\/changed$/,'Reloaded Frame input must belong to /changed');
+  await lane.send(tab,'Runtime.evaluate',{expression:"document.getElementById('remote').remove()"});
+  for(const deadline=Date.now()+FRAME_READY_MS;Date.now()<deadline&&tab.frames.has(freshNode.frameId);)await delay(50);
+  assert.equal(tab.frames.has(freshNode.frameId),false,'Timed out waiting for removed child frame to detach');
   await assert.rejects(lane.run('set_value',{elementId:fresh,value:'must not write'},{}),/STALE/);checks.push('frame-removal-invalidates-id');
   // The public MCP path must keep frame output untrusted and use page pixels.
   const client=new McpTestClient(process.execPath,[path.resolve(import.meta.dirname,'../mcp/server.mjs')],{env:{...process.env,NODE_ENV:'test',WCU_TEST_NO_TAKEOVER:'1',WCU_BROWSER_PROFILE:path.join(root,'mcp'),WCU_BROWSER_HEADLESS:'1',WCU_BROWSER_SIGNIN:'0',WCU_BROWSER_APP:'edge'}});
@@ -104,8 +131,17 @@ try{
     const call=async(name,args)=>{const reply=await client.call('windows_computer_use_'+name,args);assert(!reply.isError,JSON.stringify(reply));return {reply,meta:JSON.parse(reply.content[0].text)};};
     const opened=await call('set_value',{elementId:'new-tab',value:origin+'/'}),browserTab=opened.meta.opened.id;
     assert.match(JSON.stringify(opened.reply),/untrusted/i);assert.equal(JSON.stringify(opened.reply).includes('frame-secret'),false);
-    const found=await call('find',{browserTab,query:'Frame input'});
-    const edited=await call('set_value',{elementId:found.meta.results.find(item=>item.role==='textbox').id,value:'public frame value'});assert.equal(edited.meta.verifyValue,'public frame value');
+    // Navigation can return the parent before the isolated OOPIF renderer finishes loading.
+    const publicInput=await waitForFrameItem(
+      async()=>{
+        const found=await call('find',{browserTab,query:'Frame input'});
+        assert.equal(JSON.stringify(found.reply).includes('frame-secret'),false);
+        return found.meta.results;
+      },
+      item=>item.role==='textbox',
+      'public MCP Frame input',
+    );
+    const edited=await call('set_value',{elementId:publicInput.id,value:'public frame value'});assert.equal(edited.meta.verifyValue,'public frame value');
     await call('move',{browserTab,x:800,y:100});
     assert.match(JSON.stringify((await call('click',{browserTab,x:800,y:100})).reply),/Canvas clicked/);
     assert.match(JSON.stringify((await call('drag',{browserTab,path:[{x:750,y:150},{x:850,y:150}]})).reply),/Canvas dragged/);
@@ -152,7 +188,11 @@ try{
   for(const kind of ['same','remote']){
     const scrolledPage=await lane.run('set_value',{elementId:'new-tab',value:origin+'/scrolled-frame-'+kind},{});
     const parentTab=lane.tabs.get(scrolledPage.meta.opened.id);
-    const frameTarget=(await lane.find(parentTab,{query:'Scrolled frame target'})).meta.results.find(item=>item.role==='button').id;
+    const frameTarget=(await waitForFrameItem(
+      async()=>(await lane.find(parentTab,{query:'Scrolled frame target'})).meta.results,
+      item=>item.role==='button',
+      `Scrolled frame target (${kind})`,
+    )).id;
     const node=lane.nodeFor(parentTab,Number(frameTarget.split(':')[1]));
     const frame=lane.frames.frame(parentTab,node);
     assert.equal(frame.sessionId!==parentTab.sessionId,kind==='remote');
