@@ -268,9 +268,19 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     return persistedRecallMsgs;
   };
 
+  const handles = [];
+  async function makeAgent(sessionId) {
+    const agentOptions = { provider: 'test', model: 'test-model' };
+    if (typeof agentLoop.create === 'function') return agentLoop.create(sessionId, agentOptions);
+    // DSH 0.4 gives the creator ownership of the AgentHandle.
+    const handle = await ctx.get('agents').create({ sessionId, agentOptions });
+    handles.push(handle);
+    return handle.agent;
+  }
+
   try {
     // 1. Turn-1 recall on fresh conversation via REAL dsh-plugin.apply!
-    const agent1 = await agentLoop.create('sess-host-turn1', { provider: 'test', model: 'test-model' });
+    const agent1 = await makeAgent('sess-host-turn1');
     agent1.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '帮我按流程报销这周差旅费' }] }));
     await waitIdle(agent1, 1);
     const req1 = capturedRequests[0];
@@ -297,7 +307,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.equal(req2.messages.filter((m) => m.source?.form === 'recall').length, 1, 'Unrelated turn 2 must NOT inject new recall');
 
     // 3. Non-human (plugin/tool) source message mentioning "报销" must NOT trigger recall!
-    const agentPluginMsg = await agentLoop.create('sess-host-plugin-src', { provider: 'test', model: 'test-model' });
+    const agentPluginMsg = await makeAgent('sess-host-plugin-src');
     agentPluginMsg.followup(createUserMessage({ source: { kind: 'plugin:other-plugin' }, content: [{ type: 'text', text: '帮我报销差旅费' }] }));
     await waitIdle(agentPluginMsg, 3);
     const reqPluginSrc = capturedRequests[2];
@@ -312,7 +322,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       }
       return next();
     }, { global: true, prepend: true });
-    const agentRejected = await agentLoop.create('sess-host-rejected', { provider: 'test', model: 'test-model' });
+    const agentRejected = await makeAgent('sess-host-rejected');
     const reqCountBeforeReject = capturedRequests.length;
     agentRejected.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '帮我报销' }] }));
     await until(() => rejectHit && agentRejected.status === 'idle', 5000, 'rejected turn');
@@ -333,7 +343,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       req.on('error', reject).setTimeout(15000, () => req.destroy(new Error('session-tools timeout')));
       req.end(JSON.stringify({ sessionId, computerUse, browser }));
     });
-    const agentNoBrowser = await agentLoop.create('sess-cap-no-browser', { provider: 'test', model: 'test-model' });
+    const agentNoBrowser = await makeAgent('sess-cap-no-browser');
     assert.equal(await setCapabilities('sess-cap-no-browser', true, false), 200);
     agentNoBrowser.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '帮我报销差旅费，或者打开微信发消息' }] }));
     await waitIdle(agentNoBrowser, reqCountBeforeReject + 1);
@@ -343,7 +353,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     assert.equal(recallNoBrowser[0].content[0].text.includes('erp.example.test'), false, 'Browser off must hide browser workflow');
     assert.match(recallNoBrowser[0].content[0].text, /WeChat/, 'Desktop on still recalls desktop note');
 
-    const agentAllOff = await agentLoop.create('sess-cap-all-off', { provider: 'test', model: 'test-model' });
+    const agentAllOff = await makeAgent('sess-cap-all-off');
     assert.equal(await setCapabilities('sess-cap-all-off', false, false), 200);
     agentAllOff.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '帮我报销并打开微信' }] }));
     await waitIdle(agentAllOff, reqCountBeforeReject + 2);
@@ -409,7 +419,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       return JSON.parse(rawToolText);
     };
 
-    const agentIntent = await agentLoop.create('sess-intent-flow', { provider: 'test', model: 'test-model' });
+    const agentIntent = await makeAgent('sess-intent-flow');
     const t1List = await runTurnWithBatchCall(agentIntent, '先帮我看一下工作流列表', { testCase: { operation: 'list' } });
     assert.equal(t1List.ok, true);
 
@@ -463,8 +473,12 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       persistedRecallCount
     }));
   } finally {
-    await adapterFork.dispose();
-    await ctx.fiber.dispose();
+    try {
+      await Promise.all(handles.map(handle => handle.dispose()));
+    } finally {
+      await adapterFork.dispose();
+      await ctx.fiber.dispose();
+    }
   }
 } finally {
   for (const [k, v] of Object.entries(oldEnv)) {

@@ -110,7 +110,7 @@ jobs:
       max-parallel: 4
       fail-fast: false
       matrix:
-        host: ['0.1.0-rc.6', '0.1.0-rc.7', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.3', '0.2.2-rc.5', '0.3.0-alpha.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5']
+        host: ['0.1.0-rc.6', '0.1.0-rc.7', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.3', '0.2.2-rc.5', '0.3.0-alpha.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-rc.1']
     # The runner context is not available in job-level env, only in steps, so
     # each step that needs the fixture path sets WCU_HOST_MODULES itself.
     env:
@@ -121,7 +121,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ matrix.host == '0.4.0-rc.1' && '^24.22.3' || '24' }}
           cache: npm
       - name: Install test dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -163,13 +163,13 @@ jobs:
         run: node test/host-learned-recall.mjs "$env:WCU_HOST_MODULES"
         env:
           WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.host }}/node_modules
-      - name: Verify client discovery and slot registration on RC5
-        if: matrix.host == '0.3.0-rc.5'
+      - name: Verify client discovery and slot registration
+        if: matrix.host == '0.3.0-rc.5' || matrix.host == '0.4.0-rc.1'
         run: node test/host-client-discovery.mjs "$env:WCU_HOST_MODULES"
         env:
           WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.host }}/node_modules
       - name: Plugin hub on both Windows shells
-        if: matrix.host == '0.1.0-rc.7' || matrix.host == '0.3.0-rc.5'
+        if: matrix.host == '0.1.0-rc.7' || matrix.host == '0.3.0-rc.5' || matrix.host == '0.4.0-rc.1'
         env:
           WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.host }}/node_modules
         run: |

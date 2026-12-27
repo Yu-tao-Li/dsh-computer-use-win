@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { hostTools } from '../mcp/host-compat.mjs';
-import { executeNative } from './host-native-tools.mjs';
+import { executeNative, testAgentRegistrar } from './host-native-tools.mjs';
 
 const modules = process.argv[2] || process.env.WCU_HOST_MODULES || path.join(os.homedir(), '.dsh', 'profiles', 'node_modules');
 const require = createRequire(path.resolve(modules, '../package.json'));
@@ -187,7 +187,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const tools = ctx.get('tools');
     const sessionProjections = ctx.get('sessionProjections');
     const commandRuntime = ctx.get('commands');
-    const agents = ctx.get('agents');
+    const registerAgent = await testAgentRegistrar(ctx, load);
     const webServer = ctx.get('webServer');
     let sessionToolsPostBodyDone = 0;
     let wincuSlashEnqueued = 0;
@@ -292,7 +292,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       const agent = { id, session };
       const scope = createScope(ctx, agent);
       agent.ctx = scope.ctx;
-      const unregister = agents.register(agent);
+      const unregister = registerAgent(agent);
       await unregister;
       created.push({ agent, session, scope, unregister });
       return { agent, session };
@@ -380,7 +380,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       tools,
       sessionProjections,
       commandRuntime,
-      agents,
+      registerAgent,
       webServer,
       baseUrl: `http://127.0.0.1:${webServer.port}`,
       sessionToolsPostBodyDone: () => sessionToolsPostBodyDone,
@@ -728,7 +728,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const restoredAgent = { id: 'sess-a', session: restoredSession };
     const scope = createScope(hostReload.ctx, restoredAgent);
     restoredAgent.ctx = scope.ctx;
-    const unreg = hostReload.agents.register(restoredAgent);
+    const unreg = hostReload.registerAgent(restoredAgent);
     await unreg;
     try {
       // After prior real tool execution in the first host, reloading sees priorCuwinUsage=true.
@@ -839,7 +839,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const swapWeb = globalSwapCtx.get('webServer');
     const swapTools = globalSwapCtx.get('tools');
     const swapSessions = globalSwapCtx.get('sessions');
-    const swapAgents = globalSwapCtx.get('agents');
+    const registerSwapAgent = await testAgentRegistrar(globalSwapCtx, load);
     const swapProj = globalSwapCtx.get('sessionProjections');
     const swapCmd = globalSwapCtx.get('commands');
     const swapSettings = globalSwapCtx.get('settings');
@@ -851,7 +851,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
         const agent = { id, session };
         const scope = createScope(globalSwapCtx, agent);
         agent.ctx = scope.ctx;
-        const unregister = swapAgents.register(agent);
+        const unregister = registerSwapAgent(agent);
         await unregister;
         return { agent, session, scope, unregister };
       };
@@ -1060,7 +1060,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const reloadAgent = { id: 'sess-reload-toggle', session: prepAll.session };
     const reloadScope = createScope(toggleReloadHost.ctx, reloadAgent);
     reloadAgent.ctx = reloadScope.ctx;
-    const unregReload = toggleReloadHost.agents.register(reloadAgent);
+    const unregReload = toggleReloadHost.registerAgent(reloadAgent);
     await unregReload;
     try {
       // Immediately run /wincu toggle BEFORE any HTTP call or assemble touches sessionOverrides
@@ -1083,7 +1083,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const reloadFtAgent = { id: 'sess-reload-dtoggle', session: prepFT.session };
     const reloadFtScope = createScope(toggleReloadHost.ctx, reloadFtAgent);
     reloadFtAgent.ctx = reloadFtScope.ctx;
-    const unregReloadFt = toggleReloadHost.agents.register(reloadFtAgent);
+    const unregReloadFt = toggleReloadHost.registerAgent(reloadFtAgent);
     await unregReloadFt;
     try {
       const rDt = await executeCommand(toggleReloadHost.commandRuntime, reloadFtAgent, '/wincu desktop toggle');
@@ -1114,7 +1114,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const agentFF1 = { id: 'sess-replace-ff', session: sessRepFF };
     const scopeFF1 = createScope(advHost.ctx, agentFF1);
     agentFF1.ctx = scopeFF1.ctx;
-    const unregFF1 = advHost.agents.register(agentFF1);
+    const unregFF1 = advHost.registerAgent(agentFF1);
     await unregFF1;
     await executeCommand(advHost.commandRuntime, agentFF1, '/wincu off');
     assert.equal(hostTools(advHost.tools, agentFF1).filter(t => t.name.startsWith('mcp__wincu__')).length, 0);
@@ -1124,7 +1124,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const agentFF2 = { id: 'sess-replace-ff', session: sessRepFF };
     const scopeFF2 = createScope(advHost.ctx, agentFF2);
     agentFF2.ctx = scopeFF2.ctx;
-    const unregFF2 = advHost.agents.register(agentFF2);
+    const unregFF2 = advHost.registerAgent(agentFF2);
     await unregFF2;
     // Must be restricted on agent/created, BEFORE systemPrompt.assemble runs!
     await until(() => hostTools(advHost.tools, agentFF2).filter(t => t.name.startsWith('mcp__wincu__')).length === 0, 5000, 'Recreated (F,F) agent restricted before assemble');
@@ -1136,7 +1136,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const agentFT1 = { id: 'sess-replace-ft', session: sessRepFT };
     const scopeFT1 = createScope(advHost.ctx, agentFT1);
     agentFT1.ctx = scopeFT1.ctx;
-    const unregFT1 = advHost.agents.register(agentFT1);
+    const unregFT1 = advHost.registerAgent(agentFT1);
     await unregFT1;
     await executeCommand(advHost.commandRuntime, agentFT1, '/wincu desktop off');
     await until(() => hostTools(advHost.tools, agentFT1).filter(t => t.name.startsWith('mcp__wincu__')).length === 23, 5000, 'Initial (F,T) agent restricted');
@@ -1146,7 +1146,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const agentFT2 = { id: 'sess-replace-ft', session: sessRepFT };
     const scopeFT2 = createScope(advHost.ctx, agentFT2);
     agentFT2.ctx = scopeFT2.ctx;
-    const unregFT2 = advHost.agents.register(agentFT2);
+    const unregFT2 = advHost.registerAgent(agentFT2);
     await unregFT2;
     await until(() => hostTools(advHost.tools, agentFT2).filter(t => t.name.startsWith('mcp__wincu__')).length === 23, 5000, 'Recreated (F,T) agent restricted before assemble');
     const ftImmediateTools = hostTools(advHost.tools, agentFT2).filter(t => t.name.startsWith('mcp__wincu__'));
@@ -1661,8 +1661,13 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     const isModern03 = typeof probeHost.tools.setRoot === 'function' && typeof probeHost.tools.names === 'function';
     const isLegacy02 = !isModern03 && typeof probeHost.tools.schemas === 'function';
     await probeHost.dispose();
+    if (require('@deepseek-ai/dsh-tools/package.json').version.startsWith('0.4.')) {
+      assert.ok(isModern03 && ptc, 'DSH 0.4 must exercise PTC and official CUA isolation');
+    }
 
     if (isModern03 && ptc) {
+      // 0.4 renders each signature as tools.cua, older PTC hosts use cua inside a block.
+      const officialCuaSignature = /^\s*(?:tools\.)?cua:/m;
       let lastPtcBindingKeys = [];
       const livePtcRuntime = {
         language: 'typescript',
@@ -1735,7 +1740,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
         const asmA1 = await ptcHost.systemPrompt.assemble({ agent: agentA, scope: agentA, toolStep: stepA1 });
         const sdkA1 = asmA1.sections.find(s => s.name === 'tools:sdk')?.text ?? '';
         assert.match(sdkA1, /mcp__wincu__windows_computer_use_tools:/, 'CUWin lazy entry must appear in PTC tools:sdk');
-        assert.doesNotMatch(sdkA1, /^\s*cua:/m, 'Same-layer official cua must be hidden from PTC tools:sdk when CUWin is active');
+        assert.doesNotMatch(sdkA1, officialCuaSignature, 'Same-layer official cua must be hidden from PTC tools:sdk when CUWin is active');
         assert.doesNotMatch(sdkA1, /cua_get_api_reference:/, 'Inherited official CUA must be hidden from PTC tools:sdk when CUWin is active');
         assert.equal(ptcHost.tools[regMethod]('cua', agentA), undefined);
         assert.equal(ptcHost.tools.visible(agentA).has('cua'), false);
@@ -1757,7 +1762,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
         const stepB1 = ToolStep.capture(ptcHost.tools, agentB);
         const asmB1 = await ptcHost.systemPrompt.assemble({ agent: agentB, scope: agentB, toolStep: stepB1 });
         const sdkB1 = asmB1.sections.find(s => s.name === 'tools:sdk')?.text ?? '';
-        assert.match(sdkB1, /^\s*cua:/m, 'Official session must expose cua in PTC tools:sdk');
+        assert.match(sdkB1, officialCuaSignature, 'Official session must expose cua in PTC tools:sdk');
         assert.match(sdkB1, /cua_get_api_reference:/);
         assert.doesNotMatch(sdkB1, /mcp__wincu__/);
         assert.equal(ptcHost.tools[regMethod]('cua', agentB), cuaToolB, 'Official session must preserve exact tool definition identity');
@@ -1772,7 +1777,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
         await executeCommand(ptcHost.commandRuntime, agentB, '/wincu engine wincu');
         const staleAsmB = await ptcHost.systemPrompt.assemble({ agent: agentB, scope: agentB, toolStep: stepB1 });
         const staleSdkB = staleAsmB.sections.find(s => s.name === 'tools:sdk')?.text ?? '';
-        assert.match(staleSdkB, /^\s*cua:/m, 'Old pinned ToolStep cache must not be mutated retroactively');
+        assert.match(staleSdkB, officialCuaSignature, 'Old pinned ToolStep cache must not be mutated retroactively');
         assert.equal(ptcHost.tools[regMethod]('cua', agentB), undefined);
         assert.equal(ptcHost.tools.names(agentB).known.has('cua'), true);
         const staleExecB = await runPtcCode(agentB, stepB1, 'rc-b-stale', { call: 'cua', args: { method: 'getCapabilities' } });
@@ -1783,19 +1788,19 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
         const stepB2 = ToolStep.capture(ptcHost.tools, agentB);
         const asmB2 = await ptcHost.systemPrompt.assemble({ agent: agentB, scope: agentB, toolStep: stepB2 });
         const sdkB2 = asmB2.sections.find(s => s.name === 'tools:sdk')?.text ?? '';
-        assert.doesNotMatch(sdkB2, /^\s*cua:/m);
+        assert.doesNotMatch(sdkB2, officialCuaSignature);
         assert.match(sdkB2, /mcp__wincu__windows_computer_use_tools:/);
 
         // Reverse switch Session A: wincu -> official -> off -> wincu
         await executeCommand(ptcHost.commandRuntime, agentA, '/wincu engine official');
         const asmAOffl = await ptcHost.assemblePrompt(agentA);
-        assert.match(asmAOffl.sections.find(s => s.name === 'tools:sdk')?.text ?? '', /^\s*cua:/m);
+        assert.match(asmAOffl.sections.find(s => s.name === 'tools:sdk')?.text ?? '', officialCuaSignature);
         assert.equal(asmAOffl.sections.some(s => s.name === 'computer-use:dsh-cua'), true);
 
         await executeCommand(ptcHost.commandRuntime, agentA, '/wincu off');
         const asmAOff = await ptcHost.assemblePrompt(agentA);
         const sdkAOff = asmAOff.sections.find(s => s.name === 'tools:sdk')?.text ?? '';
-        assert.doesNotMatch(sdkAOff, /^\s*cua:/m);
+        assert.doesNotMatch(sdkAOff, officialCuaSignature);
         assert.doesNotMatch(sdkAOff, /mcp__wincu__/);
         assert.equal(asmAOff.sections.some(s => s.name === 'computer-use:dsh-cua'), false);
         assert.equal(asmAOff.sections.some(s => s.name === 'mcp:wincu'), false);
@@ -1873,10 +1878,11 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
         toolMode: 'native',
         beforePlugin: ({ tools: t }) => {
           const regMethod = typeof t.getRegistration === 'function' ? 'getRegistration' : 'registered';
+          // A frozen data property would prevent Cordis from proxying the method on read.
+          const original = t[regMethod];
           Object.defineProperty(t, regMethod, {
             configurable: false,
-            writable: false,
-            value: t[regMethod],
+            get: () => original,
           });
         },
       });

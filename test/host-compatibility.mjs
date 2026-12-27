@@ -17,12 +17,13 @@ assert.equal(findOwnEntry([other,legacy],fiber),legacy);assert.equal(findOwnEntr
 fiber.entry=other;assert.equal(findOwnEntry([legacy,other],fiber),other);
 const support=bridgeSupport();assert.equal(typeof support.version,'string');assert.equal(typeof support.tested,'boolean');
 assert.ok(Array.isArray(support.peerMismatches));
-for(const ver of ['0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4','0.3.0-rc.5']){
+for(const ver of ['0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4','0.3.0-rc.5','0.4.0-rc.1']){
   assert.equal(testedBridges.has(ver),true,`testedBridges must include ${ver}`);
   assert.equal(isTestedBridgeVersion(ver),true,`isTestedBridgeVersion(${ver}) must be true`);
   assert.deepEqual(bridgeSupport(ver),{version:ver,tested:true,legacyApprovalUiUnverified:false,peerMismatches:[]});
 }
 assert.deepEqual(bridgeSupport('0.3.0-rc.99'),{version:'0.3.0-rc.99',tested:false,legacyApprovalUiUnverified:false,peerMismatches:[]});
+assert.equal(isTestedBridgeVersion('0.4.0'),false);
 const connection={};
 const schemas={schemas:()=>[{name:'mcp__wincu__windows_computer_use_health'},{name:'mcp__other__health'}]};
 const connected={connectionStatusOf:handle=>{assert.equal(handle,connection);return {current:()=>({state:'connected',toolCount:1})}}};
