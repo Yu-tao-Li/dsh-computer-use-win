@@ -1,11 +1,39 @@
 import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
 const source=fs.readFileSync(new URL('../mcp/client.js',import.meta.url),'utf8');
-let definition;vm.runInNewContext(source.replace('return {apply,inject:', 'return {apply,dictionaries,inject:'),{window:{__ModuleLoader__:{load:d=>definition=d}}});
+let definition;vm.runInNewContext(source.replace('return {apply,inject:', 'return {apply,dictionaries,composerTrigger,inject:'),{window:{__ModuleLoader__:{load:d=>definition=d}}});
 const dict=definition.factory(()=>({})).dictionaries;
 assert.deepEqual(Object.keys(dict.zh).sort(),Object.keys(dict.en).sort());
 for(const locale of ['zh','en']){
   const { signInStepHidden, browserVisible }=dict[locale];
   assert.ok(signInStepHidden.includes(browserVisible),`${locale} sign-in guide must use the window toggle label`);
+  const {composerOn,composerMenuLabel,composerStatusRecording,composerStatusHandoff}=dict[locale];
+  for(const Tooltip of [undefined,function Tooltip(){}]){
+    const {composerTrigger}=definition.factory(id=>id==='react'?{createElement:(type,props,...children)=>({type,props,children})}:{Tooltip});
+    for(const status of [null,composerStatusRecording,composerStatusHandoff]){
+      const title=composerOn+' · '+composerMenuLabel;
+      const suffix=status?' · '+status:'';
+      const ref={},onKeyDown=()=>{};
+      const children=[{type:'icon'},'CUWin',{type:'chevron'}];
+      for(const state of [{},{'aria-expanded':true},{disabled:true}]){
+        const hint=state.disabled?dict[locale].composerGlobalOffTitle:title;
+        const tree=composerTrigger({title:hint,'aria-label':composerOn,ref,onKeyDown,...state},status,...children);
+        const button=Tooltip?tree.children[0]:tree;
+        assert.equal(tree.type,Tooltip||'button');
+        assert.equal(button.type,'button');
+        assert.deepEqual(button.children,children);
+        assert.equal(button.props['aria-label'],composerOn+suffix);
+        assert.equal(button.props.title,Tooltip&&!state.disabled?undefined:hint+suffix);
+        if(Tooltip){
+          assert.equal(tree.props.label,hint+suffix);
+          assert.equal(tree.props.disabled,Boolean(state['aria-expanded']||state.disabled));
+        }
+        assert.equal(button.props.disabled,state.disabled);
+        assert.equal(button.props['aria-expanded'],state['aria-expanded']);
+        assert.equal(button.props.ref,ref);
+        assert.equal(button.props.onKeyDown,onKeyDown);
+      }
+    }
+  }
 }
 const errors=[];
 for(const [locale,entries] of Object.entries(dict))for(const [key,value] of Object.entries(entries)){
