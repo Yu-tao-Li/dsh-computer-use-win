@@ -14,7 +14,7 @@ import {createSettingsFields} from './settings-schema.mjs';
 import { chromiumApplication, chromePlusUserDataDir, isGeckoExecutable } from './browser-detection.mjs';
 import { STORAGE_CHECK_ERROR_CODES, classifyStorageSecurityError, formatAclRuleHintText, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
 import { atomicJson, IN_WSL } from './platform-env.mjs';
-import { PLAN_NUDGE_TEXT, buildDirtyEditReminder, buildWorkingAnchor, installActivity } from './activity.mjs';
+import { PLAN_NUDGE_TEXT, REDUNDANT_PLAN_ANCHOR_TAG, WORKING_ANCHOR_HANDOFF_STATES, buildDirtyEditReminder, buildWorkingAnchor, installActivity } from './activity.mjs';
 import { systemLocale } from './overlay-strings.mjs';
 import { DESKTOP_ONLY_TOOLS, TOOL_NAMES } from './catalog.mjs';
 import { defaultExtensionPipeName, pluginDataRoot, sharedExtensionDataPath, sharedExtensionDataRoot } from './data-paths.mjs';
@@ -2780,12 +2780,12 @@ export function createHandoffExecuteMiddleware({
 
 const WORKING_ANCHOR_SOURCE_KIND = 'plugin:windows-computer-use';
 const WORKING_ANCHOR_SOURCE_FORM = 'working-anchor';
-const WORKING_ANCHOR_LIVE_HANDOFF_STATES = new Set([
-  'awaiting_human',
-  'paused_by_user',
-  'resuming_verify',
-  'privacy_curtain',
-]);
+
+function hasExactHandoffTag(summary, handoffState) {
+  if (!summary || !handoffState) return false;
+  const escaped = String(handoffState).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|\\s)handoff=${escaped}(?=$|\\s|\\|)`).test(summary);
+}
 
 function isWcuWorkingAnchorMessage(msg) {
   return Boolean(
@@ -2942,7 +2942,20 @@ export function attachWorkingAnchorToDecision(decision, timeline, options = {}) 
   const compactionAnchorText = typeof rawCompactionAnchor === 'string'
     ? rawCompactionAnchor.trim()
     : (typeof rawCompactionAnchor?.text === 'string' ? rawCompactionAnchor.text.trim() : '');
+  const activeHandoffState = WORKING_ANCHOR_HANDOFF_STATES.has(options?.activeHandoffState)
+    ? options.activeHandoffState
+    : '';
   let mergedAnchor = anchor;
+  if (activeHandoffState) {
+    const handoffToken = `handoff=${activeHandoffState}`;
+    if (!mergedAnchor) {
+      mergedAnchor = `[Working Anchor] ${handoffToken}`;
+    } else if (/\bhandoff=[^\s|]+/.test(mergedAnchor)) {
+      mergedAnchor = mergedAnchor.replace(/\bhandoff=[^\s|]+/, handoffToken);
+    } else {
+      mergedAnchor = `${mergedAnchor} ${handoffToken}`;
+    }
+  }
   if (compactionAnchorText) {
     if (mergedAnchor) {
       const stripped = compactionAnchorText.replace(/^\[Working Anchor\]\s*/i, '').trim();
@@ -2950,12 +2963,6 @@ export function attachWorkingAnchorToDecision(decision, timeline, options = {}) 
     } else {
       mergedAnchor = compactionAnchorText;
     }
-  }
-  const activeHandoffState = WORKING_ANCHOR_LIVE_HANDOFF_STATES.has(options?.activeHandoffState)
-    ? options.activeHandoffState
-    : '';
-  if (!mergedAnchor && activeHandoffState) {
-    mergedAnchor = `[Working Anchor] handoff=${activeHandoffState}`;
   }
   const combinedText = [mergedAnchor, dirtyReminder, planNudgeText].filter(Boolean).join('\n');
   if (!combinedText) return decision;
@@ -6781,8 +6788,10 @@ export async function apply(ctx, config) {
     createSessionToolsHandler,
   } = sessionToolsMod;
   const dirtyLedger = typeof crossLaneGuardMod.createDirtyEditLedger === 'function'
-    ? crossLaneGuardMod.createDirtyEditLedger()
-    : (typeof crossLaneGuardMod.DirtyEditLedger === 'function' ? new crossLaneGuardMod.DirtyEditLedger() : null);
+    ? crossLaneGuardMod.createDirtyEditLedger({ sessionTtlMs: 30 * 60 * 1000, windowTtlMs: 30 * 60 * 1000 })
+    : (typeof crossLaneGuardMod.DirtyEditLedger === 'function'
+      ? new crossLaneGuardMod.DirtyEditLedger({ sessionTtlMs: 30 * 60 * 1000, windowTtlMs: 30 * 60 * 1000 })
+      : null);
   if (dirtyLedger) runtime.dirtyLedger = dirtyLedger;
   const sessionAnchorDelivery = new WeakMap();
   const getSessionAnchorDelivery = (sessionObj) => {
@@ -6794,32 +6803,54 @@ export async function apply(ctx, config) {
     }
     return entry;
   };
+  const rememberDeliveredHandoffId = (delivery, handoffId) => {
+    if (!delivery || !handoffId) return;
+    delivery.deliveredHandoffIds.add(handoffId);
+    while (delivery.deliveredHandoffIds.size > 64) {
+      const oldest = delivery.deliveredHandoffIds.values().next().value;
+      if (oldest === undefined) break;
+      delivery.deliveredHandoffIds.delete(oldest);
+    }
+  };
   const confirmCommittedAnchor = (sessionObj, msg) => {
     if (!sessionObj || !isWcuWorkingAnchorMessage(msg)) return;
     const delivery = getSessionAnchorDelivery(sessionObj);
     const msgId = typeof msg.id === 'string' ? msg.id : '';
     const proposal = delivery && msgId ? delivery.pendingProposals.get(msgId) : null;
-    if (delivery && msgId && proposal) delivery.pendingProposals.delete(msgId);
+    if (!proposal) return;
+    delivery.pendingProposals.delete(msgId);
     const parsed = parseVisibleWorkingAnchorMessage(msg);
-    const deliveredPlanNudge = Boolean(proposal?.planNudge || (!proposal && parsed?.planNudge === PLAN_NUDGE_TEXT));
-    const deliveredRedundantPlan = Boolean(proposal?.redundantPlan || (!proposal && parsed?.summary && parsed.summary.includes('plan=redundant')));
+    if (!parsed) return;
+    const deliveredPlanNudge = Boolean(
+      proposal.expectedPlanNudge &&
+      parsed.planNudge === proposal.expectedPlanNudge,
+    );
+    const deliveredRedundantPlan = Boolean(
+      proposal.expectsRedundantPlan &&
+      parsed.summary &&
+      parsed.summary.includes(REDUNDANT_PLAN_ANCHOR_TAG),
+    );
     if (sessionObj?.id && (deliveredPlanNudge || deliveredRedundantPlan)) {
       try {
-        activity?.confirmPlanStepDelivered?.(sessionObj.id, proposal?.turn, {
+        activity?.confirmPlanStepDelivered?.(sessionObj.id, proposal.turn, {
           planNudge: deliveredPlanNudge,
           redundantPlan: deliveredRedundantPlan,
         });
       } catch {}
     }
-    if (delivery && proposal?.handoffId) {
-      delivery.deliveredHandoffIds.add(proposal.handoffId);
-      while (delivery.deliveredHandoffIds.size > 64) {
-        const oldest = delivery.deliveredHandoffIds.values().next().value;
-        if (oldest === undefined) break;
-        delivery.deliveredHandoffIds.delete(oldest);
-      }
+    if (
+      proposal.handoffId &&
+      proposal.expectedHandoffState &&
+      hasExactHandoffTag(parsed.summary, proposal.expectedHandoffState)
+    ) {
+      rememberDeliveredHandoffId(delivery, proposal.handoffId);
     }
-    if (delivery && proposal?.dirtyRev !== null && proposal?.dirtyRev !== undefined) {
+    if (
+      proposal.dirtyRev !== null &&
+      proposal.dirtyRev !== undefined &&
+      proposal.expectedDirty &&
+      parsed.dirty === proposal.expectedDirty
+    ) {
       delivery.deliveredDirtyRev = proposal.dirtyRev;
     }
   };
@@ -7045,8 +7076,18 @@ export async function apply(ctx, config) {
       try { if (session?.id) compactionAnchors.delete(session.id); } catch {}
       try {
         if (session?.id && dirtyLedger) {
-          if (typeof dirtyLedger.clearTurn === 'function') dirtyLedger.clearTurn(session.id, event?.data?.turn);
-          else if (typeof dirtyLedger.clearSession === 'function') dirtyLedger.clearSession(session.id);
+          const endedTurn = Number.isInteger(event?.data?.turn) ? event.data.turn : undefined;
+          const endedTl = endedTurn !== undefined ? (activity?.getTurnTimeline?.(session.id, endedTurn) ?? null) : null;
+          if (typeof dirtyLedger.clearTurn === 'function') {
+            dirtyLedger.clearTurn(session.id, endedTurn);
+          } else if (endedTurn !== undefined && (!endedTl || !Array.isArray(endedTl.steps) || endedTl.steps.length === 0)) {
+            // Unresolved dirty edits survive the immediate WCU turn so a compacted follow-up
+            // turn or return to the same document can still recover the reminder once; once
+            // a full non-WCU turn finishes without touching desktop/browser, drop stale debt.
+            dirtyLedger.clearSession?.(session.id);
+          } else {
+            dirtyLedger.pruneExpired?.();
+          }
         }
       } catch {}
       const currentHandoff = handoffStore.getSnapshot()?.current;
@@ -8794,9 +8835,15 @@ export async function apply(ctx, config) {
           await compactionEpochStore.flush();
         }
       }
+      try { dirtyLedger?.pruneExpired?.(); } catch {}
       const currentDirtyRev = typeof dirtyLedger?.getSessionRevision === 'function'
         ? dirtyLedger.getSessionRevision(sessionId)
         : null;
+      const currentDirtyReminder = buildDirtyEditReminder(anchorTimeline, {
+        dirtyLedger,
+        sessionId,
+        maxChars: 60,
+      });
       const handoffEventUnseen = Boolean(
         delivery &&
         activeHandoffId &&
@@ -8811,6 +8858,7 @@ export async function apply(ctx, config) {
       );
       const attached = attachWorkingAnchorToDecision(compactedDecision, anchorTimeline, {
         dirtyLedger,
+        dirtyReminder: currentDirtyReminder,
         sessionId,
         session,
         activeHandoffState: activeHandoffState !== 'idle' ? activeHandoffState : '',
@@ -8820,12 +8868,26 @@ export async function apply(ctx, config) {
         planNudge: planStepCtx.needsPlanNudge,
         compactionAnchor,
       });
-      if (delivery && attached === compactedDecision) {
-        // If a live handoff/dirty state was already satisfied by a restored surface, seed its
-        // id/rev so a subsequent distinct handoff or save->re-dirty still triggers delivery.
-        if (activeHandoffId) delivery.deliveredHandoffIds.add(activeHandoffId);
-        if (currentDirtyRev !== null && dirtyLedger?.isDirty?.(sessionId)) {
-          delivery.deliveredDirtyRev = currentDirtyRev;
+      if (delivery && compactedDecision?.kind === 'enter' && attached === compactedDecision) {
+        // When emission was skipped because the live surface already visibly covers the
+        // exact component(s), confirm only those visibly covered components.
+        const coveredHit = findLatestVisibleWorkingAnchor({
+          session,
+          pendingMessages: Array.isArray(compactedDecision.messages) ? compactedDecision.messages : [],
+        });
+        const covered = coveredHit ? parseVisibleWorkingAnchorMessage(coveredHit.msg) : null;
+        if (covered) {
+          if (activeHandoffId && activeHandoffState !== 'idle' && hasExactHandoffTag(covered.summary, activeHandoffState)) {
+            rememberDeliveredHandoffId(delivery, activeHandoffId);
+          }
+          if (currentDirtyRev !== null && currentDirtyReminder && covered.dirty === currentDirtyReminder) {
+            delivery.deliveredDirtyRev = currentDirtyRev;
+          }
+          if (planStepCtx.redundantPlanSeen && covered.summary && covered.summary.includes(REDUNDANT_PLAN_ANCHOR_TAG)) {
+            try {
+              activity?.confirmPlanStepDelivered?.(sessionId, stepTurn, { redundantPlan: true });
+            } catch {}
+          }
         }
       }
       if (delivery && attached !== compactedDecision && Array.isArray(attached?.messages)) {
@@ -8835,9 +8897,15 @@ export async function apply(ctx, config) {
           delivery.pendingProposals.set(proposedMsg.id, {
             turn: stepTurn,
             handoffId: activeHandoffId,
+            expectedHandoffState: activeHandoffState !== 'idle' ? activeHandoffState : '',
             dirtyRev: proposedParsed?.dirty ? currentDirtyRev : null,
-            planNudge: Boolean(planStepCtx.needsPlanNudge),
-            redundantPlan: Boolean(planStepCtx.redundantPlanSeen),
+            expectedDirty: proposedParsed?.dirty ?? '',
+            expectedPlanNudge: planStepCtx.needsPlanNudge ? PLAN_NUDGE_TEXT : '',
+            expectsRedundantPlan: Boolean(
+              planStepCtx.redundantPlanSeen &&
+              proposedParsed?.summary &&
+              proposedParsed.summary.includes(REDUNDANT_PLAN_ANCHOR_TAG),
+            ),
           });
           while (delivery.pendingProposals.size > 16) {
             const oldest = delivery.pendingProposals.keys().next().value;

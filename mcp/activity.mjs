@@ -2280,7 +2280,7 @@ const WORKING_ANCHOR_WRITE_TOOLS = new Set([
 ]);
 const WORKING_ANCHOR_NAV_ELEMENT_RE = /(?:^|:)(?:address|new-tab|connect)$/;
 const WORKING_ANCHOR_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{2,60}$/;
-const WORKING_ANCHOR_HANDOFF_STATES = new Set([
+export const WORKING_ANCHOR_HANDOFF_STATES = new Set([
   'awaiting_human',
   'paused_by_user',
   'resuming_verify',
@@ -3476,6 +3476,24 @@ export function buildDirtyEditReminder(timeline, { dirtyLedger = null, sessionId
         else clearCorrespondingDirtyWindows(dirtyWindows, { handles: new Set(), processes: new Set(), titles: new Set() });
         syncUncommittedAfterClear();
       }
+    }
+
+    if (stepSucceeded && (tool === 'close_window' || step.closed === true || step.windowClosed === true)) {
+      const closeHints = {
+        handles: new Set(handleKey ? [handleKey] : []),
+        processes: new Set(procLower ? [procLower] : []),
+        titles: new Set(winTitle ? [normalizeComparableTitle(winTitle)] : []),
+      };
+      if (winKey && dirtyWindows.has(winKey)) {
+        dirtyWindows.delete(winKey);
+      } else {
+        clearCorrespondingDirtyWindows(dirtyWindows, closeHints);
+      }
+      pendingSaveDialog = false;
+      pendingNonSaveDialog = false;
+      pendingSaveTarget = null;
+      syncUncommittedAfterClear();
+      continue;
     }
 
     if (stepSucceeded && isSaveShortcutStep(step)) {

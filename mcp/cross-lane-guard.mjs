@@ -27,6 +27,7 @@ export const TRANSITION_MISMATCH_CODE = STRUCTURED_RECOVERY_CODES.TRANSITION_MIS
 export const CROSS_LANE_SUGGESTED_ACTION = LOOP_SUGGESTED_ACTION;
 
 export const DIRTY_TITLE_MARK_RE = /(?:[*●•]|未保存|\b(?:unsaved|modified)\b)/i;
+const DOC_EDITOR_PROCESS_RE = /^(?:notepad|notepad\+\+|winword|excel|powerpnt|wps|et|wpp|wordpad|code|sublime_text|soffice)(?:\.exe)?$/i;
 
 export const DIRTY_EDIT_LEDGER_DEFAULTS = Object.freeze({
   maxSessions: 64,
@@ -982,13 +983,21 @@ export class DirtyEditLedger {
       }
     }
 
-    if (normLane === 'desktop' && effectiveTitle && DIRTY_TITLE_MARK_RE.test(effectiveTitle)) {
-      this.observeWindowState({
-        sessionId,
-        windowHandle: rawHwnd,
-        title: effectiveTitle,
-        processName,
-      });
+    if (normLane === 'desktop' && effectiveTitle) {
+      if (DIRTY_TITLE_MARK_RE.test(effectiveTitle)) {
+        this.observeWindowState({
+          sessionId,
+          windowHandle: rawHwnd,
+          title: effectiveTitle,
+          processName,
+        });
+      } else if (rawHwnd !== null && rawHwnd !== undefined && DOC_EDITOR_PROCESS_RE.test(normalizeProcessName(processName))) {
+        this.markDirty(sessionId, rawHwnd, {
+          title: effectiveTitle,
+          processName,
+          action: 'edit',
+        });
+      }
     }
 
     return this.getPendingCommit(sessionId);
@@ -1050,8 +1059,12 @@ export class DirtyEditLedger {
       }
     } else if (cleanTitle && session.windows.has(hwndKey)) {
       // Dirty marker (*, ●, 未保存, etc.) disappeared from the window title -> clear unsaved state.
-      session.windows.delete(hwndKey);
-      this._bumpRevision(sessionId);
+      // Only clear title-driven entries so edited doc-editor windows without a '*' marker
+      // are not wiped by a subsequent read-only snapshot before an explicit save or close.
+      if (session.windows.get(hwndKey)?.dirtyByTitle === true) {
+        session.windows.delete(hwndKey);
+        this._bumpRevision(sessionId);
+      }
     }
 
     return this.getPendingCommit(sessionId);
