@@ -189,7 +189,69 @@
         "@deepseek-ai/dsh-client-ui-conversation"
       ],
       "platform": "web"
-    }
+    },
+    "dataDirsVersion": 2,
+    "dataDirs": [
+      {
+        "id": "wcu-experience",
+        "root": "dshHome",
+        "path": "dsh-computer-use-win/experience",
+        "env": [
+          "WCU_EXPERIENCE_DIR"
+        ],
+        "role": "config",
+        "required": false,
+        "allowOutsideHome": false,
+        "label": {
+          "zh": "学到的经验",
+          "en": "Learned notes"
+        },
+        "include": [
+          "apps/win-*.json",
+          "apps/web-*.json"
+        ],
+        "exclude": [
+          "*.lock",
+          "*.tmp",
+          "*.bak",
+          "calls.jsonl",
+          "traces.jsonl",
+          "learning-state.json",
+          "learned-index.json",
+          ".learned-index.json"
+        ]
+      },
+      {
+        "id": "wcu-workflows",
+        "root": "dshHome",
+        "path": "dsh-computer-use-win/test-cases",
+        "env": [
+          "WCU_TEST_CASE_DIR"
+        ],
+        "role": "config",
+        "required": false,
+        "allowOutsideHome": false,
+        "label": {
+          "zh": "固定流程",
+          "en": "Saved workflows"
+        },
+        "include": [
+          "case-*.md"
+        ],
+        "exclude": [
+          "*/*/**",
+          "drafts",
+          "drafts/**",
+          ".pending-*",
+          "*.lock",
+          "*.lock.*",
+          "*.tmp*",
+          "*.bak",
+          "learned-index.json",
+          ".learned-index.json"
+        ]
+      }
+    ]
   },
   "exports": {
     ".": "./mcp/dsh-plugin.mjs",
