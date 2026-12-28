@@ -1840,6 +1840,27 @@ app.whenReady().then(async()=>{
   await evaluate("window.saveGate=null;window.releaseSave();void 0");
   await until("!!document.querySelector('[data-wincu-update-dialog] [data-wincu-auto-update-error]')&&!document.querySelector('[data-wincu-update-restart-now]').disabled");
   assert.equal(await evaluate('window.snapshot.value.autoUpdate'),false,'Failed save rolls back cleanly');
+  assert.ok(await evaluate("document.querySelector('[data-wincu-auto-update-error]').textContent.includes('自动更新 · 保存失败')"));
+  await evaluate("const original=window.fakeFetch;window.fakeFetch=call=>call.url==='/dsh-computer-use-win/api/restart'&&call.method==='POST'?new Promise(r=>{window.rejectRestart=()=>r({status:409,body:{ok:false}});}):original(call);document.querySelector('[data-wincu-update-restart-now]').click()");
+  await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='restarting'");
+  await assertNoAutoPrompt();
+  await evaluate("window.rejectRestart();void 0");
+  await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='failed'");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-auto-update-error]')"),false,'Restart failure does not carry the earlier save error');
+  await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
+  await until("!document.querySelector('[data-wincu-update-dialog]')");
+  // Choosing Later during a save leaves any subsequent failure in the settings status only.
+  await beginDownload();
+  await evaluate("window.failSave=2");
+  await enableDuringDownload();
+  await finishDownload('restart');
+  await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
+  await until("!document.querySelector('[data-wincu-update-dialog]')");
+  await evaluate("window.saveGate=null;window.releaseSave();void 0");
+  await until("window.failSave===0&&window.__wcuUpdateTest.state().autoUpdateGuide==='idle'&&!!document.querySelector('[data-wincu-status=error]')");
+  await evaluate("document.querySelector('[data-wincu-update-reminder]').click()");
+  await until("document.querySelector('[data-wincu-update-dialog]')?.dataset.wincuUpdateDialog==='restart'");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-auto-update-error]')"),false,'Reopening after a late save failure starts clean');
   await assertNoAutoPrompt();
   await evaluate("document.querySelector('[data-wincu-update-dialog] button').click()");
   await until("!document.querySelector('[data-wincu-update-dialog]')");

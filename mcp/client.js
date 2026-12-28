@@ -5729,7 +5729,7 @@ window.__ModuleLoader__.load({
     async function restartNow(){
       const {restartVia,restarting}=updateStore.state;
       if(!restartVia||restarting)return;
-      updateStore.set({restarting:true,restartFailed:false});
+      updateStore.set({restarting:true,restartFailed:false,autoUpdateError:null});
       let ok=true;
       try{
         ({ok}=await requestJson(RESTART_ROUTE,{method:'POST',body:{},headers:{'x-wcu-request':'1'},timeoutMs:15000}));
@@ -5894,7 +5894,7 @@ window.__ModuleLoader__.load({
         h('div',{className:'wcu-update-dialog-footer'},
           saving?h('span',{role:'status','data-wincu-auto-update-saving':true},t('saving')):null,
           h('div',{className:'wcu-dialog-actions'},...actions)),
-        !saving&&state.autoUpdateError?h('p',{role:'alert','data-tone':'error',className:'wcu-update-dialog-error','data-wincu-auto-update-error':true},state.autoUpdateError):null);
+        !saving&&state.autoUpdateError?h('p',{role:'alert','data-tone':'error',className:'wcu-update-dialog-error','data-wincu-auto-update-error':true},t('autoUpdate')+' · '+state.autoUpdateError):null);
     }
     function ReportButton({t}){
       const [state,setState]=React.useState({phase:'idle',dialog:null});
@@ -6789,9 +6789,11 @@ window.__ModuleLoader__.load({
           if(seq!==autoUpdateGuideSeq)return;
           const now=scope.getSnapshot().value??{};
           const isNowOn=now.updateCheck!==false&&now.autoUpdate===true;
+          // A dismissed dialog must not inherit a late error when reopened.
+          const visible=updateStore.state.phase==='updating'||updateStore.state.dialog;
           updateStore.set({
             autoUpdateGuide:outcome?.ok&&isNowOn?'confirmed':'idle',
-            autoUpdateError:outcome?.ok||isNowOn?null:outcome?.error||t('failed'),
+            autoUpdateError:outcome?.ok||isNowOn||!visible?null:outcome?.error||t('failed'),
           });
         },
       };
