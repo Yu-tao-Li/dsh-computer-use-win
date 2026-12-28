@@ -127,9 +127,18 @@ function areaCollectsFile(area, innerRel) {
   return true;
 }
 
-// Unit-verify include/exclude precision for both areas.
-assert.equal(areaCollectsFile(expArea, 'apps/win-notepad-0123456789abcdef.json'), true);
-assert.equal(areaCollectsFile(expArea, 'apps/web-example.org-0123456789abcdef.json'), true);
+// Unit-verify include/exclude precision for both areas (including dotted hosts/apps
+// whose names legitimately contain `.tmp.`, `.lock.`, or `.damaged-`).
+for (const allowed of [
+  'apps/win-notepad-0123456789abcdef.json',
+  'apps/web-example.org-0123456789abcdef.json',
+  'apps/web-docs.tmp.example.org-0123456789abcdef.json',
+  'apps/win-app.tmpworker-0123456789abcdef.json',
+  'apps/web-ops.lock.example.org-0123456789abcdef.json',
+  'apps/web-demo.damaged-test.example.org-0123456789abcdef.json',
+]) {
+  assert.equal(areaCollectsFile(expArea, allowed), true, `wcu-experience must include ${allowed}`);
+}
 for (const rejected of [
   'calls.jsonl',
   'traces.jsonl',
@@ -138,6 +147,7 @@ for (const rejected of [
   '.learned-index.json',
   'apps/win-notepad-0123456789abcdef.json.lock',
   'apps/win-notepad-0123456789abcdef.json.lock.1',
+  'apps/win-notepad-0123456789abcdef.json.lock.uuid.tmp',
   'apps/win-notepad-0123456789abcdef.json.uuid.tmp',
   'apps/win-notepad-0123456789abcdef.json.bak',
   'apps/win-notepad-0123456789abcdef.json.damaged-1700000000000',
@@ -232,12 +242,29 @@ try {
   delete process.env.WCU_TEST_CASE_DIR;
 
   const notepad = appForImage('C:\\Windows\\System32\\Notepad.exe');
+  const cnApp = appForImage('C:\\Tools\\测试程序.exe');
+  const tmpWorkerApp = appForImage('C:\\Tools\\App.tmpWorker.exe');
   const site = appForUrl('https://example.org/docs');
-  const savedWin = await saveNote(notepad, { text: 'Use invoke on File menu items.' });
-  const savedWeb = await saveNote(site, { text: 'Dismiss cookie banner before typing.' });
+  const tmpSite = appForUrl('https://docs.tmp.example.org/guide');
+  const lockSite = appForUrl('https://ops.lock.example.org/status');
+  const damagedSite = appForUrl('https://demo.damaged-test.example.org/panel');
+  const positiveApps = [
+    { app: notepad, text: 'Use invoke on File menu items.' },
+    { app: cnApp, text: '等待主窗口加载完成后再操作。' },
+    { app: tmpWorkerApp, text: 'Click Refresh before reading rows.' },
+    { app: site, text: 'Dismiss cookie banner before typing.' },
+    { app: tmpSite, text: 'Expand sidebar before clicking search.' },
+    { app: lockSite, text: 'Use keyboard shortcut to open status tab.' },
+    { app: damagedSite, text: 'Confirm dialog button via invoke.' },
+  ];
+  const savedNotes = new Map();
+  for (const item of positiveApps) {
+    const saved = await saveNote(item.app, { text: item.text });
+    savedNotes.set(item.app.key, saved.note.id);
+  }
   const wfData = {
     version: 1,
-    name: 'Open daily report',
+    name: '打开日报 Open daily report',
     description: 'Simple migrated workflow fixture',
     target: { kind: 'window', key: createHash('sha256').update('notepad').digest('hex') },
     steps: [
@@ -254,8 +281,9 @@ try {
   writeFileSync(path.join(srcPluginRoot, 'experience', 'learning-state.json'), '{"lastRun":1}\n');
   writeFileSync(path.join(srcPluginRoot, 'experience', 'learned-index.json'), '{"v":1}\n');
   const expAppFiles = walkRelFiles(path.join(srcPluginRoot, 'experience', 'apps'));
-  assert.equal(expAppFiles.length, 2);
+  assert.equal(expAppFiles.length, positiveApps.length);
   writeFileSync(path.join(srcPluginRoot, 'experience', 'apps', expAppFiles[0] + '.lock'), '{"v":2,"host":"foreign-machine","token":"stale"}\n');
+  writeFileSync(path.join(srcPluginRoot, 'experience', 'apps', expAppFiles[0] + '.lock.uuid.tmp'), '{}\n');
   writeFileSync(path.join(srcPluginRoot, 'experience', 'apps', expAppFiles[0] + '.tmp'), '{}\n');
   writeFileSync(path.join(srcPluginRoot, 'experience', 'apps', expAppFiles[0] + '.damaged-1'), 'broken\n');
 
@@ -291,7 +319,7 @@ try {
     copiedByArea[area.id] = copied;
   }
 
-  assert.equal(copiedByArea['wcu-experience'].length, 2, `expected exactly 2 note files migrated, got ${JSON.stringify(copiedByArea['wcu-experience'])}`);
+  assert.equal(copiedByArea['wcu-experience'].length, positiveApps.length, `expected all ${positiveApps.length} note files migrated, got ${JSON.stringify(copiedByArea['wcu-experience'])}`);
   assert.equal(copiedByArea['wcu-workflows'].length, 1, `expected exactly 1 workflow file migrated, got ${JSON.stringify(copiedByArea['wcu-workflows'])}`);
 
   const dstPluginRoot = path.join(dstDsh, 'dsh-computer-use-win');
@@ -310,7 +338,18 @@ try {
     assert.equal(existsSync(path.join(dstPluginRoot, forbiddenDst)), false, `migrated target must NOT contain ${forbiddenDst}`);
   }
   const allDstFiles = walkRelFiles(dstPluginRoot);
-  assert.equal(allDstFiles.some((f) => /\.lock|\.tmp|\.damaged-/.test(f)), false, 'migrated target must contain zero lock/tmp/damaged files');
+  assert.equal(
+    allDstFiles.some((f) => /\.(?:lock|tmp|bak)$|\.(?:json|md)\.(?:lock\.[^/]+|damaged-\d+)$/.test(f)),
+    false,
+    `migrated target must contain zero lock/tmp/bak/damaged sidecar files, got: ${JSON.stringify(allDstFiles)}`,
+  );
+  assert.deepEqual(
+    allDstFiles.slice().sort(),
+    [
+      ...expAppFiles.map((f) => `experience/apps/${f}`),
+      ...wfFiles.map((f) => `test-cases/${f}`),
+    ].sort(),
+  );
 
   // Verify clean read + write in destination DSH_HOME (no EXPERIENCE_BUSY from foreign lock!).
   const dstEnv = {
@@ -328,18 +367,19 @@ try {
   });
 
   const apps = await listApps(dstEnv);
-  assert.equal(apps.length, 2);
-  assert.equal((await readApp(notepad.key, dstEnv))?.notes?.[0]?.id, savedWin.note.id);
-  assert.equal((await readApp(site.key, dstEnv))?.notes?.[0]?.id, savedWeb.note.id);
+  assert.equal(apps.length, positiveApps.length, `expected all ${positiveApps.length} apps readable after migration, got ${apps.length}`);
+  for (const item of positiveApps) {
+    assert.equal((await readApp(item.app.key, dstEnv))?.notes?.[0]?.id, savedNotes.get(item.app.key), `note for ${item.app.key} must round-trip intact`);
+  }
   // Write a new note into the migrated file -> proves no stale lock blocked writes.
   const followUp = await saveNote(notepad, { text: 'Second note after clean migration.' });
   assert.ok(followUp.note.id);
 
   const listedWf = await listCases(dstEnv);
-  assert.deepEqual(listedWf, { cases: ['Open daily report'], skipped: 0 });
-  const loadedWf = await getCase('Open daily report', dstEnv);
-  assert.equal(loadedWf.name, 'Open daily report');
-  const updatedWf = await updateWorkflowMeta('Open daily report', { aliases: ['daily report'] }, dstEnv);
+  assert.deepEqual(listedWf, { cases: ['打开日报 Open daily report'], skipped: 0 });
+  const loadedWf = await getCase('打开日报 Open daily report', dstEnv);
+  assert.equal(loadedWf.name, '打开日报 Open daily report');
+  const updatedWf = await updateWorkflowMeta('打开日报 Open daily report', { aliases: ['daily report'] }, dstEnv);
   assert.deepEqual(updatedWf.aliases, ['daily report']);
 
   console.log(JSON.stringify({

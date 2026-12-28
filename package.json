@@ -212,10 +212,8 @@
         ],
         "exclude": [
           "*.lock",
-          "*.lock.*",
-          "*.tmp*",
+          "*.tmp",
           "*.bak",
-          "*.damaged-*",
           "calls.jsonl",
           "traces.jsonl",
           "learning-state.json",
