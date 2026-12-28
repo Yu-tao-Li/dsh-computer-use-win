@@ -2778,6 +2778,153 @@ export function createHandoffExecuteMiddleware({
   };
 }
 
+const WORKING_ANCHOR_SOURCE_KIND = 'plugin:windows-computer-use';
+const WORKING_ANCHOR_SOURCE_FORM = 'working-anchor';
+const WORKING_ANCHOR_LIVE_HANDOFF_STATES = new Set([
+  'awaiting_human',
+  'paused_by_user',
+  'resuming_verify',
+  'privacy_curtain',
+]);
+
+function isWcuWorkingAnchorMessage(msg) {
+  return Boolean(
+    msg &&
+    typeof msg === 'object' &&
+    msg.role === 'user' &&
+    msg.source &&
+    typeof msg.source === 'object' &&
+    msg.source.kind === WORKING_ANCHOR_SOURCE_KIND &&
+    msg.source.form === WORKING_ANCHOR_SOURCE_FORM,
+  );
+}
+
+function parseVisibleWorkingAnchorMessage(msg) {
+  if (!isWcuWorkingAnchorMessage(msg)) return null;
+  let rawText = '';
+  if (typeof msg.content === 'string') {
+    rawText = msg.content.trim();
+  } else if (
+    Array.isArray(msg.content) &&
+    msg.content.length > 0 &&
+    msg.content.every((block) => block && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string')
+  ) {
+    rawText = msg.content.map((block) => block.text).join('\n').trim();
+  } else {
+    // Reject non-text or heterogeneous content blocks as non-equivalent.
+    return null;
+  }
+  if (!rawText) return null;
+  const lines = rawText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  let summary = '';
+  let dirty = '';
+  let planNudge = '';
+  let canonical = true;
+  for (const line of lines) {
+    if (line.startsWith('[Working Anchor]')) {
+      if (summary) canonical = false;
+      else summary = line;
+    } else if (/^\[(?:UNSAVED|UNCOMMITTED):/.test(line)) {
+      if (dirty) canonical = false;
+      else dirty = line;
+    } else if (line === PLAN_NUDGE_TEXT) {
+      if (planNudge) canonical = false;
+      else planNudge = line;
+    } else {
+      canonical = false;
+    }
+  }
+  return { rawText, summary, dirty, planNudge, canonical };
+}
+
+function foldSurfaceMessagesFromEvents(events) {
+  if (!Array.isArray(events) || events.length === 0) return [];
+  const nodes = [];
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (!ev || typeof ev !== 'object') continue;
+    const type = ev.type;
+    if (type !== 'user/message' && type !== 'assistant/message' && type !== 'tool/result') continue;
+    const msg = type === 'user/message' ? ev.data : (ev.data?.message ?? ev.data);
+    const seq = Number.isSafeInteger(ev.seq) ? ev.seq : i;
+    const op = ev.surfaceOp;
+    if (op && typeof op === 'object' && op.op === 'replace' && Number.isSafeInteger(op.start) && Number.isSafeInteger(op.end)) {
+      const startIdx = nodes.findIndex((n) => n.seq === op.start);
+      const endIdx = nodes.findIndex((n) => n.seq === op.end);
+      if (startIdx >= 0 && endIdx >= startIdx) {
+        nodes.splice(startIdx, endIdx - startIdx + 1, { seq, msg });
+      }
+    } else if (op === undefined || op === 'append') {
+      nodes.push({ seq, msg });
+    }
+  }
+  return nodes.map((n) => n.msg);
+}
+
+function findLatestVisibleWorkingAnchor({ session = null, pendingMessages = [], existingMessages = null } = {}) {
+  if (Array.isArray(pendingMessages)) {
+    for (let i = pendingMessages.length - 1; i >= 0; i--) {
+      if (isWcuWorkingAnchorMessage(pendingMessages[i])) {
+        return { msg: pendingMessages[i], fromPending: true };
+      }
+    }
+  }
+  if (Array.isArray(existingMessages)) {
+    for (let i = existingMessages.length - 1; i >= 0; i--) {
+      if (isWcuWorkingAnchorMessage(existingMessages[i])) {
+        return { msg: existingMessages[i], fromPending: false };
+      }
+    }
+    return null;
+  }
+  if (!session || typeof session !== 'object') return null;
+  try {
+    const surfaceNodes = session?.surface?.nodes;
+    if (
+      Array.isArray(surfaceNodes) &&
+      typeof session.eventAt === 'function' &&
+      typeof session.deriveEventMessage === 'function'
+    ) {
+      for (let i = surfaceNodes.length - 1; i >= 0; i--) {
+        const ev = session.eventAt(surfaceNodes[i]);
+        if (!ev || ev.type !== 'user/message') continue;
+        const msg = session.deriveEventMessage(ev);
+        if (isWcuWorkingAnchorMessage(msg)) {
+          return { msg, fromPending: false };
+        }
+      }
+      return null;
+    }
+  } catch {}
+  try {
+    if (typeof session.deriveMessages === 'function') {
+      const derived = session.deriveMessages();
+      if (Array.isArray(derived)) {
+        for (let i = derived.length - 1; i >= 0; i--) {
+          if (isWcuWorkingAnchorMessage(derived[i])) {
+            return { msg: derived[i], fromPending: false };
+          }
+        }
+        return null;
+      }
+    }
+  } catch {}
+  try {
+    const rawEvents = typeof session.snapshotEvents === 'function'
+      ? session.snapshotEvents()
+      : (Array.isArray(session.events) ? session.events : null);
+    if (Array.isArray(rawEvents)) {
+      const folded = foldSurfaceMessagesFromEvents(rawEvents);
+      for (let i = folded.length - 1; i >= 0; i--) {
+        if (isWcuWorkingAnchorMessage(folded[i])) {
+          return { msg: folded[i], fromPending: false };
+        }
+      }
+    }
+  } catch {}
+  return null;
+}
+
 export function attachWorkingAnchorToDecision(decision, timeline, options = {}) {
   if (!decision || decision.kind !== 'enter') return decision;
   const anchor = buildWorkingAnchor(timeline, options);
@@ -2804,17 +2951,46 @@ export function attachWorkingAnchorToDecision(decision, timeline, options = {}) 
       mergedAnchor = compactionAnchorText;
     }
   }
+  const activeHandoffState = WORKING_ANCHOR_LIVE_HANDOFF_STATES.has(options?.activeHandoffState)
+    ? options.activeHandoffState
+    : '';
+  if (!mergedAnchor && activeHandoffState) {
+    mergedAnchor = `[Working Anchor] handoff=${activeHandoffState}`;
+  }
   const combinedText = [mergedAnchor, dirtyReminder, planNudgeText].filter(Boolean).join('\n');
   if (!combinedText) return decision;
+  const baseMessages = Array.isArray(decision.messages) ? decision.messages : [];
+  const prevHit = findLatestVisibleWorkingAnchor({
+    session: options?.session ?? null,
+    pendingMessages: baseMessages,
+    existingMessages: Array.isArray(options?.existingMessages) ? options.existingMessages : null,
+  });
+  if (prevHit) {
+    const prev = parseVisibleWorkingAnchorMessage(prevHit.msg);
+    const forceHandoff = Boolean(options?.handoffEventUnseen && activeHandoffState);
+    const forceDirty = Boolean(options?.dirtyEventUnseen && dirtyReminder);
+    if (prev && !forceHandoff && !forceDirty) {
+      const planCovered = !planNudgeText || (prevHit.fromPending && prev.rawText.split(/\r?\n/).some((l) => l.trim() === planNudgeText));
+      if (prev.rawText === combinedText && planCovered) {
+        return decision;
+      }
+      if (prev.canonical && planCovered) {
+        const summaryCovered = !mergedAnchor || prev.summary === mergedAnchor;
+        const dirtyCovered = !dirtyReminder || prev.dirty === dirtyReminder;
+        if (summaryCovered && dirtyCovered) {
+          return decision;
+        }
+      }
+    }
+  }
   // Append strictly at the tail with deterministically sorted object keys so the
   // preceding prompt prefix remains 100% pure for KV-cache reuse.
   const anchorMessage = sortObjectKeysDeep({
     content: [{ text: combinedText, type: 'text' }],
     id: randomUUID(),
     role: 'user',
-    source: { form: 'working-anchor', kind: 'plugin:windows-computer-use' },
+    source: { form: WORKING_ANCHOR_SOURCE_FORM, kind: WORKING_ANCHOR_SOURCE_KIND },
   });
-  const baseMessages = Array.isArray(decision.messages) ? decision.messages : [];
   return { ...decision, messages: [...baseMessages, anchorMessage] };
 }
 
@@ -6608,6 +6784,45 @@ export async function apply(ctx, config) {
     ? crossLaneGuardMod.createDirtyEditLedger()
     : (typeof crossLaneGuardMod.DirtyEditLedger === 'function' ? new crossLaneGuardMod.DirtyEditLedger() : null);
   if (dirtyLedger) runtime.dirtyLedger = dirtyLedger;
+  const sessionAnchorDelivery = new WeakMap();
+  const getSessionAnchorDelivery = (sessionObj) => {
+    if (!sessionObj || typeof sessionObj !== 'object') return null;
+    let entry = sessionAnchorDelivery.get(sessionObj);
+    if (!entry) {
+      entry = { pendingProposals: new Map(), deliveredHandoffIds: new Set(), deliveredDirtyRev: null };
+      sessionAnchorDelivery.set(sessionObj, entry);
+    }
+    return entry;
+  };
+  const confirmCommittedAnchor = (sessionObj, msg) => {
+    if (!sessionObj || !isWcuWorkingAnchorMessage(msg)) return;
+    const delivery = getSessionAnchorDelivery(sessionObj);
+    const msgId = typeof msg.id === 'string' ? msg.id : '';
+    const proposal = delivery && msgId ? delivery.pendingProposals.get(msgId) : null;
+    if (delivery && msgId && proposal) delivery.pendingProposals.delete(msgId);
+    const parsed = parseVisibleWorkingAnchorMessage(msg);
+    const deliveredPlanNudge = Boolean(proposal?.planNudge || (!proposal && parsed?.planNudge === PLAN_NUDGE_TEXT));
+    const deliveredRedundantPlan = Boolean(proposal?.redundantPlan || (!proposal && parsed?.summary && parsed.summary.includes('plan=redundant')));
+    if (sessionObj?.id && (deliveredPlanNudge || deliveredRedundantPlan)) {
+      try {
+        activity?.confirmPlanStepDelivered?.(sessionObj.id, proposal?.turn, {
+          planNudge: deliveredPlanNudge,
+          redundantPlan: deliveredRedundantPlan,
+        });
+      } catch {}
+    }
+    if (delivery && proposal?.handoffId) {
+      delivery.deliveredHandoffIds.add(proposal.handoffId);
+      while (delivery.deliveredHandoffIds.size > 64) {
+        const oldest = delivery.deliveredHandoffIds.values().next().value;
+        if (oldest === undefined) break;
+        delivery.deliveredHandoffIds.delete(oldest);
+      }
+    }
+    if (delivery && proposal?.dirtyRev !== null && proposal?.dirtyRev !== undefined) {
+      delivery.deliveredDirtyRev = proposal.dirtyRev;
+    }
+  };
   ctx.effect(() => () => {
     taintBridge.clear();
     try { dirtyLedger?.clear?.(); } catch {}
@@ -6816,6 +7031,14 @@ export async function apply(ctx, config) {
       canSuspendForHuman: hasInteractiveHandoffSurface,
     }), { global: true });
     ctx.on?.('session/event', (session, event) => {
+      if (
+        event?.type === 'user/message' &&
+        (event.surfaceOp === undefined || event.surfaceOp === 'append') &&
+        isWcuWorkingAnchorMessage(event.data)
+      ) {
+        confirmCommittedAnchor(session, event.data);
+        return;
+      }
       if (event?.type !== 'turn/end') return;
       if (lastWindowList?.sid === session?.id) lastWindowList = undefined;
       try { taintBridge.onTurnEnd(session?.id, event?.data?.turn); } catch {}
@@ -8498,12 +8721,12 @@ export async function apply(ctx, config) {
           learningIntents.delete(sessionId);
         }
       }
+      let currentTurnTl = null;
       let latestTl = null;
       let activeAppHint = '';
       try {
-        latestTl = (Number.isInteger(stepTurn) ? activity?.getTurnTimeline?.(sessionId, stepTurn) : null)
-          ?? activity?.getTurnTimeline?.(sessionId)
-          ?? null;
+        currentTurnTl = Number.isInteger(stepTurn) ? (activity?.getTurnTimeline?.(sessionId, stepTurn) ?? null) : null;
+        latestTl = currentTurnTl ?? activity?.getTurnTimeline?.(sessionId) ?? null;
         const appHint = extractActiveAppHint(latestTl);
         if (appHint.key && tracker.noteActiveApp(sessionId, appHint.key)) {
           activeAppHint = appHint.queryHint || appHint.key;
@@ -8521,14 +8744,42 @@ export async function apply(ctx, config) {
         activeAppHint,
       });
       if (!sessionState.wincuDesktop && !sessionState.browser) return withRecall;
-      const handoffState = handoffStore.getSnapshot(sessionId)?.state;
-      const anchorTimeline = latestTl
-        ? { ...latestTl, ...(handoffState && handoffState !== 'idle' ? { handoffState } : {}) }
-        : null;
-      const planStepCtx = activity?.consumePlanStepContext?.(sessionId, stepTurn) ?? {
-        redundantPlanSeen: false,
-        needsPlanNudge: false,
-      };
+      const handoffSnap = handoffStore.getSnapshot(sessionId);
+      const ownedHandoffState = handoffSnap?.state && handoffSnap.state !== 'idle' ? handoffSnap.state : 'idle';
+      // Only treat the current turn's WCU timeline (or an explicitly running timeline on hosts
+      // without turn ids) as active for routine Working Anchor emission; completed/stopped/failed
+      // prior turns must never re-inject or resurrect on unrelated non-WCU turns (cross-turn WCU
+      // continuity is already carried via activity.mjs priorContext on the next WCU tool call).
+      const activeTl = currentTurnTl ?? (stepTurn === undefined && latestTl?.status === 'running' ? latestTl : null);
+      // Only surface another session's privacyCurtain on an already-active WCU turn; never inject
+      // another session's handoff/pause state into an unrelated non-WCU session.
+      const activeHandoffState = ownedHandoffState !== 'idle'
+        ? ownedHandoffState
+        : (activeTl && handoffSnap?.privacyCurtain ? 'privacy_curtain' : 'idle');
+      const activeHandoffId = ownedHandoffState !== 'idle'
+        ? (handoffSnap?.handoffId ?? null)
+        : (activeHandoffState === 'privacy_curtain' ? `privacy_curtain:${handoffSnap?.revision ?? 0}` : null);
+      const anchorTimeline = activeTl ? { ...activeTl, handoffState: activeHandoffState } : null;
+      const hasSessionProjection = Boolean(
+        session && (
+          typeof session.deriveMessages === 'function' ||
+          (Array.isArray(session.surface?.nodes) && typeof session.eventAt === 'function') ||
+          typeof session.snapshotEvents === 'function' ||
+          Array.isArray(session.events)
+        ),
+      );
+      const delivery = hasSessionProjection ? getSessionAnchorDelivery(session) : null;
+      // Fallback reconciliation for sessions that append without emitting session/event:
+      // only confirm a pending proposal if its exact message id actually landed on the live surface.
+      if (delivery && delivery.pendingProposals.size > 0) {
+        const latestVisible = findLatestVisibleWorkingAnchor({ session });
+        if (latestVisible?.msg && typeof latestVisible.msg.id === 'string' && delivery.pendingProposals.has(latestVisible.msg.id)) {
+          confirmCommittedAnchor(session, latestVisible.msg);
+        }
+      }
+      const planStepCtx = hasSessionProjection
+        ? (activity?.getPlanState?.(sessionId, stepTurn) ?? { redundantPlanSeen: false, needsPlanNudge: false })
+        : (activity?.consumePlanStepContext?.(sessionId, stepTurn) ?? { redundantPlanSeen: false, needsPlanNudge: false });
       let compactedDecision = withRecall;
       let compactionAnchor = null;
       if (withRecall?.kind === 'enter' && Array.isArray(withRecall.messages) && withRecall.messages.length > 0) {
@@ -8543,13 +8794,59 @@ export async function apply(ctx, config) {
           await compactionEpochStore.flush();
         }
       }
-      return attachWorkingAnchorToDecision(compactedDecision, anchorTimeline, {
+      const currentDirtyRev = typeof dirtyLedger?.getSessionRevision === 'function'
+        ? dirtyLedger.getSessionRevision(sessionId)
+        : null;
+      const handoffEventUnseen = Boolean(
+        delivery &&
+        activeHandoffId &&
+        delivery.deliveredHandoffIds.size > 0 &&
+        !delivery.deliveredHandoffIds.has(activeHandoffId),
+      );
+      const dirtyEventUnseen = Boolean(
+        delivery &&
+        currentDirtyRev !== null &&
+        delivery.deliveredDirtyRev !== null &&
+        delivery.deliveredDirtyRev !== currentDirtyRev,
+      );
+      const attached = attachWorkingAnchorToDecision(compactedDecision, anchorTimeline, {
         dirtyLedger,
         sessionId,
+        session,
+        activeHandoffState: activeHandoffState !== 'idle' ? activeHandoffState : '',
+        handoffEventUnseen,
+        dirtyEventUnseen,
         redundantPlanSeen: planStepCtx.redundantPlanSeen,
         planNudge: planStepCtx.needsPlanNudge,
         compactionAnchor,
       });
+      if (delivery && attached === compactedDecision) {
+        // If a live handoff/dirty state was already satisfied by a restored surface, seed its
+        // id/rev so a subsequent distinct handoff or save->re-dirty still triggers delivery.
+        if (activeHandoffId) delivery.deliveredHandoffIds.add(activeHandoffId);
+        if (currentDirtyRev !== null && dirtyLedger?.isDirty?.(sessionId)) {
+          delivery.deliveredDirtyRev = currentDirtyRev;
+        }
+      }
+      if (delivery && attached !== compactedDecision && Array.isArray(attached?.messages)) {
+        const proposedMsg = attached.messages.at(-1);
+        if (proposedMsg && typeof proposedMsg.id === 'string' && isWcuWorkingAnchorMessage(proposedMsg)) {
+          const proposedParsed = parseVisibleWorkingAnchorMessage(proposedMsg);
+          delivery.pendingProposals.set(proposedMsg.id, {
+            turn: stepTurn,
+            handoffId: activeHandoffId,
+            dirtyRev: proposedParsed?.dirty ? currentDirtyRev : null,
+            planNudge: Boolean(planStepCtx.needsPlanNudge),
+            redundantPlan: Boolean(planStepCtx.redundantPlanSeen),
+          });
+          while (delivery.pendingProposals.size > 16) {
+            const oldest = delivery.pendingProposals.keys().next().value;
+            if (oldest === undefined) break;
+            delivery.pendingProposals.delete(oldest);
+          }
+        }
+      }
+      return attached;
     }, { global: true });
   } catch {}
   runtime.targetWindowFor = (exec, args) => {

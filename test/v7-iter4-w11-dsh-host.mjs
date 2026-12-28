@@ -34,6 +34,7 @@ import {
   resolveCustomExtensionBrowser,
   resolveExtensionBrowsersFor,
 } from '../mcp/dsh-plugin.mjs';
+import { PLAN_NUDGE_TEXT } from '../mcp/activity.mjs';
 import { createProgressSummarizer } from '../mcp/progress-summary.mjs';
 import { buildOfflineTurnReport } from '../mcp/turn-report.mjs';
 import {
@@ -591,6 +592,10 @@ try {
       },
     };
 
+    const prevDshHome4 = process.env.DSH_HOME;
+    const isoDshHome4 = path.join(root, 'iso-dsh-sec4');
+    mkdirSync(path.join(isoDshHome4, 'dsh-computer-use-win'), { recursive: true });
+    process.env.DSH_HOME = isoDshHome4;
     try {
       await liveAdapter.apply(liveCtx, {
         computerUseEnabled: true,
@@ -684,6 +689,8 @@ try {
 
       results.i4r3ManualResumeSurfacing = { passed: true, manualResumePromptLen: manualResumeOut.manualResumePrompt.length };
     } finally {
+      if (prevDshHome4 === undefined) delete process.env.DSH_HOME;
+      else process.env.DSH_HOME = prevDshHome4;
       for (const dispose of disposers) {
         try { dispose?.(); } catch {}
       }
@@ -1400,6 +1407,597 @@ try {
     assert.equal(winTamperedReport.overall, 'error');
 
     results.doctorNonWin32SkipAndWin32Strict = { passed: true, wslOverall: wslNatReport.overall, winCode: winTamperedReport.layers[0].code };
+  }
+
+  // =========================================================================
+  // 12. Issue #267: Working Anchor Surface Dedup, Active Scoping, Commit-Confirmed
+  //     Plan/Dirty/Handoff Lifecycle & Compaction / Fork / Restore Semantics
+  // =========================================================================
+  {
+    const livePluginRoot = path.join(root, 'live-issue-267-plugin');
+    const livePeers = path.join(livePluginRoot, 'node_modules', '@deepseek-ai');
+    mkdirSync(path.join(livePeers, 'dsh-mcp-client'), { recursive: true });
+    cpSync(path.join(REPO_ROOT, 'mcp'), path.join(livePluginRoot, 'mcp'), {
+      recursive: true,
+      filter: (src) => !/^FILE_(LOG|INDEX|HISTORY)\./.test(path.basename(String(src))) && !String(src).endsWith('.file-log.lock'),
+    });
+    cpSync(path.join(REPO_ROOT, 'package.json'), path.join(livePluginRoot, 'package.json'));
+    for (const pkg of ['schemastery', 'cosmokit']) {
+      symlinkSync(path.join(REPO_ROOT, 'node_modules', '@deepseek-ai', pkg), path.join(livePeers, pkg), 'junction');
+    }
+    writeFileSync(
+      path.join(livePeers, 'dsh-mcp-client', 'package.json'),
+      JSON.stringify({ name: '@deepseek-ai/dsh-mcp-client', version: '0.2.2', type: 'module', main: './index.mjs' }),
+    );
+    writeFileSync(
+      path.join(livePeers, 'dsh-mcp-client', 'index.mjs'),
+      'export const name = "dsh-mcp-client-stub"; export function apply() {}\n',
+    );
+    const liveAdapter = await import(pathToFileURL(path.join(livePluginRoot, 'mcp', 'dsh-plugin.mjs')).href);
+
+    const hooks = new Map();
+    const routes = new Map();
+    const disposers = [];
+    let registeredWincuCmd = null;
+    const liveCtx = {
+      logger: { info() {}, warn() {}, error() {} },
+      tools: { schemas: () => [] },
+      get: () => undefined,
+      emit() {},
+      effect(fn) {
+        const cleanup = fn();
+        if (typeof cleanup === 'function') disposers.push(cleanup);
+        return () => {};
+      },
+      on(event, handler, opts) {
+        const list = hooks.get(event) ?? [];
+        if (opts?.prepend) list.unshift(handler);
+        else list.push(handler);
+        hooks.set(event, list);
+        return () => {
+          const cur = hooks.get(event);
+          if (!cur) return;
+          const idx = cur.indexOf(handler);
+          if (idx >= 0) cur.splice(idx, 1);
+        };
+      },
+      inject(names, fn) {
+        if (names.length === 1 && names[0] === 'commands') {
+          fn({
+            ...liveCtx,
+            commands: {
+              register(cmd) {
+                registeredWincuCmd = cmd;
+                return () => { registeredWincuCmd = null; };
+              },
+            },
+          });
+        }
+        if (names.includes('webServer')) {
+          fn({
+            ...liveCtx,
+            webServer: {
+              port: 7000,
+              register({ path: routePath, handler }) {
+                routes.set(routePath, handler);
+                return () => { routes.delete(routePath); };
+              },
+            },
+          });
+        }
+        return () => {};
+      },
+      plugin() {
+        return { dispose: async () => {}, await: async () => {}, then: (r) => Promise.resolve().then(r) };
+      },
+    };
+
+    const runChain = async (eventName, args, finalFn) => {
+      const list = hooks.get(eventName) ?? [];
+      let idx = 0;
+      const invoke = async () => (idx >= list.length ? await finalFn() : await list[idx++](...args, invoke));
+      return await invoke();
+    };
+    const emitSessionEvent = (sess, ev) => {
+      for (const fn of hooks.get('session/event') ?? []) fn(sess, ev);
+    };
+    const isAnchorMsg = (m) =>
+      m?.role === 'user' && m?.source?.kind === 'plugin:windows-computer-use' && m?.source?.form === 'working-anchor';
+
+    // Faithful DSH Session surface double (supports surface.nodes, eventAt, deriveEventMessage,
+    // deriveMessages, surfaceOp replace, fork, restore, and optional legacy events-only mode).
+    const createSurfaceSession = (id, { seedEvents = [], legacyOnly = false } = {}) => {
+      const log = [];
+      const nodes = [];
+      let replaceGeneration = 0;
+      const deriveEventMessage = (ev) => {
+        if (!ev) return null;
+        if (ev.type === 'user/message') return ev.data;
+        if (ev.type === 'assistant/message' || ev.type === 'tool/result') return ev.data?.message ?? null;
+        return null;
+      };
+      const sess = {
+        id,
+        get events() { return [...log]; },
+        snapshotEvents() { return [...log]; },
+        append(type, data, opts = {}) {
+          const ev = {
+            type,
+            seq: log.length,
+            data: structuredClone(data),
+            ...(opts?.surfaceOp !== undefined ? { surfaceOp: structuredClone(opts.surfaceOp) } : {}),
+            ...(opts?.sourceEventSeqs !== undefined ? { sourceEventSeqs: [...opts.sourceEventSeqs] } : {}),
+          };
+          if (type === 'user/message' || type === 'assistant/message' || type === 'tool/result') {
+            const op = ev.surfaceOp ?? 'append';
+            if (op === 'append') {
+              nodes.push(ev.seq);
+            } else if (op && typeof op === 'object' && op.op === 'replace') {
+              const sIdx = nodes.indexOf(op.start);
+              const eIdx = nodes.indexOf(op.end);
+              assert.ok(sIdx >= 0 && eIdx >= sIdx, `invalid replace range ${op.start}..${op.end}`);
+              nodes.splice(sIdx, eIdx - sIdx + 1, ev.seq);
+              replaceGeneration += 1;
+            }
+          }
+          log.push(ev);
+          emitSessionEvent(sess, ev);
+          return ev;
+        },
+        replaceRange(startSeq, endSeq, summaryText = '[Compacted summary]') {
+          const sIdx = nodes.indexOf(startSeq);
+          const eIdx = nodes.indexOf(endSeq);
+          const shadowed = nodes.slice(sIdx, eIdx + 1);
+          return sess.append('user/message', {
+            id: `compact-${log.length}`,
+            role: 'user',
+            source: { kind: 'plugin:live-compact', form: 'compaction-summary' },
+            content: [{ type: 'text', text: summaryText }],
+          }, { surfaceOp: { op: 'replace', start: startSeq, end: endSeq }, sourceEventSeqs: shadowed });
+        },
+        fork(childId, throughSeq = log.length - 1) {
+          return createSurfaceSession(childId, { seedEvents: log.slice(0, throughSeq + 1), legacyOnly });
+        },
+      };
+      if (!legacyOnly) {
+        sess.surface = {
+          get nodes() { return [...nodes]; },
+          get replaceGeneration() { return replaceGeneration; },
+        };
+        sess.eventAt = (seq) => log[seq];
+        sess.deriveEventMessage = deriveEventMessage;
+        sess.deriveMessages = () => nodes.map((seq) => deriveEventMessage(log[seq])).filter(Boolean);
+      }
+      for (const raw of seedEvents) {
+        const ev = structuredClone(raw);
+        if (ev.type === 'user/message' || ev.type === 'assistant/message' || ev.type === 'tool/result') {
+          const op = ev.surfaceOp ?? 'append';
+          if (op === 'append') nodes.push(ev.seq);
+          else if (op && typeof op === 'object' && op.op === 'replace') {
+            const sIdx = nodes.indexOf(op.start);
+            const eIdx = nodes.indexOf(op.end);
+            if (sIdx >= 0 && eIdx >= sIdx) {
+              nodes.splice(sIdx, eIdx - sIdx + 1, ev.seq);
+              replaceGeneration += 1;
+            }
+          }
+        }
+        log.push(ev);
+      }
+      return sess;
+    };
+
+    const runCommittedStep = async (agentObj, turn, claimed = [], { commit = true, abortAfterPreStep = false, appendThrows = false } = {}) => {
+      const dec = await runChain(
+        'agent/pre-step',
+        [{ agent: agentObj, turn, messages: claimed }],
+        async () => ({ kind: 'enter', messages: [...claimed] }),
+      );
+      if (!commit || abortAfterPreStep || dec?.kind !== 'enter') {
+        return { dec, committed: [], requestMessages: agentObj.session.deriveMessages?.() ?? [] };
+      }
+      const committed = [];
+      for (const msg of dec.messages ?? []) {
+        if (appendThrows) {
+          // Simulate host append throwing before event enters log.
+          return { dec, committed, failed: true, requestMessages: agentObj.session.deriveMessages?.() ?? [] };
+        }
+        committed.push(agentObj.session.append('user/message', msg, { surfaceOp: 'append' }));
+      }
+      const requestMessages = agentObj.session.deriveMessages?.() ?? [];
+      return { dec, committed, requestMessages };
+    };
+
+    const prevDshHome267 = process.env.DSH_HOME;
+    const isoDshHome267 = path.join(root, 'iso-dsh-267');
+    mkdirSync(path.join(isoDshHome267, 'dsh-computer-use-win'), { recursive: true });
+    process.env.DSH_HOME = isoDshHome267;
+    try {
+      await liveAdapter.apply(liveCtx, {
+        computerUseEnabled: true,
+        browserEnabled: true,
+        browserExtension: false,
+        indicatorEnabled: false,
+        progressOverlayEnabled: false,
+        taskListMode: 'plan',
+      });
+
+      const execWcu = (agentObj, shortTool, args, responseObj) =>
+        runChain(
+          'tools/execute',
+          [{ name: `mcp__wincu__windows_computer_use_${shortTool}`, arguments: args, agent: agentObj }],
+          async () => ({ isError: false, content: [{ type: 'text', text: JSON.stringify(responseObj) }] }),
+        );
+
+      // 12a. Core #267 repro: 9 WCU steps in Turn 1 -> turn/end -> Turn 2 (3 pure-code steps),
+      //      Turn 3 (1 zero-tool reply), Turn 4 (33 pure-code steps) => 0 new working-anchor injections,
+      //      even after Live Compact replaces Turn 1's anchor!
+      const s1 = createSurfaceSession('sess-267-main');
+      const a1 = { id: s1.id, session: s1, phase: { kind: 'running', turn: 1 } };
+      s1.append('turn/start', { turn: 1 });
+      // Provide plan on step 1 so planNudge does not interfere with 12a; execute 9 WCU desktop steps.
+      await execWcu(a1, 'snapshot', { plan: ['Inspect', 'Edit', 'Verify'], task: 'Inspect' }, {
+        ok: true, action: 'snapshot', window: { name: 'Editor - Demo', processName: 'notepad.exe', nativeWindowHandle: 4001 },
+      });
+      for (let i = 2; i <= 9; i++) {
+        await execWcu(a1, i <= 4 ? 'click' : 'snapshot', { nativeWindowHandle: 4001 }, {
+          ok: true, action: i <= 4 ? 'click' : 'snapshot', window: { name: 'Editor - Demo', processName: 'notepad.exe', nativeWindowHandle: 4001 },
+          ...(i === 6 ? { handoffState: 'awaiting_human' } : {}), // stale step handoffState must NOT override live idle!
+        });
+      }
+      // Step in Turn 1 emits anchor ONCE (and verifies stale step handoffState is NOT resurrected while idle)
+      const t1Step1 = await runCommittedStep(a1, 1, []);
+      const t1Anchors1 = t1Step1.committed.filter((e) => isAnchorMsg(e.data));
+      assert.equal(t1Anchors1.length, 1, 'active Turn 1 at 9 steps must emit Working Anchor once');
+      assert.match(t1Anchors1[0].data.content[0].text, /\[Working Anchor\] steps=9 writes=3/);
+      assert.equal(t1Anchors1[0].data.content[0].text.includes('handoff='), false, 'old step handoffState must NOT override live idle');
+      const t1AnchorSeq = t1Anchors1[0].seq;
+
+      // Active Turn 1: 32 more unchanged steps MUST inject 0 additional anchors!
+      let activeTurnExtra = 0;
+      for (let k = 0; k < 32; k++) {
+        const res = await runCommittedStep(a1, 1, []);
+        activeTurnExtra += res.committed.filter((e) => isAnchorMsg(e.data)).length;
+      }
+      assert.equal(activeTurnExtra, 0, '32 unchanged steps in active WCU turn must add 0 duplicate anchors');
+
+      // End Turn 1 cleanly
+      s1.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+
+      // Turn 2 (3 pure-code steps), Turn 3 (1 zero-tool reply), Turn 4 (33 pure-code steps)
+      let crossTurnInjections = 0;
+      for (const [turnNum, stepCount] of [[2, 3], [3, 1], [4, 33]]) {
+        a1.phase = { kind: 'running', turn: turnNum };
+        s1.append('turn/start', { turn: turnNum });
+        for (let stepIdx = 0; stepIdx < stepCount; stepIdx++) {
+          const claimed = stepIdx === 0
+            ? [{ id: `u-${turnNum}`, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: `Pure code task turn ${turnNum}` }] }]
+            : [];
+          const res = await runCommittedStep(a1, turnNum, claimed);
+          crossTurnInjections += res.committed.filter((e) => isAnchorMsg(e.data)).length;
+        }
+        // Compact Turn 1's anchor mid-Turn 4: completed old WCU task MUST NOT zombie-resurrect!
+        if (turnNum === 4) {
+          s1.replaceRange(t1AnchorSeq, t1AnchorSeq, '[Compacted old desktop turn 1]');
+          for (let afterCut = 0; afterCut < 5; afterCut++) {
+            const resAfterCut = await runCommittedStep(a1, turnNum, []);
+            crossTurnInjections += resAfterCut.committed.filter((e) => isAnchorMsg(e.data)).length;
+          }
+        }
+        s1.append('turn/end', { turn: turnNum, reason: { kind: 'completed' } });
+      }
+      assert.equal(crossTurnInjections, 0, 'Turns 2(3)+3(1)+4(33+5 post-compact) pure-code steps must inject 0 old anchors');
+
+      // Unknown turn (undefined) after completed Turn 1 must ALSO inject 0!
+      const unknownTurnRes = await runCommittedStep({ id: s1.id, session: s1, phase: { kind: 'idle' } }, undefined, []);
+      assert.equal(unknownTurnRes.committed.filter((e) => isAnchorMsg(e.data)).length, 0, 'unknown turn after done timeline must inject 0');
+
+      // Turn 5: actually calls a WCU tool -> priorContext resumes cross-turn continuity cleanly!
+      a1.phase = { kind: 'running', turn: 5 };
+      s1.append('turn/start', { turn: 5 });
+      await execWcu(a1, 'snapshot', { plan: ['Continue'], task: 'Continue', nativeWindowHandle: 4001 }, {
+        ok: true, action: 'snapshot', window: { name: 'Editor - Demo', processName: 'notepad.exe', nativeWindowHandle: 4001 },
+      });
+      const t5Res = await runCommittedStep(a1, 5, []);
+      const t5Anchors = t5Res.committed.filter((e) => isAnchorMsg(e.data));
+      assert.equal(t5Anchors.length, 1, 'Turn 5 after real WCU call must resume continuity anchor via priorContext');
+      assert.match(t5Anchors[0].data.content[0].text, /steps=1.*prev=t1:/);
+
+      // Ended with stopped/failed: next pure-code turn must NOT treat it as active either!
+      s1.append('turn/end', { turn: 5, reason: { kind: 'aborted', reason: { kind: 'user' } } });
+      a1.phase = { kind: 'running', turn: 6 };
+      s1.append('turn/start', { turn: 6 });
+      const t6AfterStop = await runCommittedStep(a1, 6, []);
+      assert.equal(t6AfterStop.committed.filter((e) => isAnchorMsg(e.data)).length, 0, 'stopped prior turn must not inject on pure-code turn');
+      s1.append('turn/end', { turn: 6, reason: { kind: 'completed' } });
+
+      // 12b. Human-typed identical text MUST NOT suppress plugin anchor; A -> B -> A MUST re-emit;
+      //      Summary + one-shot PLAN_NUDGE fading MUST NOT re-emit identical summary;
+      //      Reject / abort / append failure MUST NOT consume planNudge; next turn planNudge MUST fire!
+      const s2 = createSurfaceSession('sess-267-semantics');
+      const a2 = { id: s2.id, session: s2, phase: { kind: 'running', turn: 1 } };
+      s2.append('turn/start', { turn: 1 });
+      // 5 list_windows probe steps WITHOUT plan -> triggers BOTH 5-step summary AND needsPlanNudge!
+      for (let i = 1; i <= 5; i++) {
+        await execWcu(a2, 'list_windows', {}, {
+          ok: true, action: 'list_windows', windows: [{ name: 'Doc.txt - Notepad', processName: 'notepad.exe', nativeWindowHandle: 5001 }],
+          window: { name: 'Doc.txt - Notepad', processName: 'notepad.exe', nativeWindowHandle: 5001 },
+        });
+      }
+      // Human types the exact expected anchor text first!
+      const spoofedText = '[Working Anchor] steps=5 writes=0 downloads=0';
+      s2.append('user/message', {
+        id: 'human-spoof-1',
+        role: 'user',
+        source: { kind: 'user' },
+        content: [{ type: 'text', text: spoofedText }],
+      }, { surfaceOp: 'append' });
+
+      // Upstream reject BEFORE commit -> must NOT consume planNudge!
+      const disposeReject = liveCtx.on('agent/pre-step', async () => ({ kind: 'reject', reason: 'test_reject' }), { prepend: false });
+      const rejected = await runCommittedStep(a2, 1, []);
+      disposeReject();
+      assert.equal(rejected.dec.kind, 'reject');
+
+      // Abort & append failure before commit -> must NOT consume planNudge!
+      const aborted = await runCommittedStep(a2, 1, [], { abortAfterPreStep: true });
+      assert.equal(aborted.dec.messages.filter(isAnchorMsg).length, 1);
+      assert.ok(aborted.dec.messages.at(-1).content[0].text.includes(PLAN_NUDGE_TEXT), 'planNudge must survive earlier reject');
+      const failedAppend = await runCommittedStep(a2, 1, [], { appendThrows: true });
+      assert.equal(failedAppend.failed, true);
+      assert.ok(failedAppend.dec.messages.at(-1).content[0].text.includes(PLAN_NUDGE_TEXT), 'planNudge must survive earlier abort');
+
+      // Real commit succeeds despite human-typed identical text!
+      const firstCommit = await runCommittedStep(a2, 1, []);
+      const firstAnchorEv = firstCommit.committed.find((e) => isAnchorMsg(e.data));
+      assert.ok(firstAnchorEv, 'human-typed identical text must NOT suppress plugin anchor');
+      assert.ok(firstAnchorEv.data.content[0].text.includes(spoofedText));
+      assert.ok(firstAnchorEv.data.content[0].text.includes(PLAN_NUDGE_TEXT), 'planNudge must commit on retry after append failure');
+
+      // Next step: planNudge is now confirmed consumed -> summary A stays unchanged -> MUST NOT re-emit A!
+      const afterPlanFade = await runCommittedStep(a2, 1, []);
+      assert.equal(afterPlanFade.committed.filter((e) => isAnchorMsg(e.data)).length, 0, 'fading one-shot PLAN_NUDGE must NOT spuriously re-emit identical summary');
+
+      // A -> B -> C -> A via pause handoff (B) -> resume (C: resuming_verify) -> stop back to idle (exact A!)
+      const callHandoffRoute = async (method, bodyObj = null, query = '') => {
+        const handler = routes.get('/dsh-computer-use-win/api/handoff');
+        assert.equal(typeof handler, 'function', 'handoff route must be registered');
+        const payload = bodyObj ? Buffer.from(JSON.stringify(bodyObj), 'utf8') : null;
+        let statusCode = 0;
+        let outBody = '';
+        const req = {
+          method,
+          url: '/dsh-computer-use-win/api/handoff' + query,
+          headers: {
+            host: '127.0.0.1:7000',
+            origin: 'http://127.0.0.1:7000',
+            'sec-fetch-site': 'same-origin',
+            'x-wcu-request': '1',
+            ...(payload ? { 'content-type': 'application/json' } : {}),
+          },
+          socket: { remoteAddress: '127.0.0.1' },
+          async *[Symbol.asyncIterator]() { if (payload) yield payload; },
+        };
+        const res = {
+          destroyed: false,
+          writableEnded: false,
+          headersSent: false,
+          writeHead(s) { statusCode = s; this.headersSent = true; },
+          end(b) { outBody = String(b ?? ''); this.writableEnded = true; },
+        };
+        await handler(req, res);
+        return { statusCode, body: outBody ? JSON.parse(outBody) : null };
+      };
+      const stopActiveHandoff = async (sid) => {
+        const snap = await callHandoffRoute('GET', null, `?sessionId=${encodeURIComponent(sid)}`);
+        assert.equal(snap.statusCode, 200);
+        const stopRes = await callHandoffRoute('POST', {
+          op: 'stop',
+          handoffId: snap.body?.handoffId,
+          revision: snap.body?.current?.revision,
+          sessionId: sid,
+          source: 'chat_card',
+        });
+        assert.equal(stopRes.statusCode, 200, `stop failed: ${JSON.stringify(stopRes.body)}`);
+        return stopRes;
+      };
+      const pause1 = await registeredWincuCmd.handler({ commandId: 'p267-1', agent: a2, rawInput: 'pause', sessionId: s2.id });
+      assert.equal(pause1.kind, 'success');
+      const stepB = await runCommittedStep(a2, 1, []);
+      const anchorB = stepB.committed.find((e) => isAnchorMsg(e.data));
+      assert.ok(anchorB && anchorB.data.content[0].text.includes('handoff=paused_by_user'), 'transition A->B must emit B');
+      // Another session must NOT receive s2's paused handoff!
+      const sOther = createSurfaceSession('sess-267-other');
+      const aOther = { id: sOther.id, session: sOther, phase: { kind: 'running', turn: 1 } };
+      const otherStep = await runCommittedStep(aOther, 1, []);
+      assert.equal(otherStep.committed.filter((e) => isAnchorMsg(e.data)).length, 0, 'other session must not receive s2 handoff');
+      // Unchanged step while paused -> 0 duplicates
+      const stepB2 = await runCommittedStep(a2, 1, []);
+      assert.equal(stepB2.committed.filter((e) => isAnchorMsg(e.data)).length, 0, 'unchanged paused step must skip');
+      // Resume -> resuming_verify (C)
+      const resume1 = await registeredWincuCmd.handler({ commandId: 'r267-1', agent: a2, rawInput: 'resume', sessionId: s2.id });
+      assert.equal(resume1.kind, 'success');
+      const stepC = await runCommittedStep(a2, 1, []);
+      const anchorC = stepC.committed.find((e) => isAnchorMsg(e.data));
+      assert.ok(anchorC && anchorC.data.content[0].text.includes('handoff=resuming_verify'), 'transition B->C must emit resuming_verify');
+      // Clear handoff back to idle via stop without incrementing step count -> exact A -> B -> C -> A MUST re-emit A!
+      await stopActiveHandoff(s2.id);
+      const stepA2 = await runCommittedStep(a2, 1, []);
+      const anchorA2 = stepA2.committed.find((e) => isAnchorMsg(e.data));
+      assert.ok(anchorA2 && !anchorA2.data.content[0].text.includes('handoff='), 'A->B->C->A transition MUST re-emit A despite earlier A in history');
+      assert.equal(anchorA2.data.content[0].text, spoofedText);
+
+      // 12c. Compaction tests: unrelated cut, covered cut, in-place text tamper, heterogeneous block,
+      //      and outer prepend:true cut AFTER await next() (same-step vs next-step boundary).
+      const fillerSeq = s2.append('user/message', { id: 'filler-1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'unrelated' }] }, { surfaceOp: 'append' }).seq;
+      s2.replaceRange(fillerSeq, fillerSeq, '[Compacted unrelated]');
+      const afterUnrelatedCut = await runCommittedStep(a2, 1, []);
+      assert.equal(afterUnrelatedCut.committed.filter((e) => isAnchorMsg(e.data)).length, 0, 'unrelated compaction leaving latest anchor visible must not re-emit');
+
+      // Cut range covering latest anchor -> active turn restores ONCE!
+      s2.replaceRange(anchorA2.seq, anchorA2.seq, '[Compacted active anchor]');
+      const afterCoveredCut = await runCommittedStep(a2, 1, []);
+      const restoredEv = afterCoveredCut.committed.find((e) => isAnchorMsg(e.data));
+      assert.ok(restoredEv && restoredEv.data.content[0].text === spoofedText, 'active turn must restore anchor once after covered cut');
+      const afterRestoreQuiet = await runCommittedStep(a2, 1, []);
+      assert.equal(afterRestoreQuiet.committed.filter((e) => isAnchorMsg(e.data)).length, 0, 'step after restore must stay quiet');
+
+      // In-place text change without changing id (simulated via attachWorkingAnchorToDecision) & heterogeneous block
+      const editedSameId = { ...restoredEv.data, content: [{ type: 'text', text: '[Working Anchor] [truncated]' }] };
+      const decAfterEdit = attachWorkingAnchorToDecision({ kind: 'enter', messages: [] }, {
+        steps: Array.from({ length: 5 }, () => ({ tool: 'list_windows', ok: true })),
+      }, { existingMessages: [editedSameId] });
+      assert.equal(decAfterEdit.messages.filter(isAnchorMsg).length, 1, 'altered text with same id must not suppress re-emission');
+      const heteroMsg = { ...restoredEv.data, content: [{ type: 'text', text: spoofedText }, { type: 'image', mimeType: 'image/png', data: 'AA==' }] };
+      const decAfterHetero = attachWorkingAnchorToDecision({ kind: 'enter', messages: [] }, {
+        steps: Array.from({ length: 5 }, () => ({ tool: 'list_windows', ok: true })),
+      }, { existingMessages: [heteroMsg] });
+      assert.equal(decAfterHetero.messages.filter(isAnchorMsg).length, 1, 'heterogeneous non-text content must not be treated as equivalent');
+
+      // Outer prepend:true plugin cutting AFTER await next() (Live Compact timing)
+      let outerDidCut = false;
+      const disposeOuterCompact = liveCtx.on('agent/pre-step', async (payload, next) => {
+        const decision = await next();
+        if (!outerDidCut) {
+          outerDidCut = true;
+          payload.agent.session.replaceRange(restoredEv.seq, restoredEv.seq, '[Outer post-next cut]');
+        }
+        return decision;
+      }, { prepend: true });
+      const sameStepOuterCut = await runCommittedStep(a2, 1, []);
+      disposeOuterCompact();
+      assert.equal(outerDidCut, true);
+      // Honestly assert the Cordis outer post-next() boundary: current request lost the shadowed anchor,
+      // and the very next observable agent/pre-step immediately recovers it for the active turn!
+      assert.equal(sameStepOuterCut.requestMessages.some((m) => isAnchorMsg(m) && m.content?.[0]?.text === spoofedText), false);
+      const nextStepRecover = await runCommittedStep(a2, 1, []);
+      const recoveredAfterOuter = nextStepRecover.committed.find((e) => isAnchorMsg(e.data));
+      assert.ok(recoveredAfterOuter && recoveredAfterOuter.data.content[0].text === spoofedText, 'next observable pre-step must recover anchor shadowed by outer post-next cut');
+
+      // 12d. Turn 2 plan nudge MUST NOT be suppressed by Turn 1's earlier identical PLAN_NUDGE_TEXT!
+      //      Dirty edit appear -> quiet -> Ctrl+S clear -> re-dirty same doc (<5 steps in Turn 2) -> re-emit!
+      s2.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+      a2.phase = { kind: 'running', turn: 2 };
+      s2.append('turn/start', { turn: 2 });
+      // list_windows probe triggers Turn 2 planNudge despite Turn 1 having committed the exact same PLAN_NUDGE_TEXT
+      await execWcu(a2, 'list_windows', {}, {
+        ok: true, action: 'list_windows', windows: [{ name: 'notes.txt* - Notepad', processName: 'notepad.exe', nativeWindowHandle: 5002 }],
+      });
+      const t2PlanOnly = await runCommittedStep(a2, 2, []);
+      const t2PlanMsg = t2PlanOnly.committed.find((e) => isAnchorMsg(e.data));
+      assert.ok(t2PlanMsg && t2PlanMsg.data.content[0].text.includes(PLAN_NUDGE_TEXT), 'Turn 2 planNudge must NOT be suppressed by Turn 1 historical sentence');
+      // Same-turn duplicate planNudge must NOT fire again after commit
+      const t2PlanRepeat = await runCommittedStep(a2, 2, []);
+      assert.equal(t2PlanRepeat.committed.filter((e) => isAnchorMsg(e.data)).length, 0, 'same-turn planNudge must not repeat after commit');
+
+      // Now execute planned set_value producing dirty state (<5 steps in Turn 2)
+      await execWcu(a2, 'set_value', { plan: ['Edit notes'], task: 'Edit notes', nativeWindowHandle: 5002, elementId: 'e1', value: 'x' }, {
+        ok: true, action: 'set_value', windowObservation: { hwnd: 5002, title: 'notes.txt* - Notepad', processName: 'notepad.exe' },
+        v7: { v: 1, backend: 'uia', dispatch: 'sent', outcome: 'confirmed' },
+      });
+      const t2Dirty1 = await runCommittedStep(a2, 2, []);
+      const t2DirtyMsg1 = t2Dirty1.committed.find((e) => isAnchorMsg(e.data));
+      assert.ok(t2DirtyMsg1, 'Turn 2 must emit dirty reminder');
+      assert.match(t2DirtyMsg1.data.content[0].text, /UNSAVED:.*notes\.txt/i);
+      // Next unchanged step in Turn 2 -> 0 duplicates!
+      const t2DirtyQuiet = await runCommittedStep(a2, 2, []);
+      assert.equal(t2DirtyQuiet.committed.filter((e) => isAnchorMsg(e.data)).length, 0, 'unchanged dirty step must skip');
+      // Ctrl+S clears dirty state -> no dirty reminder
+      await execWcu(a2, 'keypress', { nativeWindowHandle: 5002, keys: 'Ctrl+S' }, {
+        ok: true, action: 'keypress', v7: { backend: 'uia', outcome: 'confirmed' },
+      });
+      const t2Clean = await runCommittedStep(a2, 2, []);
+      assert.equal(t2Clean.committed.filter((e) => isAnchorMsg(e.data) && /UNSAVED:|UNCOMMITTED:/.test(e.data.content[0].text)).length, 0, 'Ctrl+S must clear dirty reminder');
+      // Re-edit same doc in same turn -> dirty rev bumped -> MUST re-emit [UNSAVED: notes.txt]!
+      await execWcu(a2, 'set_value', { nativeWindowHandle: 5002, elementId: 'e1', value: 'y' }, {
+        ok: true, action: 'set_value', windowObservation: { hwnd: 5002, title: 'notes.txt* - Notepad', processName: 'notepad.exe' },
+        v7: { v: 1, backend: 'uia', dispatch: 'sent', outcome: 'confirmed' },
+      });
+      const t2DirtyAgain = await runCommittedStep(a2, 2, []);
+      const t2DirtyMsg2 = t2DirtyAgain.committed.find((e) => isAnchorMsg(e.data));
+      assert.ok(t2DirtyMsg2 && /UNSAVED:.*notes\.txt/i.test(t2DirtyMsg2.data.content[0].text), 're-dirty after save must re-emit UNSAVED reminder');
+
+      // Two distinct handoffs with identical text on a <5-step turn MUST both emit!
+      const pH1 = await registeredWincuCmd.handler({ commandId: 'ph-1', agent: a2, rawInput: 'pause', sessionId: s2.id });
+      assert.equal(pH1.kind, 'success');
+      const h1Step = await runCommittedStep(a2, 2, []);
+      assert.ok(h1Step.committed.some((e) => isAnchorMsg(e.data) && e.data.content[0].text.includes('handoff=paused_by_user')), 'first distinct handoff must emit');
+      await stopActiveHandoff(s2.id);
+      const pH2 = await registeredWincuCmd.handler({ commandId: 'ph-2', agent: a2, rawInput: 'pause', sessionId: s2.id });
+      assert.equal(pH2.kind, 'success');
+      const h2Step = await runCommittedStep(a2, 2, []);
+      assert.ok(h2Step.committed.some((e) => isAnchorMsg(e.data) && e.data.content[0].text.includes('handoff=paused_by_user')), 'second distinct handoff with identical text must also emit');
+      await stopActiveHandoff(s2.id);
+      s2.append('turn/end', { turn: 2, reason: { kind: 'completed' } });
+
+      // 12e. Fork (inherited vs pre-anchor), Restore/restart, Cross-session, Disabled capabilities, Legacy events-only session
+      const sForkBase = createSurfaceSession('sess-267-fork-parent');
+      const aForkBase = { id: sForkBase.id, session: sForkBase, phase: { kind: 'running', turn: 1 } };
+      sForkBase.append('turn/start', { turn: 1 });
+      const preAnchorSeq = sForkBase.append('user/message', { id: 'fb-u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'start' }] }, { surfaceOp: 'append' }).seq;
+      for (let i = 1; i <= 5; i++) {
+        await execWcu(aForkBase, 'snapshot', { ...(i === 1 ? { plan: ['Step'] } : {}), task: 'Step', nativeWindowHandle: 6001 }, {
+          ok: true, action: 'snapshot', window: { name: 'ForkWin', processName: 'notepad.exe', nativeWindowHandle: 6001 },
+        });
+      }
+      const parentAnchor = await runCommittedStep(aForkBase, 1, []);
+      const parentAnchorEv = parentAnchor.committed.find((e) => isAnchorMsg(e.data));
+      assert.ok(parentAnchorEv);
+      // Fork AFTER anchor (inherits parent surface) -> child with same active timeline skips!
+      const sForkAfter = sForkBase.fork('sess-267-fork-after', parentAnchorEv.seq);
+      const decForkAfter = attachWorkingAnchorToDecision({ kind: 'enter', messages: [] }, {
+        steps: Array.from({ length: 5 }, () => ({ tool: 'snapshot', ok: true, window: { name: 'ForkWin', processName: 'notepad.exe', nativeWindowHandle: 6001 } })),
+      }, { session: sForkAfter });
+      assert.equal(decForkAfter.messages.filter(isAnchorMsg).length, 0, 'fork inheriting anchor on surface must skip duplicate');
+      // Fork BEFORE anchor (surface lacks anchor) -> child emits!
+      const sForkBefore = sForkBase.fork('sess-267-fork-before', preAnchorSeq);
+      const decForkBefore = attachWorkingAnchorToDecision({ kind: 'enter', messages: [] }, {
+        steps: Array.from({ length: 5 }, () => ({ tool: 'snapshot', ok: true, window: { name: 'ForkWin', processName: 'notepad.exe', nativeWindowHandle: 6001 } })),
+      }, { session: sForkBefore });
+      assert.equal(decForkBefore.messages.filter(isAnchorMsg).length, 1, 'fork before anchor must emit');
+      // Restore/restart (brand-new Session seeded from persisted events) -> skips when visible, emits when replaced!
+      const sRestored = createSurfaceSession('sess-267-fork-parent', { seedEvents: sForkBase.snapshotEvents() });
+      const decRestored = attachWorkingAnchorToDecision({ kind: 'enter', messages: [] }, {
+        steps: Array.from({ length: 5 }, () => ({ tool: 'snapshot', ok: true, window: { name: 'ForkWin', processName: 'notepad.exe', nativeWindowHandle: 6001 } })),
+      }, { session: sRestored });
+      assert.equal(decRestored.messages.filter(isAnchorMsg).length, 0, 'restored session with visible anchor must skip without in-memory cache');
+      // Cross-session isolation with identical anchor text
+      const sCross = createSurfaceSession('sess-267-cross');
+      const decCross = attachWorkingAnchorToDecision({ kind: 'enter', messages: [] }, {
+        steps: Array.from({ length: 5 }, () => ({ tool: 'snapshot', ok: true, window: { name: 'ForkWin', processName: 'notepad.exe', nativeWindowHandle: 6001 } })),
+      }, { session: sCross });
+      assert.equal(decCross.messages.filter(isAnchorMsg).length, 1, 'independent session must not be suppressed by another session');
+      // Legacy events-only session (no deriveMessages / no surface.nodes) with surfaceOp replace fallback
+      const sLegacy = createSurfaceSession('sess-267-legacy', { seedEvents: sForkBase.snapshotEvents(), legacyOnly: true });
+      const decLegacySkip = attachWorkingAnchorToDecision({ kind: 'enter', messages: [] }, {
+        steps: Array.from({ length: 5 }, () => ({ tool: 'snapshot', ok: true, window: { name: 'ForkWin', processName: 'notepad.exe', nativeWindowHandle: 6001 } })),
+      }, { session: sLegacy });
+      assert.equal(decLegacySkip.messages.filter(isAnchorMsg).length, 0, 'legacy events-only session with visible anchor must skip');
+      sLegacy.replaceRange(parentAnchorEv.seq, parentAnchorEv.seq, '[Legacy compact]');
+      const decLegacyRestore = attachWorkingAnchorToDecision({ kind: 'enter', messages: [] }, {
+        steps: Array.from({ length: 5 }, () => ({ tool: 'snapshot', ok: true, window: { name: 'ForkWin', processName: 'notepad.exe', nativeWindowHandle: 6001 } })),
+      }, { session: sLegacy });
+      assert.equal(decLegacyRestore.messages.filter(isAnchorMsg).length, 1, 'legacy events-only session must restore after surfaceOp replace');
+
+      // Both desktop & browser disabled via /wincu off -> 0 injections even when active anchor was compacted away!
+      sForkBase.replaceRange(parentAnchorEv.seq, parentAnchorEv.seq, '[Compact before off]');
+      await registeredWincuCmd.handler({ commandId: 'off-267', agent: aForkBase, rawInput: 'off', sessionId: sForkBase.id });
+      const sOffRes = await runCommittedStep(aForkBase, 1, []);
+      assert.equal(sOffRes.committed.filter((e) => isAnchorMsg(e.data)).length, 0, 'both capabilities disabled must inject 0 anchors');
+
+      results.issue267WorkingAnchorDedupAndScoping = {
+        passed: true,
+        activeTurnExtra,
+        crossTurnInjections,
+        outerPostNextRecovered: true,
+      };
+    } finally {
+      if (prevDshHome267 === undefined) delete process.env.DSH_HOME;
+      else process.env.DSH_HOME = prevDshHome267;
+      for (const dispose of disposers) {
+        try { dispose?.(); } catch {}
+      }
+    }
   }
 
   console.log(JSON.stringify({ passed: true, suite: 'v7-iter4-w11-dsh-host', results }));

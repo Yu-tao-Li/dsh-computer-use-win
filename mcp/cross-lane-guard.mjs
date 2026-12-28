@@ -875,6 +875,26 @@ export class DirtyEditLedger {
     this.windowTtlMs = Number.isFinite(rawWindowTtl) && rawWindowTtl > 0 ? Math.floor(rawWindowTtl) : null;
     this._now = typeof now === 'function' ? now : Date.now;
     this._sessions = new Map();
+    this._revisions = new Map();
+    this._globalResetEpoch = 0;
+  }
+
+  _bumpRevision(sessionId) {
+    const sid = normalizeSessionId(sessionId);
+    const next = (this._revisions.get(sid) ?? 0) + 1;
+    this._revisions.delete(sid);
+    this._revisions.set(sid, next);
+    while (this._revisions.size > Math.max(this.maxSessions * 2, 64)) {
+      const oldest = this._revisions.keys().next().value;
+      if (oldest === undefined) break;
+      this._revisions.delete(oldest);
+    }
+    return next;
+  }
+
+  getSessionRevision(sessionId = 'default') {
+    const sid = normalizeSessionId(sessionId);
+    return `${this._globalResetEpoch}:${this._revisions.get(sid) ?? 0}`;
   }
 
   _currentTime() {
@@ -940,6 +960,7 @@ export class DirtyEditLedger {
     // Only register an uncommitted inline edit if the write did not already blur/Enter-commit.
     if (normCommit !== 'blur' && normCommit !== 'enter') {
       const fk = this._fieldKey(normLane, scopeKey, targetId);
+      const existed = session.fields.has(fk);
       session.fields.delete(fk);
       session.fields.set(fk, {
         fieldKey: fk,
@@ -953,6 +974,7 @@ export class DirtyEditLedger {
         fieldLabel: sanitizeShortLabel(fieldLabel, 48) || null,
         editedAt: ts,
       });
+      if (!existed) this._bumpRevision(sessionId);
       while (session.fields.size > this.maxFieldsPerSession) {
         const oldest = session.fields.keys().next().value;
         if (oldest === undefined) break;
@@ -991,25 +1013,31 @@ export class DirtyEditLedger {
     if (!session) return null;
 
     if (closed === true) {
-      session.windows.delete(hwndKey);
+      let changed = session.windows.delete(hwndKey);
       for (const [fk, rec] of session.fields.entries()) {
         if (rec.lane === 'desktop' && rec.hwndKey === hwndKey) {
           session.fields.delete(fk);
+          changed = true;
         }
       }
+      if (changed) this._bumpRevision(sessionId);
       return this.getPendingCommit(sessionId);
     }
 
     if (isDirtyTitle) {
+      const nextTitle = sanitizeShortLabel(cleanTitle, 80);
+      const prevWin = session.windows.get(hwndKey);
+      const changed = !prevWin || prevWin.title !== nextTitle;
       session.windows.delete(hwndKey);
       session.windows.set(hwndKey, {
         hwnd: rawHwnd,
         hwndKey,
-        title: sanitizeShortLabel(cleanTitle, 80),
+        title: nextTitle,
         processName: normalizeProcessName(processName),
         dirtyByTitle: true,
         updatedAt: this._currentTime(),
       });
+      if (changed) this._bumpRevision(sessionId);
       while (session.windows.size > this.maxWindowsPerSession) {
         const oldest = session.windows.keys().next().value;
         if (oldest === undefined) break;
@@ -1023,6 +1051,7 @@ export class DirtyEditLedger {
     } else if (cleanTitle && session.windows.has(hwndKey)) {
       // Dirty marker (*, ●, 未保存, etc.) disappeared from the window title -> clear unsaved state.
       session.windows.delete(hwndKey);
+      this._bumpRevision(sessionId);
     }
 
     return this.getPendingCommit(sessionId);
@@ -1057,6 +1086,7 @@ export class DirtyEditLedger {
       session.fields.delete(fk);
       cleared++;
     }
+    if (cleared > 0) this._bumpRevision(sessionId);
     return cleared;
   }
 
@@ -1076,6 +1106,7 @@ export class DirtyEditLedger {
     } else if (session.windows.delete(hwndKey)) {
       cleared = 1;
     }
+    if (cleared > 0) this._bumpRevision(sessionId);
     this.markCommitted({ sessionId, lane: 'desktop', windowHandle: hwndKey ? (windowHandle ?? hwnd) : undefined });
     return cleared;
   }
@@ -1248,17 +1279,21 @@ export class DirtyEditLedger {
     const title = sanitizeShortLabel(meta?.title ?? meta?.windowTitle ?? '', 80);
     const processName = normalizeProcessName(meta?.processName ?? '');
     const session = this._getSession(sessionId, { create: true, touch: true });
+    const nextTitle = title || `window_${hwndKey}`;
+    const prevWin = session.windows.get(hwndKey);
+    const changed = !prevWin || prevWin.title !== nextTitle;
     session.windows.delete(hwndKey);
     session.windows.set(hwndKey, {
       hwnd: rawHwnd,
       hwndKey,
-      title: title || `window_${hwndKey}`,
+      title: nextTitle,
       processName,
       dirtyByTitle: Boolean(title && DIRTY_TITLE_MARK_RE.test(title)),
       dirtyByEdit: true,
       action: sanitizeShortLabel(meta?.action ?? '', 40),
       updatedAt: this._currentTime(),
     });
+    if (changed) this._bumpRevision(sessionId);
     while (session.windows.size > this.maxWindowsPerSession) {
       const oldest = session.windows.keys().next().value;
       if (oldest === undefined) break;
@@ -1334,6 +1369,7 @@ export class DirtyEditLedger {
     if (session.windows.size === 0 && session.fields.size === 0) {
       this._sessions.delete(sessionId);
     }
+    if (cleared) this._bumpRevision(sessionId);
     return cleared;
   }
 
@@ -1420,11 +1456,15 @@ export class DirtyEditLedger {
   }
 
   clearSession(sessionId = 'default') {
-    this._sessions.delete(normalizeSessionId(sessionId));
+    if (this._sessions.delete(normalizeSessionId(sessionId))) {
+      this._bumpRevision(sessionId);
+    }
   }
 
   resetAll() {
     this._sessions.clear();
+    this._revisions.clear();
+    this._globalResetEpoch += 1;
   }
 
   getStats() {

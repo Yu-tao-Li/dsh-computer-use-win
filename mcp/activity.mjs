@@ -2218,6 +2218,21 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
       if(redundantPlanSeen)state.redundantPlanDelivered=true;
       return {redundantPlanSeen,needsPlanNudge};
     },
+    confirmPlanStepDelivered(sessionId,turn,{planNudge=false,redundantPlan=false}={}){
+      const {state}=resolvePlanStateEntry(sessionId,turn);
+      if(!state)return false;
+      let updated=false;
+      if(planNudge){
+        if(!state.planNudgeSent||state.needsPlanNudge)updated=true;
+        state.planNudgeSent=true;
+        state.needsPlanNudge=false;
+      }
+      if(redundantPlan){
+        if(!state.redundantPlanDelivered)updated=true;
+        state.redundantPlanDelivered=true;
+      }
+      return updated;
+    },
     getCompactionEpoch(sessionId){
       const key=resolveSessionKey(sessionId);
       return key?(sessionStates.get(key)?.compactionEpoch??0):0;
@@ -2765,6 +2780,7 @@ export function buildWorkingAnchor(timeline, { maxChars = 350, minSteps = 5, pri
   let confirmedWrites = 0;
   let verifiedDownloads = 0;
   let lastError = '';
+  const handoffExplicitlyIdle = timeline?.handoffState === 'idle';
   let handoff = WORKING_ANCHOR_HANDOFF_STATES.has(timeline?.handoffState) ? timeline.handoffState : '';
 
   for (let i = 0; i < steps.length; i++) {
@@ -2850,7 +2866,7 @@ export function buildWorkingAnchor(timeline, { maxChars = 350, minSteps = 5, pri
     if (!lastError && validErrorCode && stepsFromEnd <= 2 && trailingSuccessCount < 2) {
       lastError = validErrorCode;
     }
-    if (!handoff) {
+    if (!handoff && !handoffExplicitlyIdle) {
       if (WORKING_ANCHOR_HANDOFF_STATES.has(step.handoffState)) handoff = step.handoffState;
       else if (step.privacyCurtain === true) handoff = 'privacy_curtain';
     }
