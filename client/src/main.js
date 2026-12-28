@@ -19,9 +19,10 @@ window.__ModuleLoader__.load({
         props['aria-label'] += ' · ' + status;
         title += ' · ' + status;
       }
-      if (!ui.Tooltip) return h('button', {...props, title}, ...children);
-      return h(ui.Tooltip, {label:title, side:'bottom', delayMs:500, portal:true, disabled:props['aria-expanded']},
-        h('button', props, ...children));
+      if (typeof ui.Tooltip !== 'function') return h('button', {...props, title}, ...children);
+      // Disabled buttons cannot reliably trigger the host tooltip. Keep their native hint.
+      return h(ui.Tooltip, {label:title, side:'bottom', delayMs:500, portal:true, disabled:Boolean(props['aria-expanded'] || props.disabled)},
+        h('button', props.disabled ? {...props, title} : props, ...children));
     }
     const NS = 'windowsComputerUse.settings';
     const PLUGIN_VERSION = __WCU_BUILD_PLUGIN_VERSION__;
