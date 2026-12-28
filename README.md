@@ -88,7 +88,7 @@
 
 #### 1.2 升级
 
-- **设置页更新**：有新版本时点击设置页标题栏中性样式的 **更新** 按钮（带蓝色箭头图标提示）一键开始安装（官方源不可达时自动切换国内镜像），安装完成后在重启提示弹窗中点 **立即重启**；也可在更新进度区、完成重启弹窗或 **更新** 卡片中开启 **自动更新**。
+- **设置页更新**：在 **设置 → 电脑操控** 的标题栏点击 **更新**。安装完成后，选择 **立即重启** 或 **稍后再说**。如需自动更新，可在安装过程中点击 **开启自动更新**，也可以随时在 **更新** 卡片中设置。
 - **终端升级**：重新运行 1.1 的 `add` 命令后从托盘退出重开。跨盘迁移数据见[插件数据目录](docs/computer-use-settings.md#插件数据目录)。
 
 #### 1.3 在其他 AI 客户端（多 Harness）中使用
@@ -234,7 +234,7 @@ wcu-settings check-update
 | **工作方式与工具** | 桌面模式（少打扰）· 工具加载（全部） | 桌面模式支持少打扰 / 前台操作 / 虚拟机（Hyper-V、WSB、VirtualBox 7.2+、WinRM）；工具加载支持全部 / 常用 / 按需加载 / 自定义 |
 | **网页与浏览器** | 浏览器连接扩展 `0.2.1`（开，推荐）· 远程调试连接（关）· 显示专用浏览器窗口（开）· 保留登录（关） | 分别为 Edge / Chrome / Firefox 提供扩展连接引导（含非默认目录官方 Firefox 检测 `#246`/`#247`）；**DSH 专用浏览器**支持 Chrome / Edge / Firefox（实验）/ Chrome++ 等自定义路径及指定网站登录隔离 |
 | **接管提示与停止** | 边缘与提示条 / 鼠标高亮 / 缩小窗口 / 进度浮窗（均开）· 任务期间防止睡眠（关） | 支持预览、调整浮窗、锁定浮窗、自定义停止快捷键、原文 / AI 摘要与任务期间防止睡眠（仅阻止系统睡眠，允许息屏） |
-| **更新与高级** | 自动检查更新（开）· 自动更新（关）· 可信构建目录 · 本机识别图标（关）· 操作经验 · 查看经验与工作流 · 配置其他 AI 客户端 | 检查 npm 更新、标题栏一键更新与完成重启弹窗（可顺手开启自动更新）；管理会话级**可信构建目录**（`#240`/`#245`）、按需配置 OmniParser、管理工作流/配方/操作经验，以及按需通过可搜索 A–Z 选择器接入 多款 MCP 客户端（`#230`） |
+| **更新与高级** | 自动检查更新（开）· 自动更新（关）· 可信构建目录 · 本机识别图标（关）· 操作经验 · 查看经验与工作流 · 配置其他 AI 客户端 | 检查 npm 更新、在标题栏一键安装并选择重启时间；管理会话级**可信构建目录**（`#240`/`#245`）、按需配置 OmniParser、管理工作流/配方/操作经验，以及按需通过可搜索 A–Z 选择器接入 多款 MCP 客户端（`#230`） |
 
 #### 5.2 急停、人工交接与安全限制
 
@@ -378,7 +378,7 @@ An open-source Windows desktop and browser MCP server for [DeepSeek Harness](htt
   <img alt="How it works. Step 1: right-click the tray icon, open DSH Terminal, run the install command, then quit and reopen DSH Desktop; installing the companion Edge or Chrome browser extension is recommended, falling back to the dedicated DSH browser when no local browser is connected. Step 2: ask in a conversation, watch the live task list, and expand Steps and screenshots in the turn summary afterwards. Step 3: web pages run in your connected browser first or fall back to the blue-framed DSH browser without hijacking your mouse; desktop apps run in the background where possible and show glowing edges, a theme-aware banner and the DSH pointer when input is needed, with Esc stopping the turn immediately; the progress overlay shows live progress while letting clicks pass through. Below is the Look, Locate, Act, Confirm loop." src="assets/diagrams/how-it-works-en-light.png">
 </picture>
 
-**Contents:** [1 Quick start](#1-quick-start) ([Other AI Harnesses](#13-using-with-other-ai-harnesses-22-clients)) · [2 Interface tour](#2-interface-tour) · [3 Capabilities](#3-capabilities-at-a-glance) · [4 How it works](#4-how-it-works) · [5 Key settings](#5-key-settings) · [6 Common workflows](#6-common-workflows) · [7 Tools & browser](#7-tools-and-browser-lane) · [8 FAQ & privacy](#8-faq-and-privacy) · [9 Docs & development](#9-docs-and-development) · [简体中文](#简体中文)
+**Contents:** [1 Quick start](#1-quick-start) ([Other AI Harnesses](#13-using-with-other-ai-harnesses)) · [2 Interface tour](#2-interface-tour) · [3 Capabilities](#3-capabilities-at-a-glance) · [4 How it works](#4-how-it-works) · [5 Key settings](#5-key-settings) · [6 Common workflows](#6-common-workflows) · [7 Tools & browser](#7-tools-and-browser-lane) · [8 FAQ & privacy](#8-faq-and-privacy) · [9 Docs & development](#9-docs-and-development) · [简体中文](#简体中文)
 
 ### 1. Quick start
 
@@ -402,7 +402,7 @@ Requires a Windows PC with DSH Desktop installed (uses built-in Windows PowerShe
 
 #### 1.2 Upgrade
 
-- **Update in Settings:** When a release is available, click the neutral **Update** button (with a blue arrow icon) in the title bar under **Settings → Computer Use** to start installing in one click (falls back to mirrors when the default registry is unreachable), then choose **Restart now** in the completion restart dialog; you can also enable **Auto-update** in the progress card, the completion restart dialog, or the **Updates** card.
+- **Update in Settings:** Go to **Settings → Computer Use** and click **Update** in the title bar. When installation finishes, choose **Restart now** or **Later**. You can enable **Auto-update** during installation or at any time in the **Updates** card.
 - **Terminal upgrade:** Rerun the `add` command from 1.1 and restart DSH from the tray. See [Plugin data folder](docs/computer-use-settings.md#plugin-data-folder) to relocate data.
 
 #### 1.3 Using with Other AI Harnesses
@@ -548,7 +548,7 @@ Changes in **Settings → Computer Use** (or `wcu-settings web --harness <id>`) 
 | **Work mode and tools** | Desktop mode (Low disruption) · Tool loading (All) | Desktop mode: Low disruption / Foreground / Virtual machine (Hyper-V, WSB, VirtualBox 7.2+, WinRM); Tool loading: All / Essentials / On demand / Custom |
 | **Web and browser** | Browser Connector `0.2.1` (On, recommended) · Remote debugging (Off) · Show dedicated browser window (On) · Keep sign-ins (Off) | Separate setup guides for Edge / Chrome / Firefox extensions (including non-default official Firefox detection `#246`/`#247`); **Dedicated DSH browser** supports Chrome / Edge / Firefox (experimental) / Chrome++ custom paths and allowlist sign-ins |
 | **Takeover & stopping** | Edges & banner / Highlight pointer / Shrink DSH / Progress overlay (All on) · Keep PC awake during tasks (Off) | Preview, Adjust overlay, Lock overlay, custom stop shortcut, Source vs. AI summary, and display-friendly Keep PC awake during tasks (`ES_SYSTEM_REQUIRED`) |
-| **Updates & Advanced** | Auto-check for updates (On) · Auto-update (Off) · Trusted build folders · Local icon detection (Off) · Task notes · View notes and workflows · Configure other AI clients | Direct npm update checks, one-click title-bar **Update**, and a completion restart dialog (with an option to enable Auto-update); session-scoped **Trusted build folders** (`#240`/`#245`), optional local OmniParser, workflow/recipe/task-note management, and searchable A–Z multi-client MCP guidance across multiple clients (`#230`) |
+| **Updates & Advanced** | Auto-check for updates (On) · Auto-update (Off) · Trusted build folders · Local icon detection (Off) · Task notes · View notes and workflows · Configure other AI clients | Check npm for updates, install from the title bar, and choose when to restart; session-scoped **Trusted build folders** (`#240`/`#245`), optional local OmniParser, workflow/recipe/task-note management, and searchable A–Z multi-client MCP guidance across multiple clients (`#230`) |
 
 #### 5.2 Stopping, handoffs, and safety restrictions
 

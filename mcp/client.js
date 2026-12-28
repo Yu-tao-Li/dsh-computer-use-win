@@ -1213,11 +1213,6 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] dialog.wcu-update-dialog p.wcu-dialog-title{margin:0;font-size:15px;font-weight:600;line-height:1.4;color:var(--wcu-fg)}
       [data-wincu-settings] dialog.wcu-update-dialog p.wcu-dialog-body{margin-top:8px;font-size:13px;line-height:1.6;color:var(--wcu-muted)}
       [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-dialog-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:16px;padding-top:12px;border-top:1px solid var(--wcu-soft-line)}
-      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check{display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:0 2px;font-size:13px;line-height:1.2;color:var(--wcu-fg);cursor:pointer;user-select:none}
-      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check input{width:16px;height:16px;margin:0;accent-color:var(--wcu-accent);cursor:inherit}
-      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check:hover{color:var(--wcu-fg)}
-      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check[data-checked=true]{color:var(--wcu-fg)}
-      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check[data-disabled=true]{cursor:not-allowed;opacity:.65}
       [data-wincu-settings] dialog.wcu-update-dialog .wcu-dialog-actions{margin-top:0;margin-left:auto;align-items:center}
       [data-wincu-settings] dialog.wcu-update-dialog .wcu-dialog-actions button{height:32px;min-width:80px;padding:0 13px;font-size:13px;line-height:1;font-weight:500;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--wcu-line-strong)}
       [data-wincu-settings] dialog.wcu-update-dialog p.wcu-update-dialog-error{margin-top:8px;font-size:12px;line-height:1.45;color:var(--wcu-err)}
@@ -5746,9 +5741,8 @@ window.__ModuleLoader__.load({
     const quoteActivity=(t,value)=>{const tpl=typeof t==='function'?t('activityQuotedValue'):'';return typeof tpl==='string'&&tpl.includes('{value}')?fill(tpl,{value}):'\u300c'+value+'\u300d';};
     const UPDATE_STALE_MS=6*60*60*1000;
     const updateResultMs=()=>Number.isFinite(globalThis.__wcuUpdateResultMs)?globalThis.__wcuUpdateResultMs:4000;
-    // Shown inside the update progress card and completion dialog when auto-update
-    // is off (or being saved / confirmed by this CTA), so Update stays 1 click.
-    function AutoUpdateGuideRow({t,state,guide,busy=false}){
+    // Offer auto-update only during installation. Completion is for restart or refresh.
+    function AutoUpdateGuideRow({t,state,guide}){
       const canEdit=Boolean(guide?.canEdit&&guide?.onEnable);
       const savedOn=Boolean(guide?.saved);
       const guideState=state.autoUpdateGuide||'idle';
@@ -5762,13 +5756,13 @@ window.__ModuleLoader__.load({
         error&&!saving&&!showConfirmed
           ?h('span',{role:'alert','data-tone':'error','data-wincu-auto-update-error':true},error)
           :h('span',null,t('updateAutoGuide')),
-        h('button',{type:'button',className:'wcu-small wcu-update-auto-btn',disabled:saving||showConfirmed||busy,
+        h('button',{type:'button',className:'wcu-small wcu-update-auto-btn',disabled:saving||showConfirmed,
           'data-wincu-auto-update-saving':saving||undefined,
           'data-wincu-auto-update-enabled':showConfirmed||undefined,
           'data-wincu-enable-auto-update':(!saving&&!showConfirmed)||undefined,
-          onClick:()=>{if(!saving&&!showConfirmed&&!busy)void guide.onEnable();}},label));
+          onClick:()=>{if(!saving&&!showConfirmed)void guide.onEnable();}},label));
     }
-    function UpdateInline({t,autoCheck=true,autoUpdateGuide}){
+    function UpdateInline({t,autoCheck=true}){
       const state=React.useSyncExternalStore(listener=>updateStore.subscribe(listener),()=>updateStore.state);
       // What a check the user asked for found, shown for a moment before the
       // button returns; null when nothing was asked.
@@ -5805,7 +5799,7 @@ window.__ModuleLoader__.load({
         wrap('success',h('span',{title:fill(t('updateDoneTitle'),{version:state.installed})},t('updateDone')),
           state.restartRequired&&small(t(state.restarting?'updateRestartingShort':'updateRestartPending'),{'data-wincu-update-reminder':true,'data-wincu-update-restart':state.restartVia?true:undefined,disabled:state.restarting,onClick:()=>updateStore.set({dialog:true})}),
           !state.restartRequired&&state.refreshRequired&&small(t('updateRefresh'),{'data-wincu-update-refresh':true,disabled:Boolean(state.autoUpdateSaving),onClick:()=>{if(!state.autoUpdateSaving)refreshAfterUpdate();}})),
-        state.dialog?h(UpdateDialog,{t,state,autoUpdateGuide}):null);
+        state.dialog?h(UpdateDialog,{t,state}):null);
       if(state.phase==='failed'){
         const code=state.failure?.code;
         return wrap('error',h('span',null,t(code==='OPERATION_BUSY'?'updateBusy':code==='UPDATE_STATUS_UNKNOWN'?'updateUnconfirmed':'updateFailed')),
@@ -5862,7 +5856,7 @@ window.__ModuleLoader__.load({
       dismissUpdateConfirmation();
       try{window.location.reload();}catch{}
     }
-    function UpdateDialog({t,state,autoUpdateGuide}){
+    function UpdateDialog({t,state}){
       const ref=React.useRef(null),safeButton=React.useRef(null);
       React.useEffect(()=>{
         const node=ref.current;if(!node)return;
@@ -5880,28 +5874,15 @@ window.__ModuleLoader__.load({
         const node=ref.current;
         if(node&&node.open&&!node.contains(document.activeElement))safeButton.current?.focus({preventScroll:true});
       },[kind]);
-      const savingAuto=Boolean(state.autoUpdateSaving);
-      const canEditAuto=Boolean(autoUpdateGuide?.canEdit&&(autoUpdateGuide?.onToggle||autoUpdateGuide?.onEnable));
-      const autoSavedOn=Boolean(autoUpdateGuide?.saved);
-      const guideState=state.autoUpdateGuide||'idle';
-      const autoSaving=guideState==='saving'||Boolean(savingAuto&&!autoSavedOn);
-      const autoConfirmed=guideState==='confirmed'&&autoSavedOn;
-      const showAutoCheckbox=canEditAuto&&(autoSaving||autoConfirmed||!autoSavedOn);
-      const autoChecked=guideState==='saving'?Boolean(state.autoUpdateRequested):autoConfirmed;
-      const autoError=state.autoUpdateError||null;
-      const autoDisabled=autoSaving||savingAuto||Boolean(state.restarting);
-      const toggleAuto=next=>{
-        if(autoDisabled)return;
-        if(typeof autoUpdateGuide?.onToggle==='function')void autoUpdateGuide.onToggle(next);
-        else if(next&&typeof autoUpdateGuide?.onEnable==='function')void autoUpdateGuide.onEnable();
-      };
+      const saving=state.autoUpdateSaving||state.autoUpdateGuide==='saving';
+      const blocked=saving||state.restarting;
       const body=probing||oneClick?t(state.restarting?'updateRestarting':'updateDialogRestart')
         :state.restartRequired?(state.restartFailed?t('updateRestartFailed')+' ':'')+t(state.runtime==='web'?'updateRestartWeb':'updateRestartDesktop')
         :t(state.refreshRequired?'updateDialogRefresh':'updateDialogReady');
       const later=()=>button(t('updateLater'),{key:'later',ref:safeButton,disabled:state.restarting,onClick:dismiss});
       const actions=probing?[later()]:oneClick?[later(),
-          button(t(state.restarting?'updateRestartingShort':'updateRestartNow'),{key:'now','data-wincu-update-restart-now':true,disabled:autoDisabled,onClick:()=>{if(!autoDisabled)void restartNow();}})]
-        :kind==='refresh'?[later(),button(t('updateRefresh'),{key:'refresh',primary:true,'data-wincu-update-dialog-refresh':true,disabled:autoDisabled,onClick:()=>{if(!autoDisabled)refreshAfterUpdate();}})]
+          button(t(state.restarting?'updateRestartingShort':'updateRestartNow'),{key:'now','data-wincu-update-restart-now':true,disabled:blocked,onClick:()=>{if(!blocked)void restartNow();}})]
+        :kind==='refresh'?[later(),button(t('updateRefresh'),{key:'refresh',primary:true,'data-wincu-update-dialog-refresh':true,disabled:blocked,onClick:()=>{if(!blocked)refreshAfterUpdate();}})]
         :[button(t('reportOk'),{key:'ok',ref:safeButton,primary:true,onClick:dismiss})];
       const checkBadge=h('span',{className:'wcu-update-dialog-badge','aria-hidden':true},
         h('svg',{viewBox:'0 0 16 16'},h('path',{d:'M3.5 8.5L6.5 11.5L12.5 5'})));
@@ -5911,16 +5892,9 @@ window.__ModuleLoader__.load({
           h('p',{id:'wcu-update-dialog-title',className:'wcu-dialog-title'},fill(t('updateDoneTitle'),{version:state.installed}))),
         h('p',{id:'wcu-update-dialog-body',className:'wcu-dialog-body',role:kind==='restarting'||kind==='failed'?'status':undefined},body),
         h('div',{className:'wcu-update-dialog-footer'},
-          showAutoCheckbox?h('label',{className:'wcu-update-auto-check','data-wincu-auto-update-guide':true,'data-checked':autoChecked?'true':undefined,'data-disabled':autoDisabled?'true':undefined,title:t('updateAutoGuide')},
-            h('input',{type:'checkbox',checked:autoChecked,disabled:autoDisabled,
-              'data-wincu-auto-update-toggle':true,
-              'data-wincu-auto-update-saving':autoSaving||undefined,
-              'data-wincu-auto-update-enabled':autoConfirmed||undefined,
-              'data-wincu-enable-auto-update':(!autoSaving&&!autoChecked)||undefined,
-              onChange:e=>toggleAuto(Boolean(e.target.checked))}),
-            h('span',null,autoSaving?t('saving'):t('autoUpdate')),!autoSaving&&h('span',{className:'wcu-recommended'},t('extensionRecommended'))):null,
+          saving?h('span',{role:'status','data-wincu-auto-update-saving':true},t('saving')):null,
           h('div',{className:'wcu-dialog-actions'},...actions)),
-        showAutoCheckbox&&autoError&&!autoSaving?h('p',{role:'alert','data-tone':'error',className:'wcu-update-dialog-error','data-wincu-auto-update-error':true},autoError):null);
+        !saving&&state.autoUpdateError?h('p',{role:'alert','data-tone':'error',className:'wcu-update-dialog-error','data-wincu-auto-update-error':true},state.autoUpdateError):null);
     }
     function ReportButton({t}){
       const [state,setState]=React.useState({phase:'idle',dialog:null});
@@ -6804,26 +6778,22 @@ window.__ModuleLoader__.load({
       };
       const canEnableAutoUpdate=Boolean(installable&&!disabled&&supportsSetting('updateCheck')&&supportsSetting('autoUpdate'));
       const autoUpdateSaved=Boolean(installable&&saved.updateCheck&&saved.autoUpdate);
-      const toggleAutoUpdate=canEnableAutoUpdate?async(nextEnabled=true)=>{
-        const want=Boolean(nextEnabled);
-        const seq=++autoUpdateGuideSeq;
-        updateStore.set({autoUpdateGuide:'saving',autoUpdateRequested:want,autoUpdateError:null});
-        commit(want?{updateCheck:true,autoUpdate:true}:{autoUpdate:false},{fromGuide:true});
-        const outcome=await flush();
-        if(seq!==autoUpdateGuideSeq)return;
-        const now=scope.getSnapshot().value??{};
-        const isNowOn=now.updateCheck!==false&&now.autoUpdate===true;
-        if(outcome?.ok){
-          updateStore.set({autoUpdateGuide:isNowOn?'confirmed':'idle',autoUpdateError:null});
-        }else{
-          updateStore.set({autoUpdateGuide:!want&&isNowOn?'confirmed':'idle',autoUpdateError:outcome?.error||t('failed')});
-        }
-      }:undefined;
       const autoUpdateGuide={
         canEdit:canEnableAutoUpdate,
         saved:autoUpdateSaved,
-        onEnable:toggleAutoUpdate?()=>toggleAutoUpdate(true):undefined,
-        onToggle:toggleAutoUpdate,
+        onEnable:async()=>{
+          const seq=++autoUpdateGuideSeq;
+          updateStore.set({autoUpdateGuide:'saving',autoUpdateError:null});
+          commit({updateCheck:true,autoUpdate:true},{fromGuide:true});
+          const outcome=await flush();
+          if(seq!==autoUpdateGuideSeq)return;
+          const now=scope.getSnapshot().value??{};
+          const isNowOn=now.updateCheck!==false&&now.autoUpdate===true;
+          updateStore.set({
+            autoUpdateGuide:outcome?.ok&&isNowOn?'confirmed':'idle',
+            autoUpdateError:outcome?.ok||isNowOn?null:outcome?.error||t('failed'),
+          });
+        },
       };
       return h(as,{'data-wincu-settings':'true','data-wincu-native':ui.Switch?true:undefined,ref:rootRef,'data-slim':slim||undefined,'data-narrow':narrow||undefined,'data-wide':wide||undefined},h('style',null,css),
         h('header',{className:'wcu-header'},
@@ -6838,7 +6808,7 @@ window.__ModuleLoader__.load({
           // On the Plugins page DSH already shows the name and a description
           // right above this card, so the card shows only its version there.
           h('div',{className:'wcu-title-row'},!onPluginPage&&h('h2',null,t('title')),h('span',{className:'wcu-version','data-wincu-version':true},onPluginPage?fill(t('updateCurrent'),{version:PLUGIN_VERSION}):'v'+PLUGIN_VERSION),
-            h('div',{className:'wcu-title-end'},actionButton({compact:true,'data-wincu-open-palette':true,title:t('cmdPaletteTitle')+' (Ctrl+Shift+K)',onClick:()=>{if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function'){try{window.dispatchEvent(new CustomEvent(OPEN_PALETTE_EVENT));}catch{}}}},t('cmdPaletteTriggerBtn')),h(UpdateInline,{t,autoCheck:view.updateCheck!==false,autoUpdateGuide}),h(ReportButton,{t}),noteCompact&&h('div',{className:'wcu-header-actions','data-compact':true},h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win',target:'_blank',rel:'noopener noreferrer',className:'wcu-project-icon',title:t('projectTitle'),'aria-label':t('projectTitle')},linkIcon('github'),h('span',null,'GitHub')),noteToggle))),
+            h('div',{className:'wcu-title-end'},actionButton({compact:true,'data-wincu-open-palette':true,title:t('cmdPaletteTitle')+' (Ctrl+Shift+K)',onClick:()=>{if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function'){try{window.dispatchEvent(new CustomEvent(OPEN_PALETTE_EVENT));}catch{}}}},t('cmdPaletteTriggerBtn')),h(UpdateInline,{t,autoCheck:view.updateCheck!==false}),h(ReportButton,{t}),noteCompact&&h('div',{className:'wcu-header-actions','data-compact':true},h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win',target:'_blank',rel:'noopener noreferrer',className:'wcu-project-icon',title:t('projectTitle'),'aria-label':t('projectTitle')},linkIcon('github'),h('span',null,'GitHub')),noteToggle))),
           h(UpdateNote,{t,allowReminder:available&&!recording&&view.updateCheck&&!view.autoUpdate,autoUpdateGuide}),
           !writable&&h('p',{className:'wcu-notice',role:'status','data-tone':'error','data-wincu-readonly':true},t(available?'unavailable':'notLoaded')),
           Object.keys(defaults).some(key=>!supportsSetting(key))&&h('p',{className:'wcu-notice',role:'status','data-wincu-settings-restart':true},t('settingsRestartHint'))),
