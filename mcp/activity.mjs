@@ -959,7 +959,14 @@ export function parseToolResultMetadata(result, args = null, tool = '') {
       data?.transitionDiff?.windowClosed === true ||
       v7?.windowClosed === true,
     );
-    if (!result.isError && !isBrowserResult && (windowClosedFlag || (isCloseAction && closedFlag))) {
+    if (
+      !result.isError &&
+      !isBrowserResult &&
+      data?.closed !== false &&
+      data?.windowClosed !== false &&
+      data?.modalDialogDetected !== true &&
+      (windowClosedFlag || (isCloseAction && closedFlag))
+    ) {
       if (closedFlag) meta.closed = true;
       meta.windowClosed = true;
       if (!meta.nativeWindowHandle) {
@@ -2218,6 +2225,21 @@ export function installActivity(ctx,file,{idleMs=ACTIVITY_IDLE_MS,lingerMs=PROGR
       if(redundantPlanSeen)state.redundantPlanDelivered=true;
       return {redundantPlanSeen,needsPlanNudge};
     },
+    confirmPlanStepDelivered(sessionId,turn,{planNudge=false,redundantPlan=false}={}){
+      const {state}=resolvePlanStateEntry(sessionId,turn);
+      if(!state)return false;
+      let updated=false;
+      if(planNudge){
+        if(!state.planNudgeSent||state.needsPlanNudge)updated=true;
+        state.planNudgeSent=true;
+        state.needsPlanNudge=false;
+      }
+      if(redundantPlan){
+        if(!state.redundantPlanDelivered)updated=true;
+        state.redundantPlanDelivered=true;
+      }
+      return updated;
+    },
     getCompactionEpoch(sessionId){
       const key=resolveSessionKey(sessionId);
       return key?(sessionStates.get(key)?.compactionEpoch??0):0;
@@ -2265,7 +2287,7 @@ const WORKING_ANCHOR_WRITE_TOOLS = new Set([
 ]);
 const WORKING_ANCHOR_NAV_ELEMENT_RE = /(?:^|:)(?:address|new-tab|connect)$/;
 const WORKING_ANCHOR_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{2,60}$/;
-const WORKING_ANCHOR_HANDOFF_STATES = new Set([
+export const WORKING_ANCHOR_HANDOFF_STATES = new Set([
   'awaiting_human',
   'paused_by_user',
   'resuming_verify',
@@ -2725,11 +2747,14 @@ function sanitizeAsciiOnly(text) {
   return String(text ?? '').replace(/[^\x20-\x7e]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-export function buildWorkingAnchor(timeline, { maxChars = 350, minSteps = 5, priorTimeline = null, redundantPlanSeen = undefined } = {}) {
+export function buildWorkingAnchor(timeline, { maxChars = 350, minSteps = 5, priorTimeline = null, redundantPlanSeen = undefined, activeHandoffState = '' } = {}) {
   const steps = Array.isArray(timeline?.steps) ? timeline.steps : null;
   const threshold = Number.isInteger(minSteps) && minSteps > 0 ? minSteps : 5;
   const limit = Number.isInteger(maxChars) && maxChars > 0 ? maxChars : 350;
   const showRedundantPlan = redundantPlanSeen === true || (redundantPlanSeen !== false && timeline?.redundantPlanSeen === true);
+  const liveHandoff = WORKING_ANCHOR_HANDOFF_STATES.has(activeHandoffState)
+    ? activeHandoffState
+    : (WORKING_ANCHOR_HANDOFF_STATES.has(timeline?.handoffState) ? timeline.handoffState : '');
   const prior = (timeline?.priorContext && typeof timeline.priorContext === 'object' ? timeline.priorContext : null)
     ?? (priorTimeline ? summarizeTimelineContinuity(priorTimeline) : null);
   const priorSteps = Number.isSafeInteger(prior?.priorSteps) && prior.priorSteps > 0 ? prior.priorSteps : 0;
@@ -2750,8 +2775,11 @@ export function buildWorkingAnchor(timeline, { maxChars = 350, minSteps = 5, pri
       ),
     );
     if (!canResume) {
-      if (!showRedundantPlan) return '';
-      const compact = `[Working Anchor] ${REDUNDANT_PLAN_ANCHOR_TAG}`;
+      if (!showRedundantPlan && !liveHandoff) return '';
+      const shortParts = ['[Working Anchor]'];
+      if (liveHandoff) shortParts.push(`handoff=${liveHandoff}`);
+      if (showRedundantPlan) shortParts.push(REDUNDANT_PLAN_ANCHOR_TAG);
+      const compact = shortParts.join(' ');
       if (compact.length <= limit) return compact;
       return limit > 3 ? headText(compact, limit - 3) + '...' : headText(compact, limit);
     }
@@ -2765,7 +2793,8 @@ export function buildWorkingAnchor(timeline, { maxChars = 350, minSteps = 5, pri
   let confirmedWrites = 0;
   let verifiedDownloads = 0;
   let lastError = '';
-  let handoff = WORKING_ANCHOR_HANDOFF_STATES.has(timeline?.handoffState) ? timeline.handoffState : '';
+  const handoffExplicitlyIdle = activeHandoffState === 'idle' || timeline?.handoffState === 'idle';
+  let handoff = liveHandoff;
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
@@ -2850,7 +2879,7 @@ export function buildWorkingAnchor(timeline, { maxChars = 350, minSteps = 5, pri
     if (!lastError && validErrorCode && stepsFromEnd <= 2 && trailingSuccessCount < 2) {
       lastError = validErrorCode;
     }
-    if (!handoff) {
+    if (!handoff && !handoffExplicitlyIdle) {
       if (WORKING_ANCHOR_HANDOFF_STATES.has(step.handoffState)) handoff = step.handoffState;
       else if (step.privacyCurtain === true) handoff = 'privacy_curtain';
     }
@@ -3460,6 +3489,30 @@ export function buildDirtyEditReminder(timeline, { dirtyLedger = null, sessionId
         else clearCorrespondingDirtyWindows(dirtyWindows, { handles: new Set(), processes: new Set(), titles: new Set() });
         syncUncommittedAfterClear();
       }
+    }
+
+    const closeInfo = (
+      stepSucceeded &&
+      step.closed !== false &&
+      step.windowClosed !== false &&
+      step.modalDialogDetected !== true
+    )
+      ? extractDesktopWindowCloseInfo(step, tool)
+      : null;
+    if (closeInfo) {
+      const explicitCloseArgHandle = (tool === 'close_window' || String(step.action ?? '').trim().toLowerCase() === 'close_window')
+        ? normalizeHandleKey(step.args?.nativeWindowHandle ?? step.args?.hwnd)
+        : '';
+      const closedHandle = explicitCloseArgHandle || closeInfo.handle;
+      if (closedHandle) {
+        for (const [key, entry] of [...dirtyWindows.entries()]) {
+          if (key === `h:${closedHandle}` || key === `ledger:h:${closedHandle}` || entry.handle === closedHandle) {
+            dirtyWindows.delete(key);
+          }
+        }
+        syncUncommittedAfterClear();
+      }
+      continue;
     }
 
     if (stepSucceeded && isSaveShortcutStep(step)) {
