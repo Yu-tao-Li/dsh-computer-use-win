@@ -2235,7 +2235,22 @@ try {
         const dedupOnce = await runCommittedStep(aScan, 1, []);
         assert.equal(dedupOnce.committed.filter((e) => isAnchorMsg(e.data)).length, 0);
         assert.equal(eventAtCalls, 1, `deduped pre-step with tail anchor must scan committed surface once (1 eventAt call), got ${eventAtCalls}`);
-        sScan.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+        // Abort after pre-step (before append) -> turn/end MUST clear stale pendingProposals so Turn 2 empty steps do 0 scans!
+        for (let i = 0; i < 3; i++) {
+          await execWcu(aScan, 'snapshot', { nativeWindowHandle: 9401 }, { ok: true, action: 'snapshot', window: { name: 'ScanWin', processName: 'notepad.exe', nativeWindowHandle: 9401 } });
+        }
+        const abortedScan = await runCommittedStep(aScan, 1, [], { abortAfterPreStep: true });
+        assert.equal(abortedScan.dec.messages.filter(isAnchorMsg).length, 1);
+        sScan.append('turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } });
+        aScan.phase = { kind: 'running', turn: 2 };
+        sScan.append('turn/start', { turn: 2 });
+        eventAtCalls = 0;
+        for (let i = 0; i < 33; i++) {
+          const postAbortEmpty = await runCommittedStep(aScan, 2, []);
+          assert.equal(postAbortEmpty.committed.filter((e) => isAnchorMsg(e.data)).length, 0);
+        }
+        assert.equal(eventAtCalls, 0, `pure non-WCU steps after aborted pre-step + turn/end must perform 0 surface eventAt scans, got ${eventAtCalls}`);
+        sScan.append('turn/end', { turn: 2, reason: { kind: 'completed' } });
 
         // (3) P2-2: Window title containing 'handoff=foo' or 'handoff=paused_by_user' must NEVER be rewritten
         //     or spoof a live handoff tag; real handoff appears structurally ONCE outside quotes!

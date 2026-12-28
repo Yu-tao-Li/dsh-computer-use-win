@@ -6833,7 +6833,11 @@ export async function apply(ctx, config) {
     const msgId = typeof msg.id === 'string' ? msg.id : '';
     const proposal = delivery && msgId ? delivery.pendingProposals.get(msgId) : null;
     if (!proposal) return;
-    delivery.pendingProposals.delete(msgId);
+    // Drop this proposal and any older superseded/aborted proposals in insertion order.
+    for (const staleId of [...delivery.pendingProposals.keys()]) {
+      delivery.pendingProposals.delete(staleId);
+      if (staleId === msgId) break;
+    }
     const parsed = parseVisibleWorkingAnchorMessage(msg);
     if (!parsed) return;
     const deliveredPlanNudge = Boolean(
@@ -7086,6 +7090,21 @@ export async function apply(ctx, config) {
         return;
       }
       if (event?.type !== 'turn/end') return;
+      try {
+        const endedDelivery = session ? sessionAnchorDelivery.get(session) : null;
+        if (endedDelivery && endedDelivery.pendingProposals.size > 0) {
+          const endedTurnNum = Number.isInteger(event?.data?.turn) ? event.data.turn : undefined;
+          if (endedTurnNum === undefined) {
+            endedDelivery.pendingProposals.clear();
+          } else {
+            for (const [propId, prop] of endedDelivery.pendingProposals.entries()) {
+              if (prop.turn === undefined || prop.turn <= endedTurnNum) {
+                endedDelivery.pendingProposals.delete(propId);
+              }
+            }
+          }
+        }
+      } catch {}
       if (lastWindowList?.sid === session?.id) lastWindowList = undefined;
       try { taintBridge.onTurnEnd(session?.id, event?.data?.turn); } catch {}
       try { if (session?.id) compactionAnchors.delete(session.id); } catch {}
