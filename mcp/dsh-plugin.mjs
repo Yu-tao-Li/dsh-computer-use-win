@@ -2781,10 +2781,15 @@ export function createHandoffExecuteMiddleware({
 const WORKING_ANCHOR_SOURCE_KIND = 'plugin:windows-computer-use';
 const WORKING_ANCHOR_SOURCE_FORM = 'working-anchor';
 
+function stripQuotedAnchorValues(summary) {
+  return String(summary ?? '').replace(/"(?:\\.|[^"\\])*"/g, '""');
+}
+
 function hasExactHandoffTag(summary, handoffState) {
   if (!summary || !handoffState) return false;
+  const unquoted = stripQuotedAnchorValues(summary);
   const escaped = String(handoffState).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?:^|\\s)handoff=${escaped}(?=$|\\s|\\|)`).test(summary);
+  return new RegExp(`(?:^|\\s)handoff=${escaped}(?=$|\\s|\\|)`).test(unquoted);
 }
 
 function isWcuWorkingAnchorMessage(msg) {
@@ -2927,7 +2932,10 @@ function findLatestVisibleWorkingAnchor({ session = null, pendingMessages = [], 
 
 export function attachWorkingAnchorToDecision(decision, timeline, options = {}) {
   if (!decision || decision.kind !== 'enter') return decision;
-  const anchor = buildWorkingAnchor(timeline, options);
+  const activeHandoffState = WORKING_ANCHOR_HANDOFF_STATES.has(options?.activeHandoffState)
+    ? options.activeHandoffState
+    : '';
+  const anchor = buildWorkingAnchor(timeline, { ...options, activeHandoffState });
   const dirtyReminder = options?.dirtyReminder !== undefined
     ? String(options.dirtyReminder || '').trim().slice(0, 60)
     : buildDirtyEditReminder(timeline, {
@@ -2942,20 +2950,7 @@ export function attachWorkingAnchorToDecision(decision, timeline, options = {}) 
   const compactionAnchorText = typeof rawCompactionAnchor === 'string'
     ? rawCompactionAnchor.trim()
     : (typeof rawCompactionAnchor?.text === 'string' ? rawCompactionAnchor.text.trim() : '');
-  const activeHandoffState = WORKING_ANCHOR_HANDOFF_STATES.has(options?.activeHandoffState)
-    ? options.activeHandoffState
-    : '';
   let mergedAnchor = anchor;
-  if (activeHandoffState) {
-    const handoffToken = `handoff=${activeHandoffState}`;
-    if (!mergedAnchor) {
-      mergedAnchor = `[Working Anchor] ${handoffToken}`;
-    } else if (/\bhandoff=[^\s|]+/.test(mergedAnchor)) {
-      mergedAnchor = mergedAnchor.replace(/\bhandoff=[^\s|]+/, handoffToken);
-    } else {
-      mergedAnchor = `${mergedAnchor} ${handoffToken}`;
-    }
-  }
   if (compactionAnchorText) {
     if (mergedAnchor) {
       const stripped = compactionAnchorText.replace(/^\[Working Anchor\]\s*/i, '').trim();
@@ -2967,11 +2962,15 @@ export function attachWorkingAnchorToDecision(decision, timeline, options = {}) 
   const combinedText = [mergedAnchor, dirtyReminder, planNudgeText].filter(Boolean).join('\n');
   if (!combinedText) return decision;
   const baseMessages = Array.isArray(decision.messages) ? decision.messages : [];
-  const prevHit = findLatestVisibleWorkingAnchor({
-    session: options?.session ?? null,
-    pendingMessages: baseMessages,
-    existingMessages: Array.isArray(options?.existingMessages) ? options.existingMessages : null,
-  });
+  let prevHit = findLatestVisibleWorkingAnchor({ pendingMessages: baseMessages });
+  if (!prevHit) {
+    prevHit = typeof options?.getCommittedSurfaceAnchor === 'function'
+      ? options.getCommittedSurfaceAnchor()
+      : findLatestVisibleWorkingAnchor({
+          session: options?.session ?? null,
+          existingMessages: Array.isArray(options?.existingMessages) ? options.existingMessages : null,
+        });
+  }
   if (prevHit) {
     const prev = parseVisibleWorkingAnchorMessage(prevHit.msg);
     const forceHandoff = Boolean(options?.handoffEventUnseen && activeHandoffState);
@@ -4723,7 +4722,23 @@ export function recordDirtyLedgerToolResult(
       (typeof stepParsed?.focusedId === 'string' && stepParsed.focusedId.trim() ? stepParsed.focusedId.trim() : undefined) ??
       (typeof stepParsed?.afterState?.focusedId === 'string' && stepParsed.afterState.focusedId.trim() ? stepParsed.afterState.focusedId.trim() : undefined);
     const commit = stepArgs?.commit ?? stepParsed?.commit;
-    const closed = act === 'close_window' || stepParsed?.closed === true || stepParsed?.windowClosed === true;
+    const closed = Boolean(
+      lane === 'desktop' &&
+      stepParsed?.closed !== false &&
+      stepParsed?.windowClosed !== false &&
+      stepParsed?.modalDialogDetected !== true &&
+      (
+        (act === 'close_window' && (stepParsed?.closed === true || stepParsed?.meta?.closed === true)) ||
+        stepParsed?.windowClosed === true ||
+        stepParsed?.meta?.windowClosed === true ||
+        stepParsed?.afterState?.windowClosed === true ||
+        stepParsed?.transitionDiff?.windowClosed === true ||
+        stepParsed?.v7?.windowClosed === true
+      ),
+    );
+    const effectiveWindowHandle = (closed && act === 'close_window')
+      ? (extractAnyWindowHandle(stepArgs) ?? windowHandle)
+      : windowHandle;
     const artifactSaved = Boolean(
       stepParsed?.artifactSaved === true ||
       stepParsed?.saved === true ||
@@ -4745,7 +4760,7 @@ export function recordDirtyLedgerToolResult(
       ...(targetKey ? { targetKey } : {}),
       ...(elementId ? { elementId } : {}),
       ...(tabKey ? { tabKey } : {}),
-      ...(windowHandle ? { windowHandle } : {}),
+      ...(effectiveWindowHandle ? { windowHandle: effectiveWindowHandle } : {}),
       ...(windowTitle ? { windowTitle } : {}),
       ...(processName ? { processName } : {}),
       ...(fieldLabel ? { fieldLabel } : {}),
@@ -8810,10 +8825,19 @@ export async function apply(ctx, config) {
         ),
       );
       const delivery = hasSessionProjection ? getSessionAnchorDelivery(session) : null;
+      let committedSurfaceAnchorLoaded = false;
+      let committedSurfaceAnchorHit = null;
+      const getCommittedSurfaceAnchor = () => {
+        if (!committedSurfaceAnchorLoaded) {
+          committedSurfaceAnchorLoaded = true;
+          committedSurfaceAnchorHit = findLatestVisibleWorkingAnchor({ session });
+        }
+        return committedSurfaceAnchorHit;
+      };
       // Fallback reconciliation for sessions that append without emitting session/event:
       // only confirm a pending proposal if its exact message id actually landed on the live surface.
       if (delivery && delivery.pendingProposals.size > 0) {
-        const latestVisible = findLatestVisibleWorkingAnchor({ session });
+        const latestVisible = getCommittedSurfaceAnchor();
         if (latestVisible?.msg && typeof latestVisible.msg.id === 'string' && delivery.pendingProposals.has(latestVisible.msg.id)) {
           confirmCommittedAnchor(session, latestVisible.msg);
         }
@@ -8861,6 +8885,7 @@ export async function apply(ctx, config) {
         dirtyReminder: currentDirtyReminder,
         sessionId,
         session,
+        getCommittedSurfaceAnchor,
         activeHandoffState: activeHandoffState !== 'idle' ? activeHandoffState : '',
         handoffEventUnseen,
         dirtyEventUnseen,
@@ -8868,13 +8893,19 @@ export async function apply(ctx, config) {
         planNudge: planStepCtx.needsPlanNudge,
         compactionAnchor,
       });
-      if (delivery && compactedDecision?.kind === 'enter' && attached === compactedDecision) {
-        // When emission was skipped because the live surface already visibly covers the
-        // exact component(s), confirm only those visibly covered components.
-        const coveredHit = findLatestVisibleWorkingAnchor({
-          session,
-          pendingMessages: Array.isArray(compactedDecision.messages) ? compactedDecision.messages : [],
-        });
+      const needsSurfaceConfirm = Boolean(
+        delivery &&
+        compactedDecision?.kind === 'enter' &&
+        (
+          (activeHandoffId && activeHandoffState !== 'idle') ||
+          (currentDirtyRev !== null && currentDirtyReminder) ||
+          planStepCtx.redundantPlanSeen
+        ),
+      );
+      if (needsSurfaceConfirm && attached === compactedDecision) {
+        // Confirm only components visibly covered on the committed session surface
+        // (never uncommitted pendingMessages) and reuse the single memoized scan.
+        const coveredHit = getCommittedSurfaceAnchor();
         const covered = coveredHit ? parseVisibleWorkingAnchorMessage(coveredHit.msg) : null;
         if (covered) {
           if (activeHandoffId && activeHandoffState !== 'idle' && hasExactHandoffTag(covered.summary, activeHandoffState)) {

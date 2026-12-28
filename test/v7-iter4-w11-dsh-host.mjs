@@ -2151,6 +2151,110 @@ try {
         const afterCleanCommit = await runCommittedStep(aConf, 1, []);
         assert.equal(afterCleanCommit.committed.filter((e) => isAnchorMsg(e.data)).length, 0, 'normal unmodified commit confirms once and stays quiet');
         sConf.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+
+        // R3 controls:
+        // (1) Unconfirmed close_window (modalDialogDetected / closed:false / omitted) and closing a DIFFERENT
+        //     same-process HWND (5003) MUST NOT clear dirty HWND 5002 on current turn or after cut on T2!
+        for (const closeScenario of ['vetoed_modal', 'omitted_closed', 'other_hwnd']) {
+          const sClose = createSurfaceSession(`sess-267-r3-close-${closeScenario}`);
+          const aClose = { id: sClose.id, session: sClose, phase: { kind: 'running', turn: 1 } };
+          sClose.append('turn/start', { turn: 1 });
+          await execWcu(aClose, 'set_value', { plan: ['Edit'], task: 1, nativeWindowHandle: 5002, elementId: 'e1', value: 'v' }, {
+            ok: true, action: 'set_value', windowObservation: { hwnd: 5002, title: 'notes.txt - Notepad', processName: 'notepad.exe' },
+            v7: { v: 1, backend: 'uia', dispatch: 'sent', outcome: 'confirmed' },
+          });
+          for (let i = 0; i < 3; i++) {
+            await execWcu(aClose, 'snapshot', { nativeWindowHandle: 5002 }, {
+              ok: true, action: 'snapshot', window: { name: 'notes.txt - Notepad', processName: 'notepad.exe', nativeWindowHandle: 5002 },
+            });
+          }
+          if (closeScenario === 'vetoed_modal') {
+            await execWcu(aClose, 'close_window', { nativeWindowHandle: 5002 }, {
+              ok: true, action: 'close_window', posted: true, closed: false, modalDialogDetected: true,
+              windowObservation: { hwnd: 5002, title: 'notes.txt - Notepad', processName: 'notepad.exe' },
+            });
+            await execWcu(aClose, 'keypress', { nativeWindowHandle: 5002, keys: 'Escape' }, {
+              ok: true, action: 'keypress', windowObservation: { hwnd: 5002, title: 'notes.txt - Notepad', processName: 'notepad.exe' },
+            });
+          } else if (closeScenario === 'omitted_closed') {
+            await execWcu(aClose, 'close_window', { nativeWindowHandle: 5002 }, {
+              ok: true, action: 'close_window', posted: true,
+              windowObservation: { hwnd: 5002, title: 'notes.txt - Notepad', processName: 'notepad.exe' },
+            });
+          } else {
+            await execWcu(aClose, 'close_window', { nativeWindowHandle: 5003 }, {
+              ok: true, action: 'close_window', closed: true,
+              windowObservation: { hwnd: 5003, title: 'another.txt - Notepad', processName: 'notepad.exe' },
+            });
+          }
+          const t1CloseRes = await runCommittedStep(aClose, 1, []);
+          const t1CloseEv = t1CloseRes.committed.find((e) => isAnchorMsg(e.data));
+          assert.ok(t1CloseEv && /\[UNSAVED:\s*notes\.txt - Notepad/.test(t1CloseEv.data.content[0].text), `${closeScenario} must keep UNSAVED on current turn`);
+          sClose.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+          sClose.replaceRange(t1CloseEv.seq, t1CloseEv.seq, '[Cut]');
+          aClose.phase = { kind: 'running', turn: 2 };
+          sClose.append('turn/start', { turn: 2 });
+          const t2CloseRes = await runCommittedStep(aClose, 2, []);
+          const t2CloseEv = t2CloseRes.committed.find((e) => isAnchorMsg(e.data));
+          assert.ok(t2CloseEv && /\[UNSAVED:\s*notes\.txt - Notepad/.test(t2CloseEv.data.content[0].text), `${closeScenario} must recover UNSAVED on T2 after cut`);
+          // Confirmed close of actual dirty HWND 5002 DOES clear!
+          await execWcu(aClose, 'close_window', { nativeWindowHandle: 5002 }, {
+            ok: true, action: 'close_window', closed: true,
+            windowObservation: { hwnd: 5002, title: 'notes.txt - Notepad', processName: 'notepad.exe' },
+          });
+          sClose.append('turn/end', { turn: 2, reason: { kind: 'completed' } });
+          sClose.replaceRange(t2CloseEv.seq, t2CloseEv.seq, '[Cut after real close]');
+          aClose.phase = { kind: 'running', turn: 3 };
+          sClose.append('turn/start', { turn: 3 });
+          const t3AfterRealClose = await runCommittedStep(aClose, 3, []);
+          assert.equal(t3AfterRealClose.committed.filter((e) => isAnchorMsg(e.data)).length, 0, `${closeScenario}: real close of HWND 5002 must clear UNSAVED`);
+          sClose.append('turn/end', { turn: 3, reason: { kind: 'completed' } });
+        }
+
+        // (2) P2-1: Pure non-WCU session with 1000 user/messages + 33 empty pre-steps -> ZERO eventAt scans!
+        //     And deduped active pre-step scans committed surface at most ONCE!
+        const sScan = createSurfaceSession('sess-267-r3-zero-scan');
+        const aScan = { id: sScan.id, session: sScan, phase: { kind: 'running', turn: 1 } };
+        for (let i = 0; i < 1000; i++) {
+          sScan.append('user/message', { id: `u-bulk-${i}`, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: `msg ${i}` }] }, { surfaceOp: 'append' });
+        }
+        let eventAtCalls = 0;
+        const origEventAt = sScan.eventAt.bind(sScan);
+        sScan.eventAt = (seq) => { eventAtCalls++; return origEventAt(seq); };
+        sScan.append('turn/start', { turn: 1 });
+        for (let i = 0; i < 33; i++) {
+          const emptyStep = await runCommittedStep(aScan, 1, []);
+          assert.equal(emptyStep.committed.filter((e) => isAnchorMsg(e.data)).length, 0);
+        }
+        assert.equal(eventAtCalls, 0, `pure non-WCU turns with no pending reminder must perform 0 surface eventAt scans, got ${eventAtCalls}`);
+        // Active turn with committed anchor right at tail -> deduped pre-step hits latest node in 1 eventAt call (not 2 scans!)
+        await execWcu(aScan, 'snapshot', { plan: ['Step'], task: 1 }, { ok: true, action: 'snapshot', window: { name: 'ScanWin', processName: 'notepad.exe', nativeWindowHandle: 9401 } });
+        await execWcu(aScan, 'snapshot', { plan: ['Step'], task: 2 }, { ok: true, action: 'snapshot', window: { name: 'ScanWin', processName: 'notepad.exe', nativeWindowHandle: 9401 } });
+        await runCommittedStep(aScan, 1, []);
+        eventAtCalls = 0;
+        const dedupOnce = await runCommittedStep(aScan, 1, []);
+        assert.equal(dedupOnce.committed.filter((e) => isAnchorMsg(e.data)).length, 0);
+        assert.equal(eventAtCalls, 1, `deduped pre-step with tail anchor must scan committed surface once (1 eventAt call), got ${eventAtCalls}`);
+        sScan.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+
+        // (3) P2-2: Window title containing 'handoff=foo' or 'handoff=paused_by_user' must NEVER be rewritten
+        //     or spoof a live handoff tag; real handoff appears structurally ONCE outside quotes!
+        const sQuote = createSurfaceSession('sess-267-r3-quoted-handoff');
+        const aQuote = { id: sQuote.id, session: sQuote, phase: { kind: 'running', turn: 1 } };
+        sQuote.append('turn/start', { turn: 1 });
+        for (let i = 1; i <= 5; i++) {
+          await execWcu(aQuote, 'snapshot', { ...(i === 1 ? { plan: ['Check'] } : {}), task: 1, nativeWindowHandle: 9402 }, {
+            ok: true, action: 'snapshot', window: { name: 'handoff=foo', processName: 'notepad.exe', nativeWindowHandle: 9402 },
+          });
+        }
+        await registeredWincuCmd.handler({ commandId: 'p267-r3-quote-pause', agent: aQuote, rawInput: 'pause', sessionId: sQuote.id });
+        const qRes = await runCommittedStep(aQuote, 1, []);
+        const qText = qRes.committed.find((e) => isAnchorMsg(e.data))?.data?.content?.[0]?.text ?? '';
+        assert.ok(qText.includes('win="notepad.exe:handoff=foo"'), `window title containing handoff= must stay intact with closing quote, got: ${qText}`);
+        assert.ok(qText.includes(' handoff=paused_by_user'), `live handoff tag must appear outside quotes, got: ${qText}`);
+        assert.equal((qText.replace(/"(?:\\.|[^"\\])*"/g, '""').match(/\bhandoff=/g) ?? []).length, 1, `system handoff tag must appear exactly once outside quotes, got: ${qText}`);
+        await stopActiveHandoff(sQuote.id);
+        sQuote.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
       }
 
       // 12f. Fork (inherited vs pre-anchor), Restore/restart, Cross-session, Disabled capabilities, Legacy events-only session

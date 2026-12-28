@@ -959,7 +959,14 @@ export function parseToolResultMetadata(result, args = null, tool = '') {
       data?.transitionDiff?.windowClosed === true ||
       v7?.windowClosed === true,
     );
-    if (!result.isError && !isBrowserResult && (windowClosedFlag || (isCloseAction && closedFlag))) {
+    if (
+      !result.isError &&
+      !isBrowserResult &&
+      data?.closed !== false &&
+      data?.windowClosed !== false &&
+      data?.modalDialogDetected !== true &&
+      (windowClosedFlag || (isCloseAction && closedFlag))
+    ) {
       if (closedFlag) meta.closed = true;
       meta.windowClosed = true;
       if (!meta.nativeWindowHandle) {
@@ -2740,11 +2747,14 @@ function sanitizeAsciiOnly(text) {
   return String(text ?? '').replace(/[^\x20-\x7e]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-export function buildWorkingAnchor(timeline, { maxChars = 350, minSteps = 5, priorTimeline = null, redundantPlanSeen = undefined } = {}) {
+export function buildWorkingAnchor(timeline, { maxChars = 350, minSteps = 5, priorTimeline = null, redundantPlanSeen = undefined, activeHandoffState = '' } = {}) {
   const steps = Array.isArray(timeline?.steps) ? timeline.steps : null;
   const threshold = Number.isInteger(minSteps) && minSteps > 0 ? minSteps : 5;
   const limit = Number.isInteger(maxChars) && maxChars > 0 ? maxChars : 350;
   const showRedundantPlan = redundantPlanSeen === true || (redundantPlanSeen !== false && timeline?.redundantPlanSeen === true);
+  const liveHandoff = WORKING_ANCHOR_HANDOFF_STATES.has(activeHandoffState)
+    ? activeHandoffState
+    : (WORKING_ANCHOR_HANDOFF_STATES.has(timeline?.handoffState) ? timeline.handoffState : '');
   const prior = (timeline?.priorContext && typeof timeline.priorContext === 'object' ? timeline.priorContext : null)
     ?? (priorTimeline ? summarizeTimelineContinuity(priorTimeline) : null);
   const priorSteps = Number.isSafeInteger(prior?.priorSteps) && prior.priorSteps > 0 ? prior.priorSteps : 0;
@@ -2765,8 +2775,11 @@ export function buildWorkingAnchor(timeline, { maxChars = 350, minSteps = 5, pri
       ),
     );
     if (!canResume) {
-      if (!showRedundantPlan) return '';
-      const compact = `[Working Anchor] ${REDUNDANT_PLAN_ANCHOR_TAG}`;
+      if (!showRedundantPlan && !liveHandoff) return '';
+      const shortParts = ['[Working Anchor]'];
+      if (liveHandoff) shortParts.push(`handoff=${liveHandoff}`);
+      if (showRedundantPlan) shortParts.push(REDUNDANT_PLAN_ANCHOR_TAG);
+      const compact = shortParts.join(' ');
       if (compact.length <= limit) return compact;
       return limit > 3 ? headText(compact, limit - 3) + '...' : headText(compact, limit);
     }
@@ -2780,8 +2793,8 @@ export function buildWorkingAnchor(timeline, { maxChars = 350, minSteps = 5, pri
   let confirmedWrites = 0;
   let verifiedDownloads = 0;
   let lastError = '';
-  const handoffExplicitlyIdle = timeline?.handoffState === 'idle';
-  let handoff = WORKING_ANCHOR_HANDOFF_STATES.has(timeline?.handoffState) ? timeline.handoffState : '';
+  const handoffExplicitlyIdle = activeHandoffState === 'idle' || timeline?.handoffState === 'idle';
+  let handoff = liveHandoff;
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
@@ -3478,21 +3491,27 @@ export function buildDirtyEditReminder(timeline, { dirtyLedger = null, sessionId
       }
     }
 
-    if (stepSucceeded && (tool === 'close_window' || step.closed === true || step.windowClosed === true)) {
-      const closeHints = {
-        handles: new Set(handleKey ? [handleKey] : []),
-        processes: new Set(procLower ? [procLower] : []),
-        titles: new Set(winTitle ? [normalizeComparableTitle(winTitle)] : []),
-      };
-      if (winKey && dirtyWindows.has(winKey)) {
-        dirtyWindows.delete(winKey);
-      } else {
-        clearCorrespondingDirtyWindows(dirtyWindows, closeHints);
+    const closeInfo = (
+      stepSucceeded &&
+      step.closed !== false &&
+      step.windowClosed !== false &&
+      step.modalDialogDetected !== true
+    )
+      ? extractDesktopWindowCloseInfo(step, tool)
+      : null;
+    if (closeInfo) {
+      const explicitCloseArgHandle = (tool === 'close_window' || String(step.action ?? '').trim().toLowerCase() === 'close_window')
+        ? normalizeHandleKey(step.args?.nativeWindowHandle ?? step.args?.hwnd)
+        : '';
+      const closedHandle = explicitCloseArgHandle || closeInfo.handle;
+      if (closedHandle) {
+        for (const [key, entry] of [...dirtyWindows.entries()]) {
+          if (key === `h:${closedHandle}` || key === `ledger:h:${closedHandle}` || entry.handle === closedHandle) {
+            dirtyWindows.delete(key);
+          }
+        }
+        syncUncommittedAfterClear();
       }
-      pendingSaveDialog = false;
-      pendingNonSaveDialog = false;
-      pendingSaveTarget = null;
-      syncUncommittedAfterClear();
       continue;
     }
 
