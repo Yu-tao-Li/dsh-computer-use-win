@@ -15,6 +15,7 @@ const listOnly = process.argv.includes('--list');
 const root = listOnly ? '' : await realpath(await mkdtemp(path.join(process.env.WCU_TEST_OUTPUT || os.tmpdir(), 'wcu-isolated-tests-')));
 const suites = [
   ['data-paths',process.execPath,['test/data-paths.mjs']],
+  ['data-dirs-contract',process.execPath,['test/data-dirs-contract.mjs']],
   ['background-desktop',process.execPath,['test/background-desktop.mjs']],
   ['work-modes-live',process.execPath,['test/work-modes-live.mjs']],
   ['work-mode-contract',process.execPath,['test/work-mode-contract.mjs']],
