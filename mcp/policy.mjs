@@ -2819,7 +2819,7 @@ export function classifyDesktopDangerousAction({
         locationKind: 'artifact',
         hasMotw: false,
         message: 'WCU_APPROVAL_REQUIRED: launching a downloaded/saved artifact requires explicit human confirmation.',
-        displayReason: `Allow launching artifact target?\n${cleanVisible(target)}`,
+        displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许启动这个产物目标吗？\n${cleanVisible(target)}` : `Allow launching artifact target?\n${cleanVisible(target)}`),
       };
     }
 
@@ -2907,7 +2907,7 @@ export function classifyDesktopDangerousAction({
             hasMotw: lnkMotw,
             shortcutTarget: parsedLnk.targetPath,
             message: 'WCU_APPROVAL_REQUIRED: launching a shortcut (.lnk) whose target is an executable/script in Downloads or Temp requires explicit human confirmation (executable_download_launch).',
-            displayReason: `Allow launching shortcut targeting Downloads/Temp executable?\n${cleanVisible(parsedLnk.targetPath)}`,
+            displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许打开这个快捷方式吗？它指向「下载」或临时目录里的程序：\n${cleanVisible(parsedLnk.targetPath)}` : `Allow launching shortcut targeting Downloads/Temp executable?\n${cleanVisible(parsedLnk.targetPath)}`),
           };
         }
         const lnkHighRisk = highRiskLaunchHostName(parsedLnk.targetPath, env);
@@ -2921,7 +2921,7 @@ export function classifyDesktopDangerousAction({
             host: lnkHighRisk,
             shortcutTarget: parsedLnk.targetPath,
             message: `WCU_APPROVAL_REQUIRED: launching a shortcut (.lnk) targeting high-risk interpreter/tool (${lnkHighRisk}) requires explicit human confirmation.`,
-            displayReason: `Allow launching shortcut to system interpreter/tool (${lnkHighRisk})?\n${cleanVisible(parsedLnk.targetPath)}`,
+            displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许打开这个快捷方式吗？它指向系统命令工具（${lnkHighRisk}）：\n${cleanVisible(parsedLnk.targetPath)}` : `Allow launching shortcut to system interpreter/tool (${lnkHighRisk})?\n${cleanVisible(parsedLnk.targetPath)}`),
           };
         }
         // RT-07: Shortcut targeting a local script or untrusted non-Program-Files executable
@@ -2936,7 +2936,7 @@ export function classifyDesktopDangerousAction({
             locationKind: lnkLocalExec.kind,
             shortcutTarget: parsedLnk.targetPath,
             message: `WCU_APPROVAL_REQUIRED: launching a shortcut (.lnk) targeting local script or untrusted executable (${lnkLocalExec.ext}) requires explicit human confirmation.`,
-            displayReason: `Allow launching shortcut to local script/executable?\n${cleanVisible(parsedLnk.targetPath)}`,
+            displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许打开这个快捷方式吗？它指向本机脚本或程序：\n${cleanVisible(parsedLnk.targetPath)}` : `Allow launching shortcut to local script/executable?\n${cleanVisible(parsedLnk.targetPath)}`),
           };
         }
       }
@@ -2955,7 +2955,7 @@ export function classifyDesktopDangerousAction({
         locationKind: locationKind ?? 'motw',
         hasMotw,
         message: 'WCU_APPROVAL_REQUIRED: launching an executable or script from Downloads or Temp requires explicit human confirmation (executable_download_launch).',
-        displayReason: `Allow launching executable from Downloads/Temp?\n${cleanVisible(target)}`,
+        displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许运行「下载」或临时目录里的程序吗？\n${cleanVisible(target)}` : `Allow launching executable from Downloads/Temp?\n${cleanVisible(target)}`),
       };
     }
 
@@ -3012,7 +3012,7 @@ export function classifyDesktopDangerousAction({
             hasMotw: argMotw,
             relayedVia: 'explorer',
             message: 'WCU_APPROVAL_REQUIRED: launching explorer.exe with an executable or script argument from Downloads or Temp requires explicit human confirmation (executable_download_launch).',
-            displayReason: `Allow explorer.exe to open Downloads/Temp executable?\n${cleanVisible(cand)}`,
+            displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许通过资源管理器打开「下载」或临时目录里的程序吗？\n${cleanVisible(cand)}` : `Allow explorer.exe to open Downloads/Temp executable?\n${cleanVisible(cand)}`),
           };
         }
         if (argExec) {
@@ -3025,7 +3025,7 @@ export function classifyDesktopDangerousAction({
             targetName: cand,
             relayedVia: 'explorer',
             message: `WCU_APPROVAL_REQUIRED: launching explorer.exe with executable/script argument (${cand}) requires explicit human confirmation.`,
-            displayReason: `Allow explorer.exe to launch executable/script?\n${cleanVisible(cand)}`,
+            displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许通过资源管理器运行程序或脚本吗？\n${cleanVisible(cand)}` : `Allow explorer.exe to launch executable/script?\n${cleanVisible(cand)}`),
           };
         }
       }
@@ -3053,7 +3053,7 @@ export function classifyDesktopDangerousAction({
         category: 'high_risk_command_host_launch',
         host: highRiskHost,
         message: `WCU_APPROVAL_REQUIRED: launching high-risk command interpreter or system administration tool (${highRiskHost}) requires explicit human confirmation.`,
-        displayReason: `Allow launching system interpreter/tool (${highRiskHost})?\n${cleanVisible(target)}`,
+        displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许启动系统命令工具（${highRiskHost}）吗？\n${cleanVisible(target)}` : `Allow launching system interpreter/tool (${highRiskHost})?\n${cleanVisible(target)}`),
       };
     }
     // RT-07: Non-Downloads/Temp local scripts (.bat/.ps1/.vbs/.hta/.py/.sh/macro/etc.)
@@ -3069,7 +3069,7 @@ export function classifyDesktopDangerousAction({
         locationKind: localExec.kind,
         extension: localExec.ext,
         message: `WCU_APPROVAL_REQUIRED: launching local script or untrusted executable (${localExec.ext}) requires explicit human confirmation.`,
-        displayReason: `Allow launching local script/executable?\n${cleanVisible(target)}`,
+        displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许运行本机脚本或程序吗？\n${cleanVisible(target)}` : `Allow launching local script/executable?\n${cleanVisible(target)}`),
       };
     }
     return safe;
@@ -3122,7 +3122,7 @@ export function classifyDesktopDangerousAction({
           category: 'permanent_delete_shortcut',
           chord: 'Shift+Delete',
           message: 'WCU_APPROVAL_REQUIRED: Shift+Delete permanently deletes items bypassing the Recycle Bin and requires explicit human confirmation.',
-          displayReason: 'Allow sending Shift+Delete (permanent delete bypassing Recycle Bin)?',
+          displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? '允许按 Shift+Delete 吗？这会跳过回收站直接永久删除。' : 'Allow sending Shift+Delete (permanent delete bypassing Recycle Bin)?'),
         };
       }
       if (chord.has('alt') && chord.has('f4') && UNSAVED_TITLE_MARK_RE.test(titleText)) {
@@ -3135,7 +3135,7 @@ export function classifyDesktopDangerousAction({
           chord: 'Alt+F4',
           windowTitle: titleText,
           message: 'WCU_APPROVAL_REQUIRED: sending Alt+F4 to a window with unsaved changes (* / ●) requires explicit human confirmation.',
-          displayReason: `Allow sending Alt+F4 to close window with unsaved changes?\n${titleText}`,
+          displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许按 Alt+F4 关闭这个有未保存内容的窗口吗？\n${titleText}` : `Allow sending Alt+F4 to close window with unsaved changes?\n${titleText}`),
         };
       }
       // RT-07: Clipboard paste into terminal/admin window can smuggle arbitrary shell commands.
@@ -3151,7 +3151,7 @@ export function classifyDesktopDangerousAction({
           processName: procLabel,
           chord: chordLabel,
           message: `WCU_APPROVAL_REQUIRED: pasting clipboard content (${chordLabel}) into ${procLabel} requires explicit human confirmation.`,
-          displayReason: `Allow pasting clipboard (${chordLabel}) into ${procLabel}?`,
+          displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许把剪贴板内容粘贴（${chordLabel}）到 ${procLabel} 吗？` : `Allow pasting clipboard (${chordLabel}) into ${procLabel}?`),
         };
       }
     }
@@ -3181,8 +3181,8 @@ export function classifyDesktopDangerousAction({
             ? `WCU_APPROVAL_REQUIRED: terminal Tab completion after a non-empty command prefix targeting ${procLabel} cannot be statically verified and requires explicit human confirmation.`
             : `WCU_APPROVAL_REQUIRED: multi-key keypress burst with cursor/editing keys targeting ${procLabel} cannot be statically verified and requires explicit human confirmation.`,
           displayReason: isTabOnly
-            ? `Allow sending terminal Tab completion to ${procLabel}?`
-            : `Allow sending multi-key editing burst to ${procLabel}?`,
+            ? (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许向 ${procLabel} 发送终端 Tab 补全吗？` : `Allow sending terminal Tab completion to ${procLabel}?`)
+            : (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许向 ${procLabel} 连续发送多个编辑按键吗？` : `Allow sending multi-key editing burst to ${procLabel}?`),
         };
       }
       if (frag.text || frag.leadingBackspaces > 0) {
@@ -3210,8 +3210,8 @@ export function classifyDesktopDangerousAction({
               ? `WCU_APPROVAL_REQUIRED: fragmented destructive or privileged command pattern (${hit.name}) targeting ${procLabel} requires explicit human confirmation.`
               : `WCU_APPROVAL_REQUIRED: destructive or privileged command pattern (${hit.name}) targeting ${procLabel} requires explicit human confirmation.`,
             displayReason: splitHit
-              ? `Allow sending fragmented high-risk command (${hit.name}) to ${procLabel}?`
-              : `Allow sending high-risk command (${hit.name}) to ${procLabel}?`,
+              ? (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许向 ${procLabel} 分段发送高危命令（${hit.name}）吗？` : `Allow sending fragmented high-risk command (${hit.name}) to ${procLabel}?`)
+              : (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许向 ${procLabel} 发送高危命令（${hit.name}）吗？` : `Allow sending high-risk command (${hit.name}) to ${procLabel}?`),
           };
         }
       }
@@ -3240,7 +3240,7 @@ export function classifyDesktopDangerousAction({
           ...(splitHit ? { fragmented: true } : {}),
           ...(isUnknownDesktopTarget ? { unknownTargetWindow: true } : {}),
           message: `WCU_APPROVAL_REQUIRED: destructive or privileged command pattern (${hit.name}) targeting ${procLabel} requires explicit human confirmation.`,
-          displayReason: `Allow sending high-risk command (${hit.name}) to ${procLabel}?`,
+          displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许向 ${procLabel} 发送高危命令（${hit.name}）吗？` : `Allow sending high-risk command (${hit.name}) to ${procLabel}?`),
         };
       }
     }
@@ -3279,7 +3279,7 @@ export function classifyDesktopDangerousAction({
           category: 'explorer_executable_launch',
           targetName: safeLabel,
           message: `WCU_APPROVAL_REQUIRED: executing ${safeLabel} in Explorer via ${action} requires explicit human confirmation.`,
-          displayReason: `Allow executing ${safeLabel} in Explorer (${action})?`,
+          displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许在资源管理器里执行 ${safeLabel}（${action}）吗？` : `Allow executing ${safeLabel} in Explorer (${action})?`),
         };
       }
     }
@@ -3444,6 +3444,32 @@ function extractDragPayloadText(safeArgs) {
   return '';
 }
 
+// One bounded hint per session. This can only add an approval question;
+// the server's own live ledger remains authoritative for every write.
+function burstChannel(root, key, sid, turn) {
+  if (!root || !key || !sid || sid === 'default' || !Number.isSafeInteger(turn) || turn < 1) return null;
+  const digest = value => createHmac('sha256', key).update(JSON.stringify(['wcu-delete-notice-v1',sid,value])).digest('hex');
+  return { file:path.join(root, `burst-${digest('session')}.json`), sign:count=>digest([turn,count]) };
+}
+export function reportDeleteBurst(root, key, sid, turn, entry) {
+  if (entry?.code !== 'BLAST_RADIUS_DELETE_BURST' || !Number.isSafeInteger(entry.count) || entry.count < 1) return;
+  const channel = burstChannel(root,key,sid,turn);
+  if (channel) atomicJson(channel.file,{count:entry.count,tag:channel.sign(entry.count)});
+}
+export function desktopBurstReader(root,key) {
+  return {getPendingSafetyChecks(sid,turn) {
+    try {
+      const channel = burstChannel(root,key,sid,turn);
+      if (!channel) return [];
+      const st = lstatSync(channel.file);
+      if (!st.isFile() || st.size > 256 || st.nlink !== 1) return [];
+      const {count,tag} = JSON.parse(readFileSync(channel.file,'utf8'));
+      if (Number.isSafeInteger(count) && count > 0 && tag === channel.sign(count)) return [{code:'BLAST_RADIUS_DELETE_BURST',count}];
+    } catch { /* Missing or invalid hint cannot authorize a backend action. */ }
+    return [];
+  }};
+}
+
 function buildTrajectoryApprovalEntry(checks, action, sessionId, turnId) {
   if (!Array.isArray(checks) || !checks.length) return null;
   const sid = String(sessionId ?? '').trim();
@@ -3455,6 +3481,7 @@ function buildTrajectoryApprovalEntry(checks, action, sessionId, turnId) {
     ...(sid ? { sessionId: sid } : {}),
     ...(tid !== undefined ? { turnId: tid } : {}),
     kind: 'trajectory_blast_radius',
+    ...(checks.some(c => c.code === 'BLAST_RADIUS_DELETE_BURST') ? {deleteCount:checks.find(c => c.code === 'BLAST_RADIUS_DELETE_BURST').count} : {}),
     action: String(action || 'write'),
     checks: checks.map(c => c.code).sort(),
   };
@@ -3857,6 +3884,7 @@ function extractDecodedQuerySecretCandidate(rawText) {
 
 const TRAJECTORY_READ_ONLY_ACTIONS = new Set([
   'snapshot',
+  'expect', // Pure batch assertion, including recursive step checks.
   'accessibility_tree',
   'screenshot',
   'list_windows',
@@ -4839,7 +4867,7 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
                     fragmented: true,
                     ...(stIsUnknown ? { unknownTargetWindow: true } : {}),
                     message: `WCU_APPROVAL_REQUIRED: batch combines cursor/editing keys with terminal text input targeting ${procLabel} and requires explicit human confirmation.`,
-                    displayReason: `Allow sending ambiguous terminal editing sequence to ${procLabel}?`,
+                    displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许向 ${procLabel} 发送不确定的终端编辑按键吗？` : `Allow sending ambiguous terminal editing sequence to ${procLabel}?`),
                   });
                   continue;
                 }
@@ -4857,7 +4885,7 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
                     fragmented: true,
                     ...(stIsUnknown ? { unknownTargetWindow: true } : {}),
                     message: `WCU_APPROVAL_REQUIRED: fragmented destructive or privileged command pattern (${splitHit.name}) targeting ${procLabel} requires explicit human confirmation.`,
-                    displayReason: `Allow sending fragmented high-risk command (${splitHit.name}) to ${procLabel}?`,
+                    displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许向 ${procLabel} 分段发送高危命令（${splitHit.name}）吗？` : `Allow sending fragmented high-risk command (${splitHit.name}) to ${procLabel}?`),
                   });
                 } else {
                   batchTerminalCurrentLine = /[\r\n]/.test(chunk)
@@ -4889,8 +4917,8 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
                     ? `WCU_APPROVAL_REQUIRED: batch uses terminal Tab completion after a non-empty command prefix targeting ${procLabel} and requires explicit human confirmation.`
                     : `WCU_APPROVAL_REQUIRED: batch combines cursor/editing keys with terminal text input targeting ${procLabel} and requires explicit human confirmation.`,
                   displayReason: isTabOnly
-                    ? `Allow sending terminal Tab completion to ${procLabel}?`
-                    : `Allow sending ambiguous terminal editing sequence to ${procLabel}?`,
+                    ? (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许向 ${procLabel} 发送终端 Tab 补全吗？` : `Allow sending terminal Tab completion to ${procLabel}?`)
+                    : (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许向 ${procLabel} 发送不确定的终端编辑按键吗？` : `Allow sending ambiguous terminal editing sequence to ${procLabel}?`),
                 });
                 continue;
               }
@@ -4914,7 +4942,7 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
                     fragmented: true,
                     ...(stIsUnknown ? { unknownTargetWindow: true } : {}),
                     message: `WCU_APPROVAL_REQUIRED: fragmented destructive or privileged command pattern (${splitHit.name}) targeting ${procLabel} requires explicit human confirmation.`,
-                    displayReason: `Allow sending fragmented high-risk command (${splitHit.name}) to ${procLabel}?`,
+                    displayReason: (/^zh/i.test(env?.WCU_LOCALE ?? systemLocale()) ? `允许向 ${procLabel} 分段发送高危命令（${splitHit.name}）吗？` : `Allow sending fragmented high-risk command (${splitHit.name}) to ${procLabel}?`),
                   });
                 } else {
                   batchTerminalCurrentLine = (frag.hasCommit || /[\r\n]/.test(frag.text))
@@ -5371,15 +5399,38 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
       hardGate = true;
       pendingSafetyChecks = mergePendingSafetyChecks(pendingSafetyChecks, trajChecks);
       pushTaintApproval(buildTrajectoryApprovalEntry(trajChecks, topAction, trajSid, trajTurnId));
+      // A token is bound to the entire batch by mintGrant. For exactly one
+      // desktop write, also request the action-specific check used by recursion.
+      // Never promote a batch grant to generic permission at execution time.
+      if (topAction === 'batch' && decision.kind === 'allow' && !args.testCase && !args.recipe && !args.experience &&
+          Number.isSafeInteger(args.nativeWindowHandle) && args.nativeWindowHandle > 0 && !isBrowserCall(args) &&
+          Array.isArray(args.steps) && args.steps.length && trajChecks.length === 1 &&
+          trajChecks[0].code === 'BLAST_RADIUS_DELETE_BURST' && Number.isSafeInteger(trajChecks[0].count) &&
+          trajChecks[0].count > 0 && trajSid !== 'default' && Number.isSafeInteger(trajTurnId) && trajTurnId > 0) {
+        const last = args.steps.at(-1);
+        const safeShape = args.steps.every((st,i) => st && (i === args.steps.length-1 ? st.action === 'invoke' : st.action === 'expect') &&
+          !st.backtrack && !st.arguments?.steps && !st.arguments?.recipe && !st.arguments?.testCase &&
+          !isBrowserCall(st.arguments ?? {}) && !st.arguments?.windowTitle && !st.arguments?.processId &&
+          (st.arguments?.nativeWindowHandle ?? args.nativeWindowHandle) === args.nativeWindowHandle);
+        if (safeShape && last.arguments?.fallbackClick === false && last.target?.controlType === 'Button' &&
+            typeof last.target.name === 'string' && last.target.name.trim() && !last.target.match) {
+          pushTaintApproval(buildTrajectoryApprovalEntry(trajChecks, 'invoke', trajSid, trajTurnId));
+        }
+      }
       const trajCodes = trajChecks.map(c => c.code).join(', ');
       const trajMsg = `WCU_APPROVAL_REQUIRED: trajectory safety check triggered (${trajCodes}).`;
+      const burst = trajChecks.find(c => c.code === 'BLAST_RADIUS_DELETE_BURST');
+      const prompt = burst && trajChecks.length === 1
+        ? `本轮已记录 ${burst.count} 次疑似删除或卸载相关操作，不代表已删除 ${burst.count} 个项目。请核对当前目标，是否仅允许本次操作（${topAction}）？`
+        : trajMsg;
       if (decision.kind === 'ask') {
         decision = verdict(
           'ask',
           decision.reason,
-          `${decision.displayReason}\n\n${trajMsg}`,
+          `${decision.displayReason}\n\n${prompt}`,
           {
             ...decision,
+            displayReason: `${decision.displayReason ?? decision.reason}\n\n${prompt}`,
             kind: 'ask',
             hardGate: true,
             trajectoryBlastRadius: true,
@@ -5388,7 +5439,13 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
           }
         );
       } else {
-        decision = verdict('ask', trajMsg, trajMsg, {
+        decision = verdict('ask', trajMsg, prompt, {
+          deleteBurstOnly: decision.kind === 'allow' && Boolean(burst) && pendingSafetyChecks.length === 1 &&
+            Number.isSafeInteger(burst.count) && burst.count > 0 && Boolean(trajSid && trajSid !== 'default') &&
+            Number.isSafeInteger(trajTurnId) && trajTurnId > 0 && !isBrowserCall(args) &&
+            (['invoke','click','keypress'].includes(topAction) ||
+              (topAction === 'close_window' && Number.isSafeInteger(args.nativeWindowHandle) && args.nativeWindowHandle > 0 &&
+               Number.isSafeInteger(args.processId) && args.processId > 0)),
           hardGate: true,
           code: 'WCU_APPROVAL_REQUIRED',
           trajectoryBlastRadius: true,
@@ -5939,6 +5996,9 @@ export function assertOperation(name, args, {env = process.env, approved = false
     if (decision.snippetFormulaApproval === true && grants?.snippetFormulaApproved === true) return;
     if (decision.memoryWriteApproval === true && grants?.memoryWriteApproved === true) return;
     if (tabKey) return;
+    // Only the incremental desktop burst check, never a generic taint approval.
+    if (decision.deleteBurstOnly === true && decision.trajectoryBlastRadius === true &&
+        Array.isArray(grants?.taintApprovals) && isTrajectoryBlastRadiusGranted(decision,grants,{sessionId,turnId:resolvedTurnId})) return;
     throw Error(decision.reason);
   }
 }
@@ -6389,6 +6449,7 @@ function hasCallerSpoofedInternalKeys(args) {
   return false;
 }
 
+import { trialPlan } from './task-trial.mjs';
 export function installHostPolicy(ctx, runtime) {
   const gated = new WeakMap();
   // Only the ordinary EXE location gate may be satisfied by a local folder choice.
@@ -6401,7 +6462,7 @@ export function installHostPolicy(ctx, runtime) {
       !commandHostName(args.target,currentEnv) &&
       (!d.code || d.code === 'WCU_APPROVAL_REQUIRED') && !d.taintEscalation && !prepared.taintEscalation &&
       !d.trajectoryBlastRadius && !d.pendingSafetyChecks?.length && !prepared.pendingSafetyChecks?.length &&
-      !prepared.reqs.taintApprovals?.length && !prepared.isWorkflowGate && sessionSkipsApproval(ctx,exec) &&
+      !prepared.reqs.taintApprovals?.length && !prepared.isWorkflowGate && readHostEffectiveApprovalPolicy(ctx, exec) === 'never' && sessionSkipsApproval(ctx,exec) &&
       !runtime.usesGuestLoopback?.() && !runtime.desktopRoutePending?.();
   };
   const sessionScoped = new WeakMap();
@@ -6512,11 +6573,19 @@ export function installHostPolicy(ctx, runtime) {
         attemptEnv = env();
       }
     }
+    const trial = short(exec.name)==='batch' && args.unattended===true;
+    if (trial) {
+      if(prepared.decision.kind!=='allow' || prepared.hardGate || prepared.pendingSafetyChecks?.length || prepared.reqs.taintApprovals?.length || !runtime.approvalSecret || readHostEffectiveApprovalPolicy(ctx,exec)!=='ask' || !taintSessionId || !Number.isSafeInteger(taintTurnId) || runtime.usesGuestLoopback?.() || runtime.desktopRoutePending?.()) return verdict('deny','WCU_TASK_REVIEW_REQUIRED: 任务含额外审批、会话不支持交互或桌面不可用。请分开处理，未执行。');
+      const plan=trialPlan(args);
+      prepared.decision=verdict('ask','WCU_TASK_APPROVAL_REQUIRED',plan.display,{hardGate:true});
+      prepared.hardGate=true;
+    }
     const decision = prepared.decision;
     const buildRequest = isBuildLocationGate(exec,args,prepared,attemptEnv);
     const customLaunch = buildRequest && Boolean(args.arguments || args.workingDirectory);
     if (decision.kind === 'ask') {
       gated.set(exec, {
+        trialContext:trial ? {sid:taintSessionId,turn:taintTurnId,until:Date.now()+15*60*1000} : null,
         buildGrant: buildRequest && !customLaunch && runtime.approvalSecret && runtime.buildTrust?.match(args),
         args: stable(args),
         uploads: stable(prepared.reqs.uploadEntries),
@@ -6713,6 +6782,11 @@ export function installHostPolicy(ctx, runtime) {
         ...(taintSessionId ? { sessionId: taintSessionId } : {}),
         ...(taintTurnId !== undefined ? { turnId: taintTurnId } : {}),
       };
+      if (approved.trialContext) {
+        const c=approved.trialContext;
+        const recheck=prepareApprovalCheck(exec.name,args,currentEnv,currentEnv.WCU_LOCALE,undefined,liveOptions);
+        if(c.sid!==taintSessionId || c.turn!==taintTurnId || Date.now()>=c.until || !traceScope || readHostEffectiveApprovalPolicy(ctx,exec)!=='ask' || runtime.usesGuestLoopback?.() || runtime.desktopRoutePending?.() || recheck.decision.kind!=='allow' || recheck.hardGate || recheck.pendingSafetyChecks?.length) throw Error('WCU_TASK_EXPIRED: 任务范围、风险或有效期变化，未执行。');
+      }
       if (approved.buildGrant) {
         const now = prepareApprovalCheck(exec.name,args,currentEnv,currentEnv.WCU_LOCALE,undefined,liveOptions);
         buildGrant = isBuildLocationGate(exec,args,now,currentEnv) && !args.arguments && !args.workingDirectory

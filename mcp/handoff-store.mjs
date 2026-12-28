@@ -126,6 +126,7 @@ export const DESKTOP_CLASS_A_REASONS = Object.freeze([
   'password_manager',
   'lock_screen',
   'confirm_overwrite',
+  'confirm_exit',
   'print_dialog',
   'os_print_dialog',
 ]);
@@ -255,6 +256,7 @@ export const CLASS_A_REASONS = Object.freeze([
   'password_manager',
   'lock_screen',
   'confirm_overwrite',
+  'confirm_exit',
   'print_dialog',
   'os_print_dialog',
 ]);

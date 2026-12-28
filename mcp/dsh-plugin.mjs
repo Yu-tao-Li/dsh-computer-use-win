@@ -2,7 +2,7 @@
 import z from '@deepseek-ai/schemastery';
 import { fileURLToPath } from 'node:url';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
@@ -2563,8 +2563,20 @@ export function createHostDoctorProbes({
 //   handoffStore or awaiting forever.
 // - On resume: ALWAYS return buildHandoffResumePayload() and NEVER re-invoke
 //   next(), guaranteeing the prior write action is never replayed.
+// A missing UIA result alone can mean a hidden, filtered or slow window. For
+// completed exit handoffs only, verify both HWNDs directly on the local OS.
+export function exitWindowsGone(handles) {
+  if (process.platform !== 'win32' || !Array.isArray(handles) || handles.length !== 2 ||
+      !handles.every(h => typeof h === 'string' && /^[1-9]\d{0,9}$/.test(h) && Number(h) <= 0xffffffff)) return false;
+  const exe = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = `$ErrorActionPreference='Stop'; Add-Type -Namespace CUWin -Name Probe -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);'; if ([CUWin.Probe]::IsWindow([IntPtr]${handles[0]}) -or [CUWin.Probe]::IsWindow([IntPtr]${handles[1]})) {exit 1}; 'both-absent'`;
+  return new Promise(resolve => execFile(exe, ['-NoProfile','-NonInteractive','-Command',script],
+    { windowsHide:true, timeout:5000, maxBuffer:4096 }, (err,out) => resolve(!err && out.trim() === 'both-absent')));
+}
+
 export function createHandoffExecuteMiddleware({
   handoffStore,
+  localExitProbe,
   isTargetTool = isWincuTool,
   canSuspendForHuman = () => true,
 } = {}) {
@@ -2724,6 +2736,27 @@ export function createHandoffExecuteMiddleware({
         sameOwnerSession
           ? matchHandoffVerifyTarget(current, short, args, result)
           : { matched: false, verifiedVia: null };
+      // Never treat another window as the old target or replay a pending action.
+      if (short === 'list_windows' && obsSucceeded && sameOwnerSession && sessionId && current.sessionId === sessionId &&
+          current.reason === 'confirm_exit' && current.resolvedOp === 'complete' && current.outcomeState === 'not_dispatched' &&
+          current.handoffId && localExitProbe && !exec.signal?.aborted) {
+        const { targets } = resolveHandoffVerifyTargetEntriesLocal(current);
+        const list = parseToolResultJson(result);
+        const ids = targets.map(t => String(t.nativeWindowHandle ?? ''));
+        if (targets.length === 2 && targets.every(t => t.surface === 'desktop' && !t.browserTab && !t.url && !t.origin) &&
+            ids[0] !== ids[1] && ids[1] === String(targets[0].ownerWindowHandle) &&
+            list?.ok === true && Array.isArray(list.windows) && !list.truncated &&
+            !list.windows.some(w => ids.includes(String(w?.nativeWindowHandle ?? w?.hwnd)))) {
+          try {
+            const gone = await localExitProbe(ids);
+            const latest = handoffStore.getSnapshot();
+            if (gone === true && !exec.signal?.aborted && latest.state === 'resuming_verify' &&
+                latest.current?.handoffId === current.handoffId && latest.current.revision === current.revision && latest.current.sessionId === sessionId) {
+              handoffStore.completeVerification(current.handoffId, { sessionId, verifiedByTool:'list_windows+IsWindow', verifiedVia:'target_gone_fallback' });
+            }
+          } catch { /* Unavailable native evidence: leave manual stop available. */ }
+        }
+      }
       if (verifyMatch.matched) {
         try {
           handoffStore.completeVerification(current.handoffId, {
@@ -6578,6 +6611,7 @@ export async function apply(ctx, config) {
   });
   runtime.taintLedger = taintBridge.ledger;
   runtime.getTaintLedger = () => taintBridge.ledger;
+  runtime.trajectoryLedger = policyMod.desktopBurstReader(runtime.controlDir, runtime.approvalSecret);
   runtime.taintContextFor = (exec, args) => taintBridge.taintContextFor(exec, args);
   runtime.setUserScope = (sessionId, promptText, opts) => taintBridge.ledger.setUserScope(sessionId, promptText, opts);
   runtime.clearTaintTurn = (sessionId, turnId) => taintBridge.onTurnEnd(sessionId, turnId);
@@ -6812,6 +6846,10 @@ export async function apply(ctx, config) {
     }, { global: true });
     ctx.on?.('tools/execute', createHandoffExecuteMiddleware({
       handoffStore,
+      localExitProbe: async ids => {
+        const local = () => runtime.usesGuestLoopback?.() === false && runtime.desktopRoutePending?.() === false;
+        return local() && await exitWindowsGone(ids) && local();
+      },
       isTargetTool: isWincuTool,
       canSuspendForHuman: hasInteractiveHandoffSurface,
     }), { global: true });

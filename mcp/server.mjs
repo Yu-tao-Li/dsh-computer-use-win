@@ -1147,6 +1147,7 @@ tools.push({ name: 'windows_computer_use_batch', description: (learningMode === 
     focusQuery: OBSERVATION_FOCUS_QUERY_PROP,
     readBackIds: BATCH_READ_BACK_IDS_PROP,
     parallel: BATCH_PARALLEL_PROP,
+    unattended: {type:'boolean', description:'Opt-in one-shot desktop task: PID + nativeWindowHandle, scopeEnvelope.maxWrites, timeoutMs <= 60000, exact:true named targets, expect count:1 before/after each invoke Button with fallbackClick:false and precondition windowTitleContains + noActiveModal:true. Requires interactive approval.'},
     scopeEnvelope: BATCH_SCOPE_ENVELOPE_PROP,
     timeoutMs: { type: 'integer', minimum: 100, maximum: 60000, default: 30000 },
     steps: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', additionalProperties: false, required: ['action'], properties: {
@@ -3346,6 +3347,7 @@ async function maybeAttachRegionSummary(targetResult, screenshot, { cropped = fa
 let camelTaintLedgerInstance = createTaintLedger();
 // Authoritative M7-B Trajectory Invariant Ledger (tracks delete bursts, multi-origin writes,
 // and ambiguous directory script execution across turns).
+import { reportDeleteBurst } from './policy.mjs';
 let trajectoryInvariantLedger = createTrajectoryInvariantLedger();
 const taintTurnBySession = new Map(); // sessionId -> highest observed turnId
 const appliedExternalScopeTurnBySession = new Map(); // sessionId -> highest applied external taint-scope turnId
@@ -7508,11 +7510,11 @@ function classifyDesktopWindowDialog(win, children = []) {
       : metaKind === 'wps_file_save' ? 'file_save'
       : metaKind === 'wps_file_open' ? 'file_open'
       : metaKind);
-  if (isQtOr32770 && ['file_open', 'file_save', 'confirm_overwrite', 'external_protocol', 'print_dialog'].includes(normalizedMetaKind)) {
+  if (isQtOr32770 && ['file_open', 'file_save', 'confirm_overwrite', 'confirm_exit', 'external_protocol', 'print_dialog'].includes(normalizedMetaKind)) {
     return {
       kind: normalizedMetaKind,
       isModal: true,
-      requiresHumanHandoff: normalizedMetaKind === 'confirm_overwrite' || normalizedMetaKind === 'external_protocol' || normalizedMetaKind === 'print_dialog',
+      requiresHumanHandoff: MODAL_CLASS_A_KINDS.has(normalizedMetaKind),
       handoffReason: normalizedMetaKind === 'external_protocol' ? 'external_protocol_dialog' : normalizedMetaKind,
       recommendedControls: { filenameInputId: null, confirmButtonId: null, cancelButtonId: null },
       reason: `dialog_meta_${normalizedMetaKind}`,
@@ -7877,7 +7879,7 @@ function rebuildModalEntryFallback(hwndKey, knownWin = null) {
       classification: {
         kind: relayEntry.dialogKind,
         isModal: true,
-        requiresHumanHandoff: ['external_protocol', 'confirm_overwrite', 'print_dialog'].includes(relayEntry.dialogKind),
+        requiresHumanHandoff: MODAL_CLASS_A_KINDS.has(relayEntry.dialogKind),
         recommendedControls: { filenameInputId: null, confirmButtonId: null, cancelButtonId: null },
         reason: 'active_modal_relay_fallback',
       },
@@ -7932,8 +7934,8 @@ function resolveModalCacheEntry(hwndKey, entry, now = Date.now()) {
   return null;
 }
 
-const MODAL_CLASS_A_KINDS = new Set(['external_protocol', 'confirm_overwrite', 'overwrite_confirm', 'print_dialog']);
-const MODAL_HIGH_RISK_KINDS = new Set(['external_protocol', 'confirm_overwrite', 'overwrite_confirm', 'print_dialog', 'file_open', 'file_save']);
+const MODAL_CLASS_A_KINDS = new Set(['external_protocol', 'confirm_overwrite', 'overwrite_confirm', 'confirm_exit', 'print_dialog']);
+const MODAL_HIGH_RISK_KINDS = new Set([...MODAL_CLASS_A_KINDS, 'file_open', 'file_save']);
 
 function hasScopedDesktopActiveModal({ sessionId = 'default', hwndKey = '', targetPid = 0 } = {}) {
   const normSid = normalizeValidSessionId(sessionId) || '';
@@ -8440,6 +8442,15 @@ function isSafeDesktopModalEscapeKeypress(actionName, args) {
   return Boolean(resolveTargetModalEntry(args, { allowActiveHighRiskFallback: false }));
 }
 
+function isKnownHiddenModal(modal, ownerWindowHandle) {
+  if (backgroundDesktop) return true;
+  if (modal.window?.desktop) return modal.window.desktop === 'background';
+  const handles = new Set([modal.hwndKey, ownerWindowHandle].map(normalizeHwndKey).filter(Boolean));
+  // Match the dialog or its owner, never an unrelated recent background action.
+  return (followsHidden() && handles.has(normalizeHwndKey(lastWindow.handle)))
+    || (Date.now() - hiddenList.at < 1000 && hiddenList.windows.some(w => handles.has(normalizeHwndKey(w.nativeWindowHandle))));
+}
+
 function checkDesktopModalActionGuard(actionName, args) {
   if (!['click', 'double_click', 'invoke', 'keypress'].includes(actionName)) return null;
   let modal = resolveTargetModalEntry(args, { allowActiveHighRiskFallback: true });
@@ -8495,9 +8506,19 @@ function checkDesktopModalActionGuard(actionName, args) {
   }
   const title = modal.window?.name ?? modal.window?.title ?? '';
   const { ownerWindowHandle, parentBrowserTab } = resolveModalOwnerContext(modal);
+  if (kind === 'confirm_exit' && isKnownHiddenModal(modal, ownerWindowHandle)) {
+    const code = 'WCU_BACKGROUND_DESKTOP_LIMIT';
+    return { isError: true, content: [{ type: 'text', text: safeJson({
+      ok: false, code, sourceCode: 'HIGH_RISK_CLASS_A', riskClass: 'A', privacyCurtain: true,
+      outcomeState: 'not_dispatched', dialogKind: kind, allowApproveOnce: false,
+      error: '退出确认窗口位于隐藏桌面，用户无法直接操作，已阻止自动确认，未发送操作。请保留未保存内容，勿重复启动安装或卸载。',
+      v7: buildDesktopV7({ backend: 'uia_background', action: actionName, verification: 'blocked',
+        errorCode: code, reason: kind, recovery: { retryable: false, suggestedAction: 'stop' } }),
+    }) }] };
+  }
   const reason = kind === 'external_protocol'
     ? 'external_protocol_dialog'
-    : (kind === 'print_dialog' ? 'print_dialog' : 'confirm_overwrite');
+    : (kind === 'print_dialog' || kind === 'confirm_exit' ? kind : 'confirm_overwrite');
   const fallbackVerifyTarget = parentBrowserTab
     ? { surface: 'browser', browserTab: parentBrowserTab }
     : (ownerWindowHandle ? { surface: 'desktop', nativeWindowHandle: String(ownerWindowHandle) } : null);
@@ -8522,12 +8543,12 @@ function checkDesktopModalActionGuard(actionName, args) {
         ? '检测到浏览器外部协议启动确认弹窗，已交由人工确认'
         : kind === 'print_dialog'
           ? '检测到系统打印确认弹窗，已交由人工确认'
-          : '检测到文件覆盖确认弹窗，已交由人工确认',
+          : kind === 'confirm_exit' ? '检测到退出确认弹窗，已交由人工确认' : '检测到文件覆盖确认弹窗，已交由人工确认',
       instruction: kind === 'external_protocol'
         ? '请确认是否打开外部应用；自动点击外部协议确认已被禁止。完成后点击继续。'
         : kind === 'print_dialog'
           ? '请确认是否执行打印；自动确认打印已被禁止。完成后点击继续。'
-          : '请确认是否覆盖目标文件；自动确认覆盖已被禁止。完成后点击继续。',
+          : kind === 'confirm_exit' ? '请检查未保存的内容，并手动确认是否退出。完成后点击继续。' : '请确认是否覆盖目标文件；自动确认覆盖已被禁止。完成后点击继续。',
     },
   };
   const v7 = buildDesktopV7({
@@ -12054,6 +12075,11 @@ async function runBackendOnce(action, args, timeoutMs, request, quiet, desk = 'c
     // The series lets typing without a window target follow the window the
     // series last gave input to, after the user got the foreground back.
     const cornerFailsafe = process.env.WCU_FAILSAFE !== '0';
+    if (request?.localTrial && inputActions.has(action)) {
+      const t=request.localTrial;
+      if (!request._wcuBatchStep || action!=='invoke' || Number(args.nativeWindowHandle)!==t.plan.hwnd || Number(args.processId)!==t.plan.pid || Date.now()>=t.deadline || request.signal?.aborted || t.remaining<=0) throw Error('WCU_TASK_STOP: scope, time or action budget exceeded');
+      t.remaining--;
+    }
     if (request && request._wcuBatchStep && inputActions.has(action)) {
       request._wcuBatchStepSentToPs = true;
       if (request._wcuBatchIntermediate) request._wcuBatchIntermediateSentToPs = true;
@@ -13242,6 +13268,12 @@ async function callToolInner(name, args, request) {
     }
     if (request) request.approvalGrants = verifiedGrants;
   }
+  if (shortName === 'batch' && args.unattended === true) {
+    if (!request || !approvedGrantCheckedArgs || !request.approvalGrants || !request.traceScope?.sessionId || !process.env.WCU_APPROVAL_SECRET || hadArtifactExpansion || hadSnippetExpansion || request._wcuBatchStep) throw Error('WCU_TASK_REVIEW_REQUIRED: missing signed task approval');
+    const plan=trialPlan(args);
+    request.localTrial={plan,deadline:Date.now()+plan.ttl,remaining:plan.writes};
+    args.timeoutMs=plan.ttl;
+  }
   if (pendingSnippetFormulaErrors.length > 0 && request?.approvalGrants?.snippetFormulaApproved !== true) {
     throw pendingSnippetFormulaErrors[0];
   }
@@ -13516,6 +13548,12 @@ async function callToolInner(name, args, request) {
       }
     }
     validateActionArguments(actionName, args);
+  }
+  if (request?.localTrial && (actionName === 'batch' || actionName === 'invoke')) {
+    const plan = request.localTrial.plan;
+    const desk = await deskFor(actionName, args);
+    const live = await runBackendOn(desk, 'list_windows', {maxWindows:200,includeMinimized:true}, 12000, request);
+    checkTrialWindow(plan, live?.windows?.find(w => Number(w.nativeWindowHandle ?? w.hwnd) === plan.hwnd));
   }
   const isBatchSubstep = Boolean(request?._wcuBatchStep);
   const knownTargetWindow = resolveKnownTargetWindow(args, { allowTrayExemption: !isBatchSubstep });
@@ -15202,7 +15240,7 @@ async function observationText(action, args, request, { explicitMaxWidth = false
           } : {}),
         };
       }
-      const ownerHwnd = result.tree.dialogMeta?.ownerHwnd ?? result.tree.ownerWindowHandle ?? window?.ownerWindowHandle ?? null;
+      const ownerHwnd = result.tree.dialogMeta?.ownerHwnd ?? result.nativeDialog?.ownerHwnd ?? result.tree.ownerWindowHandle ?? window?.ownerWindowHandle ?? null;
       const browserTab = findBrowserTabForPid(result.tree.processId ?? window?.processId);
       activeModalRelay.registerModal({
         dialogHandle: rootHwnd,
@@ -17151,6 +17189,7 @@ function createServerDesktopWorkflowResolver({ deskTarget, callDesktopAction }) 
   };
 }
 
+import { trialPlan, checkTrialWindow } from './task-trial.mjs';
 async function runBatch(args, request, deferredBatchTaint = null) {
   const collectMode = typeof args.collectObservations === 'string' ? args.collectObservations : 'none';
   if (args.parallel === true && (args.testCase !== undefined || args.recipe !== undefined || args.experience !== undefined)) {
@@ -21972,7 +22011,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         && foundModalCache?.classification?.virtualPdfPrinterDetected === true
         && foundModalCache?.classification?.localPdfOutputSafe === true
         && foundModalCache?.classification?.requiresHumanHandoff === false;
-      if (['external_protocol', 'confirm_overwrite', 'overwrite_confirm', 'print_dialog'].includes(dialogKind) && !isSafeVirtualPdfPrint) {
+      if (MODAL_CLASS_A_KINDS.has(dialogKind) && !isSafeVirtualPdfPrint) {
         const guardRes = checkDesktopModalActionGuard('click', { nativeWindowHandle: dialogHwndNum });
         const normalizedHandoffKind = (dialogKind === 'confirm_overwrite' || dialogKind === 'overwrite_confirm') ? 'overwrite_confirm' : dialogKind;
         request.batchHandoffResult = guardRes || handoffBlockedResponse(
@@ -23572,6 +23611,12 @@ function flushDeferredMotwTaints(request) {
   }
 }
 
+function isLocalWizard(target) {
+  if (backgroundDesktop || takeover.config.desktopTarget === 'hyperv') return false;
+  const file = path.win32.basename(String(target ?? '').trim());
+  return /(?:^|[. _-])(?:setup|installer|uninstall(?:er)?|unins\d+)(?:[. _-](?:x64|x86|arm64|win32|win64|\d+))*\.exe$/i.test(file);
+}
+
 async function launchApp(args, request) {
   const { desktop, observeAfter: rawObserveAfter, focusQuery: rawLaunchFocusQuery, ...plain } = args;
   const observeAfterMode = assertObserveAfterPermitted(rawObserveAfter ?? 'none', 'launch_app', request);
@@ -23582,7 +23627,7 @@ async function launchApp(args, request) {
     targetApp: String(plain.target ?? '').trim(),
   });
   const mode = workMode();
-  if ((desktop ?? (mode === 'quiet' && hiddenDesktopSupported ? 'background' : 'current')) === 'background') {
+  if ((desktop ?? (mode === 'quiet' && hiddenDesktopSupported && !isLocalWizard(plain.target) ? 'background' : 'current')) === 'background') {
     try {
       let result = await runBackendOn('background', 'launch_app', { ...plain, activate: false }, 30000, request);
       flushDeferredMotwTaints(request);
@@ -25265,15 +25310,16 @@ async function backendText(action, args, timeoutMs, request, desk) {
     const isDestructiveKey = action === 'keypress'
       && Array.isArray(args?.keys)
       && args.keys.some(k => /^(?:delete|del)$/i.test(String(k ?? '').trim()));
-    const isDestructiveLabel = isDestructiveBurstLabel(deskTraceName);
+    const isDestructiveLabel = isDestructiveBurstLabel(deskTraceName) && !isVerifiedSettingsNavigation(action, result);
     if (isDestructiveKey || isDestructiveLabel) {
       try {
-        trajectoryInvariantLedger.recordIrreversibleOp(deskSessionId, deskTurnId, {
+        const entry = trajectoryInvariantLedger.recordIrreversibleOp(deskSessionId, deskTurnId, {
           action,
           label: deskTraceName || (isDestructiveKey ? 'Delete' : action),
           target: String(args?.elementId ?? args?.nativeWindowHandle ?? ''),
           isDestructive: true,
         });
+        reportDeleteBurst(process.env.WCU_CONTROL_DIR, process.env.WCU_APPROVAL_SECRET, deskSessionId, deskTurnId, entry.pendingSafetyChecks?.[0]);
       } catch { }
     }
   }
@@ -25289,6 +25335,16 @@ async function backendText(action, args, timeoutMs, request, desk) {
     out.content.push(actionDiffCropImage);
   }
   return out;
+}
+
+function isVerifiedSettingsNavigation(action, result) {
+  const m = result?.traceMeta;
+  if (!['invoke','click'].includes(action) || result?.ok !== true || result.focusChanged !== true ||
+      result.v7?.outcome !== 'confirmed' || result.v7?.dispatch !== 'sent' ||
+      !/^SystemSettings(?:\.exe)?$/i.test(m?.processName ?? '') || m.controlType !== 'MenuItem' ||
+      m.automationId !== 'SystemSettings_StorageSense_AppSizesList_UninstallButton_UninstallButton') return false;
+  return (m.settingsNavigation === 'menu-opened' && !!result.inProcessDialogOpened) ||
+    (m.settingsNavigation === 'confirmation-opened' && !!result.inProcessOverlayOpened);
 }
 
 const STRUCTURED_V7_ERROR_PREFIX_RE = /^(?:BROWSER_|WCU_|BLAST_RADIUS_|AMBIGUOUS_SCRIPT_EXECUTION|COORDINATE_AMBIGUOUS_MICROTARGET|USER_TAB_CLOSE_FORBIDDEN|HIGH_RISK_|TAB_APPROVAL_REQUIRED|TAB_READ_ONLY_BORROW|TAB_LEASED_BY_OTHER_SESSION|USER_CANCELED_LOCKED|POLICY_STRICT_SINGLE_TAB|PRIVACY_CURTAIN_ACTIVE|RECIPE_|BACKTRACK_|STATE_CYCLE_DETECTED|DEAD_END_ACTION_BLOCKED|ELEVATED_TARGET_DENIED|POINT_COVERED|ELEMENT_OFFSCREEN|ELEMENT_DISABLED|ELEMENT_READ_ONLY|ELEMENT_FOCUS_UNCONFIRMED|INPUT_TARGET_ACCESS_UNCONFIRMED|DESKTOP_PASSWORD_FIELD_BLOCKED|DESKTOP_LOOP_CIRCUIT_BREAKER|CROSS_LANE_LOOP_CIRCUIT_BREAKER|LAUNCH_COMMAND_REFUSED|HOST_INPUT_DENIED|WINDOW_TARGET_AMBIGUOUS|INPUT_TARGET_UNAVAILABLE|SET_VALUE_UNSAFE_SELECT_ALL|IM_NEWLINE_SEND_GUARDED|IM_SEARCHBOX_MULTILINE_BLOCKED|WORKFLOW_ARTIFACT_AMBIGUOUS)[A-Z0-9_]*(?:\s*\[[^\]]+\])?:/;

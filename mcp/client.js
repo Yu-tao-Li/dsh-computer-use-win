@@ -27,6 +27,9 @@ window.__ModuleLoader__.load({
     const harnessCatalog = {"packageName":"dsh-computer-use-win","version":"0.7.3","runtimeApiVersion":1,"releaseUrl":"https://github.com/Yu-tao-Li/dsh-computer-use-win/releases/tag/v0.7.3","docsUrl":"https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/v0.7.3/docs/multi-harness.md","harnesses":[{"id":"antigravity","name":"Antigravity","mode":"snippet_only","verified":false},{"id":"openclaw","name":"OpenClaw","mode":"snippet_only","verified":false},{"id":"cursor","name":"Cursor","mode":"safe_auto_write","verified":false},{"id":"workbuddy","name":"WorkBuddy","mode":"snippet_only","verified":false},{"id":"opencode","name":"OpenCode","mode":"snippet_only","verified":true},{"id":"hermes","name":"Hermes Agent","mode":"snippet_only","verified":true},{"id":"gemini-cli","name":"Gemini CLI","mode":"safe_auto_write","verified":true},{"id":"vscode","name":"VS Code","mode":"safe_auto_write","verified":false},{"id":"trae","name":"TRAE","mode":"snippet_only","verified":false},{"id":"qoder","name":"Qoder","mode":"snippet_only","verified":false},{"id":"zcode","name":"ZCode","mode":"snippet_only","verified":false},{"id":"kimi-code","name":"Kimi Code","mode":"snippet_only","verified":false},{"id":"autoclaw","name":"AutoClaw","mode":"snippet_only","verified":false},{"id":"lobsterai","name":"LobsterAI","mode":"snippet_only","verified":false},{"id":"windsurf","name":"Windsurf","mode":"safe_auto_write","verified":false},{"id":"cline","name":"Cline","mode":"safe_auto_write","verified":false},{"id":"kilocode","name":"Kilo Code","mode":"snippet_only","verified":false},{"id":"goose","name":"Goose","mode":"snippet_only","verified":false},{"id":"copilot","name":"GitHub Copilot","mode":"snippet_only","verified":false},{"id":"codex","name":"OpenAI Codex","mode":"snippet_only","verified":true},{"id":"claude-code","name":"Claude Code","mode":"safe_auto_write","verified":false},{"id":"claude-desktop","name":"Claude Desktop","mode":"safe_auto_write","verified":false}]};
     const defaultIndicatorTexts = ["DeepSeek Harness 正在使用你的电脑","DeepSeek Harness is using your computer","DeepSeek Harness использует ваш компьютер","DSH 正在控制电脑","DSH is controlling your computer","DSH управляет компьютером","DeepSeek 正在使用你的电脑","DeepSeek is using your computer","DeepSeek использует ваш компьютер"];
     const isDefaultIndicatorText=text=>!String(text??'').trim()||defaultIndicatorTexts.includes(String(text).trim());
+    for(const [lang,dict] of Object.entries(dictionaries)){
+      dict.handoffStopPrevious=lang==='zh'?'停止旧任务（等待验证）':lang==='ru'?'Остановить предыдущую задачу (ожидает проверки)':'Stop previous task (awaiting verification)';
+    }
     const HANDOFF_ROUTE='/dsh-computer-use-win/api/handoff';
     const HANDOFF_STREAM_ROUTE='/dsh-computer-use-win/api/handoff/stream';
     const DOCTOR_ROUTE='/dsh-computer-use-win/api/doctor';
@@ -8590,10 +8593,22 @@ window.__ModuleLoader__.load({
           inboxSnap.dismissedIds
         );
         const composerHidden=useComposerHidden();
-        if(globalSnap.showChatControls&&!composerHidden){
-          return h(ComposerToggle,{...props,globalSnap,pendingContextItems});
-        }
-        return pendingContextItems.length?h(ComposerInboxOnly,{...props,pendingContextItems}):null;
+        const controls=globalSnap.showChatControls&&!composerHidden
+          ?h(ComposerToggle,{...props,globalSnap,pendingContextItems})
+          :pendingContextItems.length?h(ComposerInboxOnly,{...props,pendingContextItems}):null;
+        const current=handoffSnap.current;
+        if(handoffSnap.state!=='resuming_verify'||current?.state!=='resuming_verify'||!current.handoffId||
+          !props.sessionId||current.sessionId!==props.sessionId)return controls;
+        const tr=typeof props.t==='function'?props.t:t;
+        const stopping=handoffSnap.busyOp==='stop';
+        const stopPrevious=()=>{
+          const latest=handoffClientStore.getSnapshot();
+          if(latest.current!==current||latest.state!=='resuming_verify'||latest.busyOp==='stop')return;
+          void handoffClientStore.submitAction({op:'stop',handoffId:current.handoffId,revision:current.revision,source:'composer_menu',sessionId:props.sessionId});
+        };
+        return h(React.Fragment,null,controls,
+          h('button',{type:'button','data-wincu-handoff-action':'stop','data-danger':true,disabled:stopping,onClick:stopPrevious},tr(stopping?'handoffBusyStopping':'handoffStopPrevious')),
+          handoffSnap.error&&h('span',{role:'alert'},tr('handoffActionFailed')));
       }
       function ComposerInboxOnly(props){
         const tr=typeof props.t==='function'?props.t:t;

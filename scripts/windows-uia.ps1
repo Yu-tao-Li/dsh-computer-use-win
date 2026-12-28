@@ -1246,6 +1246,16 @@ public static class WindowsComputerUseNative {
     public long AddressToolbarHwnd;
   }
 
+  // A wizard can itself be a #32770. IDYES/IDNO only identify the buttons,
+  // never the question. Keep ambiguous, mixed or unreadable prompts guarded.
+  public static string ClassifyNestedPrompt(string title, string body) {
+    var opts = System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant;
+    if (!String.IsNullOrEmpty(body) && body.Length <= 256 &&
+        !System.Text.RegularExpressions.Regex.IsMatch(title + " " + body, @"overwrite|replace|already exists|save as|unsaved|delete|uninstall|discard|覆盖|替换|已存在|另存为|保存|删除|卸载|丢弃", opts) &&
+        System.Text.RegularExpressions.Regex.IsMatch(body.Trim(), @"^(?:(?:are you sure you want to |do you want to )?(?:quit|exit)(?: (?:the )?[\w .-]{1,80})?|(?:确定|确认|是否)(?:要)?退出[^？?。！!\r\n]{0,80})[?？]$", opts)) return "confirm_exit";
+    return "confirm_overwrite";
+  }
+
   public static DialogInspection InspectDialog(IntPtr hwnd) {
     if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return null;
     var cls = new System.Text.StringBuilder(64);
@@ -1259,6 +1269,8 @@ public static class WindowsComputerUseNative {
     bool hasDuiView = false, hasDefView = false, hasFloatSink = false, hasDirectUI = false;
     long edit1148 = 0, edit1001InSink = 0, edit1152 = 0, combo1136 = 0, comboInSink = 0;
     long btn1 = 0, btn2 = 0, btn6 = 0, btn7 = 0, addrToolbar = 0;
+    IntPtr messageLabel = IntPtr.Zero;
+    int messageCount = 0;
     var sinkCombos = new System.Collections.Generic.List<long>();
     var combosWithEdit = new System.Collections.Generic.Dictionary<long, bool>();
     var childCls = new System.Text.StringBuilder(128);
@@ -1269,6 +1281,10 @@ public static class WindowsComputerUseNative {
       if (GetClassName(child, childCls, childCls.Capacity) <= 0) return true;
       string c = childCls.ToString();
       int cid = GetDlgCtrlID(child);
+      if (c == "Static" && GetParent(child) == hwnd && IsWindowVisible(child) && (GetWindowLong(child, -16) & 31) <= 2) {
+        messageCount++;
+        messageLabel = child;
+      }
       if (c == "DUIViewWndClassName") hasDuiView = true;
       else if (c == "SHELLDLL_DefView") hasDefView = true;
       else if (c == "FloatNotifySink") hasFloatSink = true;
@@ -1349,7 +1365,10 @@ public static class WindowsComputerUseNative {
       info.Kind = "file_legacy";
       info.FileNameEditHwnd = edit1148 != 0 ? edit1148 : edit1152;
     } else if (ownerIsDialog && !hasDefView && (hasDirectUI || (btn6 != 0 && btn7 != 0))) {
-      info.Kind = "confirm_overwrite";
+      var promptTitle = new System.Text.StringBuilder(512);
+      GetWindowText(hwnd, promptTitle, promptTitle.Capacity);
+      string body = messageCount == 1 && btn6 != 0 && btn7 != 0 ? ReadEditText(messageLabel, 258) : null;
+      info.Kind = ClassifyNestedPrompt(promptTitle.ToString(), body);
     } else {
       info.Kind = "modal_dialog";
     }
@@ -9336,8 +9355,27 @@ function Add-ActionMicroProbe {
   if ($metaName.Length -gt 80) {
     $metaName = if (Get-Command Trim-SafeUtf16 -ErrorAction SilentlyContinue) { Trim-SafeUtf16 -Text $metaName -MaxLength 80 -Suffix '...' } else { $c = 80; if ([char]::IsHighSurrogate($metaName[$c - 1])) { $c-- }; $metaName.Substring(0, $c) + '...' }
   }
+  # Distinguish opening Settings UI from actually confirming an uninstall.
+  # Only trust a matching focus transition in the OS Settings process.
+  $settingsNavigation = ''
+  if ($didFocusChange -and $actionName -in @('click','invoke') -and $procName -match '^SystemSettings(\.exe)?$' -and ($inProcDlgOpened -or $inProcOverlayOpened)) {
+    try {
+      $navFocus = [System.Windows.Automation.AutomationElement]::FocusedElement.Current
+      $navImage = [System.Diagnostics.Process]::GetProcessById($tracePid).MainModule.FileName
+      $settingsImage = [IO.Path]::Combine([Environment]::SystemDirectory, '..', 'ImmersiveControlPanel', 'SystemSettings.exe')
+      if ($navFocus.ProcessId -eq $tracePid -and $navImage -eq [IO.Path]::GetFullPath($settingsImage) -and $navFocus.IsEnabled -and -not $navFocus.IsOffscreen) {
+        $prefix = 'SystemSettings_StorageSense_AppSizesList_UninstallButton_'
+        if ($inProcDlgOpened -and $navFocus.AutomationId -ceq ($prefix + 'UninstallButton') -and $navFocus.ControlType -eq [System.Windows.Automation.ControlType]::MenuItem -and $metaAutoId -ceq $navFocus.AutomationId) {
+          $settingsNavigation = 'menu-opened'
+        } elseif ($inProcOverlayOpened -and $navFocus.AutomationId -ceq ($prefix + 'ConfirmButton') -and $navFocus.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $metaAutoId -ceq ($prefix + 'UninstallButton') -and $metaType -eq 'MenuItem') {
+          $settingsNavigation = 'confirmation-opened'
+        }
+      }
+    } catch { $settingsNavigation = '' }
+  }
   # Strictly redacted traceMeta: metadata only, NEVER includes typed/set input values.
   $traceMeta = [ordered]@{
+    settingsNavigation = $settingsNavigation
     processName = $procName
     windowClass = $winClass
     automationId = $metaAutoId
@@ -17908,7 +17946,9 @@ function Resolve-NativeDialogControls {
   if ($dlg.Kind -in @('file_open','file_save','file_legacy') -and $controls.Contains('fileNameInput') -and $controls.Contains('confirmButton')) {
     $out['recommendedFlow'] = 'Use set_value on nativeDialog.controls.fileNameInput with a full absolute path, then invoke nativeDialog.controls.confirmButton.'
   } elseif ($dlg.Kind -eq 'confirm_overwrite') {
-    $out['recommendedFlow'] = 'Overwrite confirmation dialog detected; verify whether overwriting is intended before invoking yesButton or noButton.'
+    $out['recommendedFlow'] = 'Yes/no confirmation. Read the exact question before acting: it may ask to keep settings or overwrite a file. Do not infer intent from the button labels.'
+  } elseif ($dlg.Kind -eq 'confirm_exit') {
+    $out['recommendedFlow'] = 'Exit confirmation detected. Check unsaved work and hand off to the user before confirming.'
   }
   return $out
 }
