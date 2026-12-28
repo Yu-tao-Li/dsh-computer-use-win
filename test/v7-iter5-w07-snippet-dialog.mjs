@@ -91,7 +91,7 @@ try {
     assert.equal(SNIPPET_REF_RE.test('$snippet:art_a1b2c3d4'), false);
     assert.equal(SNIPPET_REF_RE.test('$snippet:snp_1234567'), false);
     assert.equal(Object.values(ARTIFACT_ERROR_CODES).length, 17, 'must preserve exactly 17 enumerable ARTIFACT_ERROR_CODES');
-    assert.deepEqual(OS_DIALOG_KINDS, ['file_open', 'file_save', 'confirm_overwrite', 'external_protocol', 'print_dialog']);
+    assert.deepEqual(OS_DIALOG_KINDS, ['file_open', 'file_save', 'confirm_overwrite', 'confirm_exit', 'external_protocol', 'print_dialog']);
   });
 
   // ==========================================================================

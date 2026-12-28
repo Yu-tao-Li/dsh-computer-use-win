@@ -69,6 +69,7 @@
     "mcp/path-constants.mjs",
     "mcp/platform-env.mjs",
     "mcp/policy.mjs",
+    "mcp/task-trial.mjs",
     "mcp/progress-summary.mjs",
     "mcp/protocol.mjs",
     "mcp/observation-budget.mjs",

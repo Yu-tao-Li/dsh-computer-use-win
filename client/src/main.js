@@ -8589,10 +8589,22 @@ window.__ModuleLoader__.load({
           inboxSnap.dismissedIds
         );
         const composerHidden=useComposerHidden();
-        if(globalSnap.showChatControls&&!composerHidden){
-          return h(ComposerToggle,{...props,globalSnap,pendingContextItems});
-        }
-        return pendingContextItems.length?h(ComposerInboxOnly,{...props,pendingContextItems}):null;
+        const controls=globalSnap.showChatControls&&!composerHidden
+          ?h(ComposerToggle,{...props,globalSnap,pendingContextItems})
+          :pendingContextItems.length?h(ComposerInboxOnly,{...props,pendingContextItems}):null;
+        const current=handoffSnap.current;
+        if(handoffSnap.state!=='resuming_verify'||current?.state!=='resuming_verify'||!current.handoffId||
+          !props.sessionId||current.sessionId!==props.sessionId)return controls;
+        const tr=typeof props.t==='function'?props.t:t;
+        const stopping=handoffSnap.busyOp==='stop';
+        const stopPrevious=()=>{
+          const latest=handoffClientStore.getSnapshot();
+          if(latest.current!==current||latest.state!=='resuming_verify'||latest.busyOp==='stop')return;
+          void handoffClientStore.submitAction({op:'stop',handoffId:current.handoffId,revision:current.revision,source:'composer_menu',sessionId:props.sessionId});
+        };
+        return h(React.Fragment,null,controls,
+          h('button',{type:'button','data-wincu-handoff-action':'stop','data-danger':true,disabled:stopping,onClick:stopPrevious},tr(stopping?'handoffBusyStopping':'handoffStopPrevious')),
+          handoffSnap.error&&h('span',{role:'alert'},tr('handoffActionFailed')));
       }
       function ComposerInboxOnly(props){
         const tr=typeof props.t==='function'?props.t:t;

@@ -22,6 +22,7 @@ import {
     'file_open',
     'file_save',
     'confirm_overwrite',
+    'confirm_exit',
     'external_protocol',
     'print_dialog',
   ]);
@@ -254,6 +255,17 @@ import {
   );
   assert.equal(printToPdfSave.kind, 'file_save');
   assert.equal(printToPdfSave.recommendedControls.filenameInputId, '1001');
+
+  for (const name of ['Do you want to exit?', '确定要退出吗？']) {
+    const exit = classifyOsDialogWindow({ className: '#32770', title: 'Setup', ownerWindowHandle: 20010 }, [
+      { controlType: 'Text', name },
+      { controlType: 'Button', automationId: 'CommandButton_6', name: 'Yes' },
+      { controlType: 'Button', automationId: 'CommandButton_7', name: 'No' },
+    ]);
+    assert.equal(exit.kind, 'confirm_exit');
+    assert.equal(exit.requiresHumanHandoff, true);
+    assert.equal(exit.recommendedControls.confirmButtonId, null);
+  }
 
   // 1j. confirm_overwrite: English "Confirm Save As" with CommandButton_6/7 -> MUST require human handoff, confirmButtonId null
   const overwriteEn = classifyOsDialogWindow(

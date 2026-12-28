@@ -813,7 +813,7 @@ try {
   // =========================================================================
   {
     // OS_DIALOG_KINDS contract unchanged
-    assert.deepEqual(OS_DIALOG_KINDS, ['file_open', 'file_save', 'confirm_overwrite', 'external_protocol', 'print_dialog']);
+    assert.deepEqual(OS_DIALOG_KINDS, ['file_open', 'file_save', 'confirm_overwrite', 'confirm_exit', 'external_protocol', 'print_dialog']);
     assert.deepEqual(SAVE_DIALOG_BUTTON_ROLES, ['save_confirm', 'cancel', 'overwrite_confirm', 'other']);
 
     // 3a. RED-02: ~[0-9] literal bypass closed in BOTH open and save modes (no allowedRoots)

@@ -1147,7 +1147,7 @@ tools.push({ name: 'windows_computer_use_batch', description: (learningMode === 
     focusQuery: OBSERVATION_FOCUS_QUERY_PROP,
     readBackIds: BATCH_READ_BACK_IDS_PROP,
     parallel: BATCH_PARALLEL_PROP,
-    unattended: {type:'boolean', description:'Opt-in one-shot desktop task: PID + nativeWindowHandle, scopeEnvelope.maxWrites, timeoutMs <= 60000, exact:true named targets, expect count:1 before/after each invoke Button with fallbackClick:false and precondition windowTitleContains + noActiveModal:true. Requires interactive approval.'},
+    unattended: {type:'boolean', description:'One approved batch: PID + HWND, maxWrites, exact targets, expect count:1 around each Button invoke (fallbackClick:false, windowTitleContains + noActiveModal:true).'},
     scopeEnvelope: BATCH_SCOPE_ENVELOPE_PROP,
     timeoutMs: { type: 'integer', minimum: 100, maximum: 60000, default: 30000 },
     steps: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', additionalProperties: false, required: ['action'], properties: {
@@ -1192,7 +1192,7 @@ const conciseDescriptions = {
   accessibility_tree: 'UIA/browserTab outline. Changes: find/wait_for.',
   list_windows: 'Windows & browserLane tabs.',
   find: 'Find UIA/OCR (physical x/y) or browserTab elements.',
-  element_info: 'Inspect elementId or physical x/y (not DPI-scaled) if outline/find lack detail.',
+  element_info: 'Inspect elementId or physical x/y (not DPI-scaled).',
   click: 'Click elementId or physical x/y (not DPI-scaled; CSS on tab).',
   double_click: 'Double-click elementId or physical x/y (not DPI-scaled; CSS on tab).',
   move: 'Move to elementId or physical x/y (not DPI-scaled; CSS on tab).',

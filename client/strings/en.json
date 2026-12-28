@@ -1167,6 +1167,7 @@
   "handoffMinimizeDock": "Minimize",
   "handoffExpandDock": "Expand handoff",
   "handoffBusyCompleting": "Continuing…",
+  "handoffStopPrevious": "Stop previous task (awaiting verification)",
   "handoffBusyStopping": "Stopping…",
   "handoffBusyFocusing": "Focusing…",
   "taskPausing": "Pausing…",

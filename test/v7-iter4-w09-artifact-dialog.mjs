@@ -989,7 +989,7 @@ try {
   // ==========================================================================
   test('Confirm Save As / 确认另存为 child modals classify with dialogKind:overwrite_confirm and immediate human handoff metadata', () => {
     // OS_DIALOG_KINDS contract remains untouched
-    assert.deepEqual(OS_DIALOG_KINDS, ['file_open', 'file_save', 'confirm_overwrite', 'external_protocol', 'print_dialog']);
+    assert.deepEqual(OS_DIALOG_KINDS, ['file_open', 'file_save', 'confirm_overwrite', 'confirm_exit', 'external_protocol', 'print_dialog']);
 
     // 5a. English Windows #32770 Confirm Save As child modal
     const enModal = classifyOsDialogWindow(
