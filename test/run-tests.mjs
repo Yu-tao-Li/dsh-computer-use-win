@@ -16,6 +16,7 @@ const root = listOnly ? '' : await realpath(await mkdtemp(path.join(process.env.
 const suites = [
   ['data-paths',process.execPath,['test/data-paths.mjs']],
   ['data-dirs-contract',process.execPath,['test/data-dirs-contract.mjs']],
+  ['privacy-curtain-and-host-control',process.execPath,['test/privacy-curtain-and-host-control.mjs']],
   ['background-desktop',process.execPath,['test/background-desktop.mjs']],
   ['work-modes-live',process.execPath,['test/work-modes-live.mjs']],
   ['work-mode-contract',process.execPath,['test/work-mode-contract.mjs']],

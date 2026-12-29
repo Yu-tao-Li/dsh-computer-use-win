@@ -1,5 +1,5 @@
 import { readSafeValue } from './page-values.mjs';
-import { assertBrowserUrl, assertUpload, isBlockedRuntimeRequestUrl, canonicalFileUrl, sanitizePublicDownloadUrl, browserChildEnv } from './policy.mjs';
+import { assertBrowserUrl, assertUpload, isBlockedRuntimeRequestUrl, isPrivacyCurtainEnabled, canonicalFileUrl, sanitizePublicDownloadUrl, browserChildEnv } from './policy.mjs';
 // Experimental Gecko lane. Own a fresh browser, or connect only to an endpoint
 // explicitly configured by the user. DOM semantics approximate, not replace, AX.
 import { execFile, spawn } from 'node:child_process';
@@ -3461,7 +3461,8 @@ export class BidiBrowserLane {
   }
   async assertSafeFocusedInput(tab, action, request, { keys } = {}) {
     const info = await this.probeFocusedTarget(tab, request);
-    if (!info.verified || info.opaqueFrame || info.sensitive) {
+    const guardEnabled = isPrivacyCurtainEnabled(this.env);
+    if (guardEnabled && (!info.verified || info.opaqueFrame || info.sensitive)) {
       this.markSensitiveFocus(tab);
       throw createBidiSensitiveBlockError({
         action,
@@ -3475,7 +3476,7 @@ export class BidiBrowserLane {
       }
       if (info.locked) fail('BROWSER_NOT_EDITABLE', 'focused field is locked');
       if (!info.editable) fail('BROWSER_NOT_EDITABLE', 'focused field is not text');
-      if (!info.node?.sharedId) {
+      if (guardEnabled && !info.node?.sharedId) {
         this.markSensitiveFocus(tab);
         throw createBidiSensitiveBlockError({
           action: 'type_text',
@@ -3486,7 +3487,7 @@ export class BidiBrowserLane {
       return info;
     }
     // keypress (non-Escape, non-dialog): fail-closed if activeElement cannot be reliably determined.
-    if (!info.connected) {
+    if (guardEnabled && !info.connected) {
       this.markSensitiveFocus(tab);
       throw createBidiSensitiveBlockError({
         action: 'keypress',
@@ -3494,7 +3495,7 @@ export class BidiBrowserLane {
         detectionReason: info.reason || 'no_active_element',
       });
     }
-    if (this.isKnownSensitiveFocus(tab)) {
+    if (guardEnabled && this.isKnownSensitiveFocus(tab)) {
       const confirmedNonSensitiveFieldOrControl = info.connected === true && info.sensitive === false && info.opaqueFrame === false && !info.isBodyOrHtml;
       if (!confirmedNonSensitiveFieldOrControl) {
         const keyStr = Array.isArray(keys) ? keys.map(k => String(k).toLowerCase()).join('+') : '';
@@ -4993,7 +4994,8 @@ export class BidiBrowserLane {
             this.clearSensitiveFocus(tab, { clearSegment: true });
           }
         } else if (action === 'set_value') {
-          if (tab.sensitiveByShared.has(sharedId)) {
+          const guardEnabled = isPrivacyCurtainEnabled(this.env);
+          if (guardEnabled && tab.sensitiveByShared.has(sharedId)) {
             this.markSensitiveFocus(tab);
             throw createBidiSensitiveBlockError({
               action: 'set_value',
@@ -5007,14 +5009,16 @@ export class BidiBrowserLane {
             targetInspect = await this.call(tab, domElement, ['inspect'], sharedId, request);
           } catch (error) {
             if (isBidiPassthroughError(error)) throw error;
-            this.markSensitiveFocus(tab);
-            throw createBidiSensitiveBlockError({
-              action: 'set_value',
-              reason: 'sensitive_target_unverified',
-              detectionReason: 'target_inspect_failed',
-            });
+            if (guardEnabled) {
+              this.markSensitiveFocus(tab);
+              throw createBidiSensitiveBlockError({
+                action: 'set_value',
+                reason: 'sensitive_target_unverified',
+                detectionReason: 'target_inspect_failed',
+              });
+            }
           }
-          if (targetInspect === null || targetInspect === undefined) {
+          if (guardEnabled && (targetInspect === null || targetInspect === undefined)) {
             this.markSensitiveFocus(tab);
             throw createBidiSensitiveBlockError({
               action: 'set_value',
@@ -5022,8 +5026,8 @@ export class BidiBrowserLane {
               detectionReason: 'target_inspect_empty',
             });
           }
-          if (typeof targetInspect === 'object') {
-            if (targetInspect.verified !== true || targetInspect.sensitive === true) {
+          if (typeof targetInspect === 'object' && targetInspect !== null) {
+            if (guardEnabled && (targetInspect.verified !== true || targetInspect.sensitive === true)) {
               if (targetInspect.sensitive === true) tab.sensitiveByShared.add(sharedId);
               this.markSensitiveFocus(tab);
               throw createBidiSensitiveBlockError({
@@ -5132,14 +5136,15 @@ export class BidiBrowserLane {
                 };
           } else {
             const preDoc = await this.readDocumentState(tab, request, 1000).catch(() => null);
-            const input = ['set', args.value, args.matchBy ?? null, { detailed: true }];
+            const allowSensitive = !guardEnabled;
+            const input = ['set', args.value, args.matchBy ?? null, { detailed: true, ...(allowSensitive ? { allowSensitive: true } : {}) }];
             tab.requests?.beginAction();
             try {
               let setRes = await this.call(tab, domElement, input, sharedId, request);
               // W7-UI-01: Async portal combobox (AntD / Radix) — wait briefly for listbox mount then click option.
               if (setRes && typeof setRes === 'object' && setRes.needsAsyncComboboxPick === true) {
                 await this.settle(tab, 'click', { tier: 'L2', quietMs: 45, maxMs: 240, fastConverge: false }, request);
-                const asyncPick = await this.call(tab, domElement, ['pickComboboxOption', String(args.value ?? ''), args.matchBy ?? null], sharedId, request);
+                const asyncPick = await this.call(tab, domElement, ['pickComboboxOption', String(args.value ?? ''), args.matchBy ?? null, ...(allowSensitive ? [{ allowSensitive: true }] : [])], sharedId, request);
                 if (asyncPick && typeof asyncPick === 'object' && asyncPick.ok === true) {
                   setRes = asyncPick;
                 } else {
@@ -5371,7 +5376,8 @@ export class BidiBrowserLane {
           let typedViaPaste = false;
           // W7-RT-04: On multiline contenteditable typing, try zero-clipboard synthetic paste first to avoid chat Enter-submit.
           if (normalizedText.includes('\n') && focusedInfo.isContentEditable && focusedInfo.node?.sharedId) {
-            const pasted = await this.call(tab, domElement, ['pastePlainText', normalizedText], focusedInfo.node.sharedId, request).catch(() => null);
+            const allowSensitive = !isPrivacyCurtainEnabled(this.env);
+            const pasted = await this.call(tab, domElement, ['pastePlainText', normalizedText, null, ...(allowSensitive ? [{ allowSensitive: true }] : [])], focusedInfo.node.sharedId, request).catch(() => null);
             if (pasted?.consumed === true) typedViaPaste = true;
           }
           if (!typedViaPaste) {

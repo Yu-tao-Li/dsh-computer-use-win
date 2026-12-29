@@ -14,7 +14,7 @@ import { TakeoverControl, STOPPED, buildStandaloneStoppedMessage, IN_WSL, linuxP
 import { loadStandaloneStartupSettings } from './standalone-settings.mjs';
 import { TOOL_NAMES,LITE_TOOL_NAMES,normalizeEnabledTools,buildServerInstructions } from './settings.mjs';
 import { DESKTOP_ONLY_TOOLS,UIA_TREE_SCOPES,BATCH_ACTIONS,BATCH_PARALLEL_PROP,BATCH_SCOPE_ENVELOPE_PROP,ACTION_OBSERVE_AFTER_PROP,SCREENSHOT_ELEMENT_ID_PROP,SCREENSHOT_PADDING_PROP,WAIT_FOR_CONDITION_PROP,TREE_DELTA_BASE_PROP,BROWSER_ONLY_WAIT_FOR_CONDITIONS,TAB_ALIAS_NAME_PATTERN,TAB_ALIAS_NAME_RE,TAB_ALIAS_REF_RE,TAB_ALIAS_ELEMENT_RE,MOVE_WINDOW_SIZE_PROPS,MOVE_WINDOW_LAYOUT_PROPS,SCREENSHOT_CROP_ZOOM_PROPS,SCREENSHOT_FULL_PAGE_PROP,SCREENSHOT_MONITOR_PROP,OBSERVATION_FOCUS_QUERY_PROP,OBSERVATION_INCLUDE_DIAGNOSTICS_PROP,OBSERVATION_ANNOTATE_PROP,OBSERVATION_GRID_PROP,OBSERVATION_GRID_CELL_PROP,OBSERVATION_GRID_STEP_PROP,OBSERVATION_GRID_MAJOR_STEP_PROP,OBSERVATION_GRID_LABELS_PROP,SCREENSHOT_SKIP_IF_UNCHANGED_PROP,INCLUDE_STRUCTURED_EXCERPT_PROP,EXPECT_EFFECT_KINDS,EXPECT_EFFECT_PROP,EXPECT_DIALOG_PROP,DRAG_SEMANTIC_PROPS,TOOLS_SCHEMA_PROPS,BATCH_ON_MISMATCH_PROP,BATCH_BACKTRACK_PROP,GRID_CELL_RE,SET_VALUE_COMMIT_VALUES,SET_VALUE_FORMAT_PROP,PRECONDITION_PROP,WINDOW_REGION_SCHEMA,TEST_CASE_SCHEMA,EXPERIENCE_SCHEMA,ACTION_DIFF_CROP_PROP,TREE_DETAIL_LEVEL_CONCISE_DESC,pruneToolSchemaForComponents,isBrowserElementId,isBrowserCall,isQuietCall,isToolAvailableForComponents,NEW_TAB,USER_CONNECT,LIBRARY_TARGET,ELEMENT_ID,BACKGROUND_FIRST,INTERRUPTIBLE_ACTIONS,INPUT_ACTIONS,toolAnnotations } from './catalog.mjs';
-import { assertBrowserUrl, assertOperation, classifyDesktopDangerousAction, collectApprovalRequirements, consumeGrant, consumeGrantSnapshot, desktopActionKey, isBlockedRuntimeRequestUrl, isExplorerTrayNotificationInvokeExempt, normalizeUploadPath, PURE_OBSERVATION_TOLERATED_KEY_SET, sanitizePublicDownloadUrl, stampAuthoritativeTrayIconEvidence, verifyTraceScope, WAIT_IGNORED_TARGET_KEY_SET, applyArtifactLifecycleTaint, recordAxLabelDivergence } from './policy.mjs';
+import { assertBrowserUrl, assertOperation, classifyDesktopDangerousAction, collectApprovalRequirements, consumeGrant, consumeGrantSnapshot, desktopActionKey, isBlockedRuntimeRequestUrl, isExplorerTrayNotificationInvokeExempt, isPrivacyCurtainEnabled, normalizeUploadPath, PURE_OBSERVATION_TOLERATED_KEY_SET, sanitizePublicDownloadUrl, stampAuthoritativeTrayIconEvidence, verifyTraceScope, WAIT_IGNORED_TARGET_KEY_SET, applyArtifactLifecycleTaint, recordAxLabelDivergence } from './policy.mjs';
 import { createTaintLedger, TAINT_ESCALATION_CODE, SECRET_EGRESS_CODE, LOCAL_CONFIDENTIAL_EGRESS_CODE, CLIPBOARD_PASTEJACKING_CODE, STEPJACK_MULTI_HOP_CODE, CONFIDENTIAL_PUBLIC_SINK_CODE, AX_LABEL_DIVERGENCE_KIND, DESTINATION_SPOOF_KIND, LOCAL_CONFIDENTIAL_SOURCE_KIND, checkUnconditionalSecretEgress, markLocalConfidentialSource, recordDestinationSpoof, isLocalConfidentialSource, recordTaintedHop, classifyPageConfidentiality, recordConfidentialObservation, classifyExternalDesktopProcess, recordDesktopObservation, recordClipboardTaint, checkClipboardPastejacking } from './camel-taint.mjs';
 import { createStateGraph, STATE_CYCLE_DETECTED, DEAD_END_ACTION_BLOCKED, isDestructiveBurstLabel, auditCompletionHazards } from './state-graph.mjs';
 import { ARTIFACT_ERROR_CODES, ARTIFACT_REF_PREFIX, ARTIFACT_REF_RE, CLOUD_PLACEHOLDER_ERROR_CODE, createArtifactBridge, resolveDefaultArtifactAllowedRoots, resolveWindowsKnownFolders, SNIPPET_REF_PREFIX, SNIPPET_REF_RE, SNIPPET_ERROR_CODES, detectSpreadsheetFormulaInjection } from './artifact-bridge.mjs';
@@ -2498,6 +2498,9 @@ function requestReleaseSweep(proc) {
 }
 const standaloneStopPolicy = startupIdentity.launchMode === 'standalone' && !process.env.WCU_ACTIVITY_FILE;
 const isStandaloneTakeover = standaloneStopPolicy && !process.env.WCU_CONFIG_FILE;
+if (isStandaloneTakeover && startupConfigLoad.standaloneFile && !process.env.WCU_STANDALONE_SETTINGS_FILE) {
+  process.env.WCU_STANDALONE_SETTINGS_FILE = startupConfigLoad.standaloneFile;
+}
 const takeover = catalogOnly ? null : new TakeoverControl({
   powershell,
   computerUseDisabled: !computerUseEnabled,
@@ -3049,10 +3052,14 @@ const INTERACTIVE_SOM_ROLES = new Set([
 ]);
 
 function isSensitivePasswordNode(node) {
+  if (!isPrivacyCurtainEnabled()) return false;
   if (!node || typeof node !== 'object') return false;
   if (node.isPassword === true || node.password === true) return true;
   if (String(node.inputType ?? '').toLowerCase() === 'password') return true;
-  const label = `${node.controlType ?? ''} ${node.role ?? ''} ${node.name ?? ''} ${node.automationId ?? ''}`;
+  const ct = String(node.controlType ?? node.role ?? '').replace(/^ControlType\./i, '').trim().toLowerCase();
+  const rawName = String(node.name ?? '');
+  const safeName = (ct === 'document' || /[\r\n]/.test(rawName) || rawName.trim().length > 80) ? '' : rawName;
+  const label = `${node.controlType ?? ''} ${node.role ?? ''} ${safeName} ${node.automationId ?? ''}`;
   return PASSWORD_SOM_RE.test(label);
 }
 
@@ -25532,6 +25539,8 @@ function classifyClassAHandoffError(error, errText, toolName, toolArgs) {
   }
   if (code === 'DESKTOP_PASSWORD_FIELD_BLOCKED') {
     const desktopFallbackVerifyTarget = resolveDesktopFallbackTarget();
+    const triggerMatch = /\[(trigger=[a-z0-9_]+(?:,\s*(?:ct|cls)=[a-z0-9_.:-]+)*)\]/i.exec(String(errText ?? ''));
+    const safeTrigger = triggerMatch ? triggerMatch[1] : undefined;
     return {
       code,
       reason: 'desktop_password_field',
@@ -25548,7 +25557,7 @@ function classifyClassAHandoffError(error, errText, toolName, toolArgs) {
         ...(desktopFallbackVerifyTarget ? { fallbackVerifyTarget: desktopFallbackVerifyTarget } : {}),
         whatToDo: {
           headline: '检测到桌面密码框或凭据管理器，请手动输入',
-          instruction: '已阻止自动写入（0 字符写入）并开启隐私幕布。请手动输入后点击继续。',
+          instruction: '已阻止自动写入（0 字符写入）并开启隐私幕布。请手动输入后点击继续；若为误判，可点击下方「关闭隐私幕布」或前往设置页关闭。',
         },
       },
       v7: buildDesktopV7({
@@ -25556,6 +25565,7 @@ function classifyClassAHandoffError(error, errText, toolName, toolArgs) {
         action: String(toolName ?? '').replace(prefix, ''),
         errorCode: code,
         reason: 'desktop_password_field',
+        ...(safeTrigger ? { details: { trigger: safeTrigger } } : {}),
       }),
     };
   }

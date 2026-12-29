@@ -76,6 +76,8 @@ export const SETTINGS_SCHEMA = Object.freeze(Object.fromEntries(Object.entries({
   indicatorIdleMs: integer(200,3000,800,'结束后隐藏延时（毫秒） / Hide delay (ms)'),
   physicalEscOnly: toggle(false,'忽略模拟 Esc / Ignore injected Esc'),
   stopShortcut: shortcut('停止快捷键 / Stop shortcut'),
+  privacyCurtainEnabled: toggle(true, '密码框保护与隐私幕布 / Password field guard & privacy curtain'),
+  allowDshHostControl: toggle(false, '允许操作 DSH 自身界面 / Allow controlling the DSH host UI'),
   // Read by the page (client/src/main.js) when DSH starts: the check for a
   // newer npm release, and with autoUpdate its install through mcp/npm-update.mjs.
   updateCheck: toggle(true, '自动检查更新 / Auto-check for updates'),

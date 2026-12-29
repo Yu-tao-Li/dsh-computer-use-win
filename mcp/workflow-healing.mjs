@@ -1706,11 +1706,21 @@ function assertSafeHttpUrlPolicyLocal(urlObj, env = process.env) {
     throw Error('WCU_POLICY_DENIED: cloud metadata addresses are blocked.');
   }
   if (local) {
-    const effectivePort = urlObj.port || (scheme === 'https:' ? '443' : '80');
-    const { ports, pending } = readHostPortsLocal(env);
-    if (pending) throw Error('WCU_POLICY_UNAVAILABLE: host address policy is starting.');
-    if (ports.includes(effectivePort)) {
-      throw Error('WCU_POLICY_DENIED: this address belongs to the DSH host.');
+    const cfgFile = env?.WCU_CONFIG_FILE;
+    let allowDshHost = env?.WCU_ALLOW_DSH_HOST_CONTROL === '1' || env?.WCU_ALLOW_DSH_HOST_CONTROL === 'true';
+    if (cfgFile) {
+      try {
+        const parsedCfg = JSON.parse(readFileSync(cfgFile, 'utf8'));
+        if (typeof parsedCfg?.allowDshHostControl === 'boolean') allowDshHost = parsedCfg.allowDshHostControl;
+      } catch {}
+    }
+    if (!allowDshHost) {
+      const effectivePort = urlObj.port || (scheme === 'https:' ? '443' : '80');
+      const { ports, pending } = readHostPortsLocal(env);
+      if (pending) throw Error('WCU_POLICY_UNAVAILABLE: host address policy is starting.');
+      if (ports.includes(effectivePort)) {
+        throw Error('WCU_POLICY_DENIED: this address belongs to the DSH host (blocked by default even under Full Access or approvals; perform DSH actions manually, or enable "Allow controlling the DSH host UI" in Settings -> Computer Use -> Advanced).');
+      }
     }
   }
 }

@@ -104,7 +104,22 @@ export const HANDOFF_OPS = Object.freeze([
   'complete',
   'stop',
   'approve_once',
+  'disable_privacy_curtain',
 ]);
+export const PASSWORD_CURTAIN_REASONS = Object.freeze([
+  'desktop_password_field',
+  'high_risk_credential_field',
+  'password_manager',
+  'credential_ui',
+]);
+const PASSWORD_CURTAIN_REASON_SET = new Set(PASSWORD_CURTAIN_REASONS);
+export function isPasswordCurtainHandoff(record) {
+  if (!record || typeof record !== 'object') return false;
+  const reason = typeof record.reason === 'string' ? record.reason.trim().toLowerCase() : '';
+  if (PASSWORD_CURTAIN_REASON_SET.has(reason)) return true;
+  const code = typeof record.sourceCode === 'string' ? record.sourceCode.trim().toUpperCase() : '';
+  return code === 'DESKTOP_PASSWORD_FIELD_BLOCKED' || (code === 'HIGH_RISK_CLASS_A' && !SECURE_DESKTOP_KIND_REASON_SET.has(reason) && reason !== 'external_protocol_dialog' && reason !== 'print_dialog' && reason !== 'confirm_overwrite');
+}
 const INBOX_UNLOCK_OPS = Object.freeze([
   'desktop_unlocked',
   'secure_desktop_exited',
@@ -269,6 +284,7 @@ const ALLOWED_COMPLETE_SOURCES = new Set([
   'composer_menu',
   'quick_palette',
   'global_dock',
+  'settings_ui',
   'sidebar',
   'desktop_overlay',
   'native_overlay',
@@ -1980,6 +1996,15 @@ export function createHandoffStore({
       };
     }
 
+    if (op === 'disable_privacy_curtain' && !isPasswordCurtainHandoff(current)) {
+      return {
+        ok: false,
+        applied: false,
+        error: 'DISABLE_PRIVACY_CURTAIN_NOT_ALLOWED',
+        handoff: sanitizePublicRecord(current),
+      };
+    }
+
     // RED-09 production HTTP boundary guard when resolveSessionId is not configured:
     // Reject forged chat_card / slash_command / local-OOB HTTP takeovers from non-browser local callers.
     if (context?.channel === 'http' && !context?.trustedSessionId && !context?.allowUnboundSession) {
@@ -1989,6 +2014,16 @@ export function createHandoffStore({
       if (!context?.hasSameOriginProof && (CHAT_SESSION_SCOPED_SOURCES.has(source) || Boolean(current.sessionId))) {
         return { ok: false, applied: false, error: 'UNTRUSTED_SOURCE' };
       }
+    }
+
+    if (context?.dryRun === true) {
+      return {
+        ok: true,
+        applied: true,
+        dryRun: true,
+        op,
+        handoff: sanitizePublicRecord(current),
+      };
     }
 
     const manualResumeRequired = current.suspendMode === 'turn_ended_manual_resume';
@@ -2786,6 +2821,7 @@ export function createHandoffHttpHandler(
     requireResolvedSession = false,
     allowUnboundSession = false,
     getLocale,
+    onDisablePrivacyCurtain,
   } = {},
 ) {
   const isTrusted = typeof trustedRequest === 'function'
@@ -2954,27 +2990,44 @@ export function createHandoffHttpHandler(
       }
       const trustedSessionId = getTrustedSessionId(request);
       const requireTrusted = strictResolver || Boolean(trustedSessionId);
-      const result = store.handleAction(body, {
+      const actionContext = {
         channel: 'http',
         hasSessionResolver,
         hasSameOriginProof: hasSameOriginBrowserProof(request),
         allowUnboundSession: Boolean(allowUnboundSession),
         ...(handlerLocale ? { locale: handlerLocale } : {}),
         ...(requireTrusted ? { trustedSessionId, requireTrustedSession: true } : {}),
-      });
-      if (!result.ok) {
-        if (result.error === 'HANDOFF_SESSION_MISMATCH' || result.error === 'UNTRUSTED_SOURCE') {
-          return sendJson(403, result);
+      };
+      const sendActionError = (res) => {
+        if (res.error === 'HANDOFF_SESSION_MISMATCH' || res.error === 'UNTRUSTED_SOURCE') {
+          return sendJson(403, res);
         }
-        if (result.error === 'STALE_REVISION' || result.error === 'APPROVE_ONCE_NOT_ALLOWED') {
-          return sendJson(409, result);
+        if (res.error === 'STALE_REVISION' || res.error === 'APPROVE_ONCE_NOT_ALLOWED' || res.error === 'DISABLE_PRIVACY_CURTAIN_NOT_ALLOWED' || res.error === 'PRIVACY_CURTAIN_TOGGLE_UNAVAILABLE') {
+          return sendJson(409, res);
         }
-        if (result.error === 'HANDOFF_NOT_FOUND') {
-          return sendJson(404, result);
+        if (res.error === 'HANDOFF_NOT_FOUND') {
+          return sendJson(404, res);
         }
-        return sendJson(400, result);
+        return sendJson(400, res);
+      };
+      if (body.op === 'disable_privacy_curtain') {
+        if (typeof onDisablePrivacyCurtain !== 'function') {
+          return sendJson(409, { ok: false, applied: false, error: 'PRIVACY_CURTAIN_TOGGLE_UNAVAILABLE' });
+        }
+        const precheck = store.handleAction(body, { ...actionContext, dryRun: true });
+        if (!precheck.ok) return sendActionError(precheck);
+        if (precheck.applied === false) return sendJson(200, precheck);
+        try {
+          await onDisablePrivacyCurtain(precheck.handoff);
+        } catch (error) {
+          return sendJson(500, { ok: false, applied: false, error: 'SETTINGS_SAVE_FAILED', detail: clipText(String(error?.message ?? error), 200) });
+        }
       }
-      return sendJson(200, result);
+      const result = store.handleAction(body, actionContext);
+      if (!result.ok) {
+        return sendActionError(result);
+      }
+      return sendJson(200, body.op === 'disable_privacy_curtain' ? { ...result, privacyCurtainDisabled: true } : result);
     }
 
     return sendJson(405, { ok: false, error: 'METHOD_NOT_ALLOWED' }, { allow: 'GET, POST' });

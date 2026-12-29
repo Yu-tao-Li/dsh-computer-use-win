@@ -1911,6 +1911,7 @@ export function createHostHandoffRoute(
     trustedRequest: trust = defaultTrustedRequest,
     resolveSessionId = resolveHostRequestSessionId,
     requireSessionBinding = false,
+    onDisablePrivacyCurtain,
   } = {},
 ) {
   const boundHandler = createLazyRouteHandler(async () => {
@@ -1918,12 +1919,14 @@ export function createHostHandoffRoute(
     return createHandoffHttpHandler(handoffStore, {
       trustedRequest: trust,
       resolveSessionId,
+      onDisablePrivacyCurtain,
     });
   });
   const compatHandler = createLazyRouteHandler(async () => {
     const { createHandoffHttpHandler } = await loadHandoffStoreModule();
     return createHandoffHttpHandler(handoffStore, {
       trustedRequest: trust,
+      onDisablePrivacyCurtain,
     });
   });
   return async (request, response) => {
@@ -6674,7 +6677,7 @@ export function bridgeConfig(config = {}, runtime = {}) {
   const toolMode = settings.toolPreset === 'lazy' ? 'lazy' : settings.mode === 'lite' ? 'lite' : 'full';
   return {
     serverName: 'wincu', transport: 'stdio', command: process.execPath, args: [entry],
-    env: { ELECTRON_RUN_AS_NODE: '1', WCU_DSH_HOST: '1', ...(runtime.controlDir ? { WCU_CONTROL_DIR: runtime.controlDir } : {}), WCU_IMAGE_MODE: 'file', WCU_COMPUTER_USE_ENABLED: settings.computerUseEnabled?'1':'0', WCU_BROWSER_ENABLED: settings.browserEnabled?'1':'0', WCU_BROWSER_ATTACH_USER: settings.browserAttachUser?'1':'0', WCU_BROWSER_ATTACH_APP: settings.browserAttachApp, WCU_BROWSER_HEADLESS: settings.browserVisible?'0':'1', WCU_BROWSER_APP: settings.browserApp, ...(settings.browserApp === 'custom' && settings.browserPath ? { WCU_BROWSER_EXE: settings.browserPath } : {}), WCU_BROWSER_SIGNIN: settings.browserSignIn?'1':'0', WCU_BROWSER_SIGNIN_MODE: settings.browserSignInMode, WCU_BROWSER_SIGNIN_MATCH: settings.browserSignInMatch, WCU_BROWSER_SIGNIN_ISOLATION: settings.browserSignInIsolation, WCU_BROWSER_SIGNIN_SITES: JSON.stringify(settings.browserSignInSites), WCU_TOOL_MODE: toolMode, WCU_ENABLED_TOOLS: JSON.stringify(enabledToolsForSettings(settings)), WCU_SETTINGS_JSON: JSON.stringify(settings),
+    env: { ELECTRON_RUN_AS_NODE: '1', WCU_DSH_HOST: '1', ...(runtime.controlDir ? { WCU_CONTROL_DIR: runtime.controlDir } : {}), WCU_IMAGE_MODE: 'file', WCU_COMPUTER_USE_ENABLED: settings.computerUseEnabled?'1':'0', WCU_BROWSER_ENABLED: settings.browserEnabled?'1':'0', WCU_PRIVACY_CURTAIN_ENABLED: settings.privacyCurtainEnabled===false?'0':'1', WCU_ALLOW_DSH_HOST_CONTROL: settings.allowDshHostControl===true?'1':'0', WCU_BROWSER_ATTACH_USER: settings.browserAttachUser?'1':'0', WCU_BROWSER_ATTACH_APP: settings.browserAttachApp, WCU_BROWSER_HEADLESS: settings.browserVisible?'0':'1', WCU_BROWSER_APP: settings.browserApp, ...(settings.browserApp === 'custom' && settings.browserPath ? { WCU_BROWSER_EXE: settings.browserPath } : {}), WCU_BROWSER_SIGNIN: settings.browserSignIn?'1':'0', WCU_BROWSER_SIGNIN_MODE: settings.browserSignInMode, WCU_BROWSER_SIGNIN_MATCH: settings.browserSignInMatch, WCU_BROWSER_SIGNIN_ISOLATION: settings.browserSignInIsolation, WCU_BROWSER_SIGNIN_SITES: JSON.stringify(settings.browserSignInSites), WCU_TOOL_MODE: toolMode, WCU_ENABLED_TOOLS: JSON.stringify(enabledToolsForSettings(settings)), WCU_SETTINGS_JSON: JSON.stringify(settings),
       ...(runtime.backgroundFile && !isolated ? {WCU_BACKGROUND_FILE:runtime.backgroundFile} : {}),
       ...(process.env.DSH_HOME ? { DSH_HOME: process.env.DSH_HOME } : {}),
       ...(runtime.approvalSecret ? {WCU_APPROVAL_SECRET: runtime.approvalSecret,WCU_APPROVAL_LEDGER:runtime.approvalLedger, WCU_HOST_PID: String(process.pid),WCU_HOST_EXECUTABLE:process.execPath, WCU_HOST_PORTS: (runtime.hostPorts ?? []).join('|'), WCU_HOST_PORT_FILE:runtime.hostPortFile, WCU_USER_TABS_FILE:runtime.userTabsFile} : {}),
@@ -8284,6 +8287,17 @@ export async function apply(ctx, config) {
       const handoffHandler = createHostHandoffRoute(handoffStore, {
         trustedRequest: trustReq,
         resolveSessionId,
+        onDisablePrivacyCurtain: async () => {
+          if (typeof saveOverlayPatch !== 'function') throw Error('SETTINGS_UNAVAILABLE');
+          const next = normalizeSettings({ ...desired, privacyCurtainEnabled: false });
+          suppressingCurtainAutoLift = true;
+          try {
+            await saveOverlayPatch({ privacyCurtainEnabled: false });
+            await applySettings(next);
+          } finally {
+            suppressingCurtainAutoLift = false;
+          }
+        },
       });
       registerRoute(HANDOFF_ROUTE, handoffHandler);
       registerRoute(HANDOFF_STREAM_ROUTE, handoffHandler);
@@ -8993,6 +9007,7 @@ export async function apply(ctx, config) {
       return undefined;
     }
   };
+  runtime.getSettings = () => desired;
   installHostPolicy(ctx, runtime);
   // The MCP server polls these files until DSH has closed its connection, which
   // runs alongside this adapter's disposal, and its next write would recreate a
@@ -9153,6 +9168,7 @@ export async function apply(ctx, config) {
   atomicJson(runtime.configFile, desired);
   ctx.effect(() => () => { stopped = true; extensionHost.invalidate(); void closeBackground().catch(logError); });
   const isSelectedVm = ({ target, backend }) => desired.computerUseEnabled && desired.desktopTarget === 'hyperv' && desired.vmBackend === backend && vmTargetOf(desired) === target;
+  let suppressingCurtainAutoLift = false;
   const applySettings = (next, nextJson, reconnectOptions) => {
     const forceRestart = Boolean(reconnectOptions && typeof reconnectOptions === 'object' && reconnectOptions.forceRestart === true);
     const reconnectVm = reconnectOptions && typeof reconnectOptions === 'object' && ('target' in reconnectOptions || 'backend' in reconnectOptions)
@@ -9173,6 +9189,18 @@ export async function apply(ctx, config) {
         || prevDesired.desktopEngine !== nextSettings.desktopEngine;
       if (chatModeChanged) pinLiveTopLevelSessions();
       desired = nextSettings;
+      if (!suppressingCurtainAutoLift && prevDesired.privacyCurtainEnabled !== false && nextSettings.privacyCurtainEnabled === false) {
+        try {
+          const snap = handoffStore.getSnapshot();
+          const cur = snap?.current;
+          if (cur && snap?.privacyCurtain && ['desktop_password_field', 'high_risk_credential_field', 'password_manager', 'credential_ui'].includes(String(cur.reason ?? '').trim().toLowerCase())) {
+            handoffStore.handleAction(
+              { op: 'complete', handoffId: cur.handoffId, revision: cur.revision, source: 'settings_ui', ...(cur.sessionId ? { sessionId: cur.sessionId } : {}) },
+              { channel: 'internal', ...(cur.sessionId ? { trustedSessionId: cur.sessionId, requireTrustedSession: true } : {}) },
+            );
+          }
+        } catch {}
+      }
       if (!desired.computerUseEnabled || desired.desktopTarget === 'hyperv') runtime.buildTrust?.clear();
       desiredJson = json;
       desiredKey = toolSelectionKey(desired);

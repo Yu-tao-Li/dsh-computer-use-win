@@ -3208,18 +3208,24 @@ export function domElement(operation, value, matchBy, options) {
     return { focused: true, sensitive: Boolean(sens.sensitive), reason: sens.reason ?? null };
   }
   if (operation === 'pastePlainText') {
-    let sens;
-    try { sens = inspectElementSensitivityBidi(el); } catch { sens = { verified: false, sensitive: true }; }
-    if (!sens || sens.verified !== true || sens.sensitive === true) {
-      throw new Error(`HIGH_RISK_CLASS_A: ${sens?.reason || 'sensitive_target_unverified'}: sensitive credential, OTP, or payment field requires human input; no text was typed`);
+    const allowSensitive = Boolean(options && typeof options === 'object' && options.allowSensitive === true);
+    if (!allowSensitive) {
+      let sens;
+      try { sens = inspectElementSensitivityBidi(el); } catch { sens = { verified: false, sensitive: true }; }
+      if (!sens || sens.verified !== true || sens.sensitive === true) {
+        throw new Error(`HIGH_RISK_CLASS_A: ${sens?.reason || 'sensitive_target_unverified'}: sensitive credential, OTP, or payment field requires human input; no text was typed`);
+      }
     }
     return pastePlainTextBidi(el, String(value ?? ''));
   }
   if (operation === 'pickComboboxOption') {
-    let sens;
-    try { sens = inspectElementSensitivityBidi(el); } catch { sens = { verified: false, sensitive: true }; }
-    if (!sens || sens.verified !== true || sens.sensitive === true) {
-      throw new Error(`HIGH_RISK_CLASS_A: ${sens?.reason || 'sensitive_target_unverified'}: sensitive credential, OTP, or payment field requires human input; no value was written`);
+    const allowSensitive = Boolean(options && typeof options === 'object' && options.allowSensitive === true);
+    if (!allowSensitive) {
+      let sens;
+      try { sens = inspectElementSensitivityBidi(el); } catch { sens = { verified: false, sensitive: true }; }
+      if (!sens || sens.verified !== true || sens.sensitive === true) {
+        throw new Error(`HIGH_RISK_CLASS_A: ${sens?.reason || 'sensitive_target_unverified'}: sensitive credential, OTP, or payment field requires human input; no value was written`);
+      }
     }
     const boundDoc = el.ownerDocument ?? null;
     const boundDocId = ensureDocId(boundDoc || (typeof document !== 'undefined' ? document : null));
@@ -3253,16 +3259,19 @@ export function domElement(operation, value, matchBy, options) {
     return { before, after, atTop, atBottom, remainingY, scrollHeight, clientHeight };
   }
   if (operation !== 'set') throw new Error('BROWSER_BIDI_UNSUPPORTED: DOM operation ' + operation);
+  const allowSensitive = Boolean(options && typeof options === 'object' && options.allowSensitive === true);
   // Fail-closed sensitive target guard BEFORE any validation side effects, value mutation, or event dispatch.
-  let sensitivity;
-  try {
-    sensitivity = inspectElementSensitivityBidi(el);
-  } catch {
-    throw new Error('HIGH_RISK_CLASS_A: sensitive_target_unverified: unable to verify target sensitivity; human handoff required');
-  }
-  if (!sensitivity || sensitivity.verified !== true || sensitivity.sensitive === true) {
-    const reason = sensitivity?.reason || 'sensitive_target_unverified';
-    throw new Error(`HIGH_RISK_CLASS_A: ${reason}: sensitive credential, OTP, or payment field requires human input; no value was written`);
+  if (!allowSensitive) {
+    let sensitivity;
+    try {
+      sensitivity = inspectElementSensitivityBidi(el);
+    } catch {
+      throw new Error('HIGH_RISK_CLASS_A: sensitive_target_unverified: unable to verify target sensitivity; human handoff required');
+    }
+    if (!sensitivity || sensitivity.verified !== true || sensitivity.sensitive === true) {
+      const reason = sensitivity?.reason || 'sensitive_target_unverified';
+      throw new Error(`HIGH_RISK_CLASS_A: ${reason}: sensitive credential, OTP, or payment field requires human input; no value was written`);
+    }
   }
   const detailed = Boolean(options && typeof options === 'object' && options.detailed === true);
   const effectiveMatchBy = matchBy === null ? undefined : matchBy;
@@ -3555,13 +3564,16 @@ export function domInspectFocus() {
   };
 }
 
-export function domFocused() {
+export function domFocused(options) {
+  const allowSensitive = Boolean(options && typeof options === 'object' && options.allowSensitive === true);
   const info = domInspectFocus();
-  if (!info || info.verified !== true) {
-    throw new Error('HIGH_RISK_CLASS_A: sensitive_target_unverified: unable to verify focused element; human handoff required');
-  }
-  if (info.opaqueFrame || info.sensitive) {
-    throw new Error(`HIGH_RISK_CLASS_A: ${info.reason || 'high_risk_credential_field'}: sensitive credential, OTP, or payment field requires human input; no text was typed`);
+  if (!allowSensitive) {
+    if (!info || info.verified !== true) {
+      throw new Error('HIGH_RISK_CLASS_A: sensitive_target_unverified: unable to verify focused element; human handoff required');
+    }
+    if (info.opaqueFrame || info.sensitive) {
+      throw new Error(`HIGH_RISK_CLASS_A: ${info.reason || 'high_risk_credential_field'}: sensitive credential, OTP, or payment field requires human input; no text was typed`);
+    }
   }
   if (!info.connected || info.isBodyOrHtml || !info.node || !(info.isContentEditable || info.node.isContentEditable || /^(INPUT|TEXTAREA)$/.test(info.node.tagName) || ['textbox', 'searchbox', 'combobox'].includes(info.role || ''))) {
     throw new Error('BROWSER_NO_FOCUSED_FIELD: focus a text field first');

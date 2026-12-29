@@ -3036,6 +3036,7 @@ window.__ModuleLoader__.load({
       const [copied,setCopied]=React.useState(false);
       const [sendingResume,setSendingResume]=React.useState(false);
       const [localResumeKind,setLocalResumeKind]=React.useState('');
+      const [confirmDisableCurtain,setConfirmDisableCurtain]=React.useState(false);
       const cardRef=React.useRef(null);
       const snap=React.useSyncExternalStore(store.subscribe,store.getSnapshot,store.getSnapshot);
       const active=record??null;
@@ -3044,7 +3045,7 @@ window.__ModuleLoader__.load({
       const inlineTrackId=isInlineSource
         ?(active?.handoffId?String(active.handoffId):(manual?'__manual_resume__'+String(manual.handoffId||''):''))
         :'';
-      React.useEffect(()=>{setLocalResumeKind('');},[active?.handoffId,manual?.handoffId]);
+      React.useEffect(()=>{setLocalResumeKind('');setConfirmDisableCurtain(false);},[active?.handoffId,manual?.handoffId]);
       React.useEffect(()=>{
         if(!inlineTrackId)return undefined;
         const el=cardRef.current;
@@ -3156,11 +3157,12 @@ window.__ModuleLoader__.load({
       const dirtyCount=Array.isArray(active.dirtyEdits)?active.dirtyEdits.length:Number(active.dirtyWindowCount??active.dirtyEditCount??0);
       const run=async op=>{
         const res=await store.submitAction({op,handoffId:active.handoffId,revision:active.revision,source,sessionId:active.sessionId||undefined});
-        if(res?.ok&&(op==='complete'||op==='approve_once')&&res.data?.manualResumeRequired){
+        if(res?.ok&&(op==='complete'||op==='approve_once'||op==='disable_privacy_curtain')&&res.data?.manualResumeRequired){
           const resumePrompt=String(res.data.manualResumePrompt||'').trim()||t('handoffResumePromptText');
           await sendResumeToChat(resumePrompt,res.data.handoff?.handoffId??active.handoffId);
         }
       };
+      const canDisablePrivacyCurtain=active.privacyCurtain!==false&&['desktop_password_field','high_risk_credential_field','password_manager','credential_ui'].includes(String(active.reason||'').trim().toLowerCase());
       const kvSep=t('kvSep');
       const nonFocusBusy=snap.busy&&snap.busyOp!=='focus';
       const activeManualPrompt=String(active.manualResumePrompt||'').trim()||t('handoffResumePromptText');
@@ -3194,7 +3196,12 @@ window.__ModuleLoader__.load({
           h('button',{type:'button',disabled:snap.busy,'data-wincu-handoff-action':'focus',onClick:()=>{void run('focus');}},t(snap.busyOp==='focus'?'handoffBusyFocusing':'handoffBtnFocus')),
           h('button',{type:'button',disabled:nonFocusBusy||sendingResume,'data-primary':true,'data-wincu-handoff-action':'complete',onClick:()=>{void run('complete');}},t(snap.busyOp==='complete'?'handoffBusyCompleting':'handoffBtnComplete')),
           active.allowApproveOnce===true&&h('button',{type:'button',disabled:nonFocusBusy||sendingResume,'data-wincu-handoff-action':'approve_once',onClick:()=>{void run('approve_once');}},t('handoffBtnApproveOnce')),
+          canDisablePrivacyCurtain&&!confirmDisableCurtain&&h('button',{type:'button',disabled:nonFocusBusy||sendingResume,'data-wincu-handoff-action':'disable_privacy_curtain',onClick:()=>{setConfirmDisableCurtain(true);}},t(snap.busyOp==='disable_privacy_curtain'?'handoffBusyDisablingCurtain':'handoffBtnDisablePrivacyCurtain')),
           h('button',{type:'button',disabled:snap.busyOp==='stop','data-danger':true,'data-wincu-handoff-action':'stop',onClick:()=>{void run('stop');}},t(snap.busyOp==='stop'?'handoffBusyStopping':'handoffBtnStop'))),
+        canDisablePrivacyCurtain&&confirmDisableCurtain&&h('div',{className:'wcu-handoff-row','data-wincu-handoff-disable-confirm':true,...inlineConfirmContainerProps(()=>setConfirmDisableCurtain(false))},
+          h('span',null,t('handoffDisableCurtainConfirm')),' ',
+          h('button',{type:'button',className:'wcu-handoff-inline-btn','data-primary':true,'data-wincu-handoff-disable-confirm-yes':true,disabled:nonFocusBusy||sendingResume,onClick:()=>{setConfirmDisableCurtain(false);void run('disable_privacy_curtain');}},t('handoffDisableCurtainYes')),' ',
+          h('button',{type:'button',className:'wcu-handoff-inline-btn','data-wincu-handoff-disable-confirm-no':true,autoFocus:true,onClick:()=>setConfirmDisableCurtain(false)},t('handoffDisableCurtainCancel'))),
         h('div',{className:'wcu-handoff-note'},t(active.allowApproveOnce===true?'handoffApproveOnceNote':'handoffNoReplayNote')),
         snap.error&&snap.error!=='STALE_REVISION'&&(friendlyError
           ?h('div',{className:'wcu-handoff-error-box',role:'status','data-wincu-handoff-error':friendlyError.code,title:friendlyError.code},
@@ -7523,6 +7530,15 @@ window.__ModuleLoader__.load({
                   :visionResult&&visionResult.every(line=>line.tone==='success')?h('span',{role:'status','data-tone':'success','data-wincu-vision-result':'ready'},t('visionReady')):null,
               visionResult&&!visionInVm&&h('ul',{className:'wcu-check','data-wincu-vision-lines':true},...visionResult.map((line,i)=>h('li',{key:i,'data-check':line.tone,title:line.title||undefined},line.text)))),
             h(VisionSetup,{t})),
+          (supportsSetting('privacyCurtainEnabled')||supportsSetting('allowDshHostControl'))&&h('div',{className:'wcu-fields','data-wincu-safety-overrides':true,style:{marginTop:'12px',paddingTop:'12px',borderTop:'1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2))'}},
+            supportsSetting('privacyCurtainEnabled')&&field(
+              title(t('privacyCurtainEnabled'),'privacyCurtainEnabledHint',{htmlFor:idPrefix+'-privacyCurtainEnabled'}),
+              toggle('privacyCurtainEnabled','privacyCurtainEnabled',false)),
+            supportsSetting('privacyCurtainEnabled')&&view.privacyCurtainEnabled===false&&h('p',{role:'status',className:'wcu-signin-alert','data-tone':'warn','data-wincu-privacy-curtain-off':true},t('privacyCurtainOffWarn')),
+            supportsSetting('allowDshHostControl')&&field(
+              title(t('allowDshHostControl'),'allowDshHostControlHint',{htmlFor:idPrefix+'-allowDshHostControl'}),
+              toggle('allowDshHostControl','allowDshHostControl',false)),
+            supportsSetting('allowDshHostControl')&&view.allowDshHostControl===true&&h('p',{role:'status',className:'wcu-signin-alert','data-tone':'warn','data-wincu-dsh-host-control-on':true},t('allowDshHostControlOnWarn'))),
           h(BuildFolders,{key:buildReset+'-'+buildLocal,t,disabled:desktopDisabled||visionInVm,local:buildLocal,onRules:setHasBuildFolders}))),
         // Standalone opt-in card at the bottom for configuring other AI clients.
         h(OtherHarnessesSetup,{t,narrow,idPrefix}),

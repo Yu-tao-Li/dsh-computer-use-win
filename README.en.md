@@ -241,8 +241,9 @@ Changes in **Settings → Computer Use** (or `wcu-settings web --harness <id>`) 
 - **Stop anytime:** Press `Esc` during takeover to halt immediately; **physical corner failsafe** is also enabled by default (parking the cursor in the top-left corner for 500 ms blocks foreground physical input until moved away).
 - **Ignore injected Esc** (`physicalEscOnly`, off by default): When enabled under **More options** in the takeover settings, Esc events marked as injected by Windows no longer trigger a stop. Some remote keyboards send these events, so set and test another stop shortcut before remote use.
 - **Human handoff & Privacy Curtain:** Login, QR, and CAPTCHA waits detach from 90 s timeouts and pause reads/captures; resume via **Done, continue** or `/wincu resume` with read-only re-verification before writing again.
-- **Restrictions active even under Full Access** (see [computeruse.win/security](https://computeruse.win/security/) and [Safety](docs/wiki/safety.md)):
-  - **Password/OTP human takeover** across both browser and desktop;
+- **Restrictions active by default even under Full Access** (see [computeruse.win/security](https://computeruse.win/security/) and [Safety](docs/wiki/safety.md)):
+  - **Password/OTP human takeover & Privacy Curtain:** password and OTP fields across browser and desktop are blocked pre-dispatch by default; users can persistently turn this off under **Settings → Computer Use → Advanced → Password guard & privacy curtain** (or via **Disable privacy curtain** on a password-curtain card) and re-enable anytime;
+  - **DSH host self-protection:** DSH local Web ports and host windows are blocked by default even under Full Access or approvals; if you need to automate or verify the DSH UI itself, manually enable **Allow controlling DSH host UI** under **Settings → Computer Use → Advanced** (persisted);
   - **Desktop `hardGate`:** denies `Ctrl+Alt+Delete` and NTFS ADS; requires explicit approval for Downloads/Temp executables, admin shells, `Shift+Delete`, unsaved `Alt+F4`, and destructive terminal commands;
   - **Taint isolation, memory write approval & secret-egress blocking:** CaMeL cross-origin/multi-hop taint, same-origin confidential sinks, `batch.scopeEnvelope`, tainted saves (`WCU_MEMORY_WRITE_APPROVAL`), secret-egress checks, and desktop OCR / terminal pastejacking guards;
   - **Browser-side confirmations:** Extension `0.2.0+` access prompts, Class B 6-factor cards (with pre-checked checkbox warnings), and persistent debugging-bar Cancel lock.
@@ -582,8 +583,9 @@ wcu-settings check-update
 - **随时急停**：键鼠接管期间按 `Esc` 立即中止；默认启用**物理角落急停**（光标停靠屏幕左上角 500 ms 阻断前台物理键鼠输入，移出自动恢复）。
 - **忽略模拟 Esc**（`physicalEscOnly`，默认关闭）：在接管设置的“更多选项”中开启后，Windows 标记为模拟输入的 Esc 不再触发急停。部分远程桌面也会使用这类输入，请先设置并测试其他停止快捷键。
 - **人工交接与隐私幕布**：登录、扫码或验证码等待不触发 90 秒工具超时，期间暂停截屏与页面读取；手动完成后点击 **我已完成，继续** 或运行 `/wincu resume`，经只读核对后恢复写入。
-- **完全权限（Full Access）下仍生效的安全限制**（详见官网[安全模型](https://computeruse.win/zh/security/)与[安全说明](docs/wiki/safety.md)）：
-  - **密码/OTP 人工盲接管**：网页与桌面密码框、验证码框在派发前直接拦截并转交人工；
+- **完全权限（Full Access）下仍默认生效的安全限制**（详见官网[安全模型](https://computeruse.win/zh/security/)与[安全说明](docs/wiki/safety.md)）：
+  - **密码/OTP 人工盲接管与隐私幕布**：网页与桌面密码框、验证码框默认在派发前直接拦截并转交人工；若需在可控环境关闭或遇冷门软件误判，可在 **设置 → 电脑操控 → 高级 → 密码框保护与隐私幕布**（或隐私幕布弹窗上的 **关闭隐私幕布**）持久关闭，随时可重新开启；
+  - **DSH 宿主自身保护**：DSH 本地 Web 地址与宿主窗口默认硬拒绝（Full Access 与普通审批均不豁免）；若需调试验收 DSH 自身界面，可在 **设置 → 电脑操控 → 高级 → 允许操作 DSH 自身界面** 手动持久开启；
   - **桌面高危 `hardGate`**：拒绝 `Ctrl+Alt+Delete` 与 NTFS ADS 启动；对下载/临时目录可执行程序、管理宿主、`Shift+Delete`、未保存窗口 `Alt+F4` 与破坏性终端命令强制确认；
   - **污点隔离、记忆审批与密钥外流拦截**：CaMeL 跨源/多跳污点、同源机密流向公开页、`batch.scopeEnvelope`、受污染会话写入经验或工作流（`WCU_MEMORY_WRITE_APPROVAL`）、密钥外流及桌面 OCR / 终端粘贴劫持均触发拦截；
   - **浏览器侧确认**：扩展 `0.2.0+` 权限审批、B 类 6 因子确认（含预选复选框提示）与调试栏点击取消后的持久锁不受完全权限豁免。
