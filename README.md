@@ -1,4 +1,4 @@
-### 简体中文 · [English](#english)
+### <a name="zh-top"></a>简体中文 · [English](#en-top)
 
 <div align="center">
   <img src="assets/market/icon-180.png" alt="Computer Use Win logo" width="84" height="84">
@@ -64,7 +64,7 @@
   <img alt="使用流程图。第 1 步：右键托盘图标打开 DSH 终端运行安装命令，退出并重开 DSH Desktop。推荐安装 Edge 或 Chrome 配套浏览器扩展，没有已连上的本地浏览器时自动改用 DSH 专用浏览器。第 2 步：在对话里布置任务，实时查看任务清单，结束后查看步骤汇总和截图。第 3 步：网页优先在已连上的本地浏览器操作，未连上时改用蓝框 DSH 专用浏览器，不动鼠标不抢前台。桌面程序优先后台执行，需借用键鼠时边缘发亮并显示提示条与 DSH 光标，按 Esc 立即停止。思考与操作浮窗实时展示进度且鼠标穿透。下方展示了观察、定位、执行、确认四步循环。" src="assets/diagrams/how-it-works-zh-light.png">
 </picture>
 
-**目录**：[1 快速开始](#1-快速开始)（[其他 AI 客户端](#13-在其他-ai-客户端多-harness中使用)）· [2 界面预览](#2-界面预览) · [3 核心能力](#3-核心能力一览) · [4 工作原理](#4-工作原理) · [5 常用设置](#5-常用设置) · [6 典型用法](#6-典型用法) · [7 工具与浏览器](#7-工具与浏览器) · [8 常见问题与隐私](#8-常见问题与隐私) · [9 文档与开发](#9-文档与开发) · [English](#english)
+**目录**：[1 快速开始](#1-快速开始)（[其他 AI 客户端](#13-在其他-ai-客户端多-harness中使用)）· [2 界面预览](#2-界面预览) · [3 核心能力](#3-核心能力一览) · [4 工作原理](#4-工作原理) · [5 常用设置](#5-常用设置) · [6 典型用法](#6-典型用法) · [7 工具与浏览器](#7-工具与浏览器) · [8 常见问题与隐私](#8-常见问题与隐私) · [9 文档与开发](#9-文档与开发) · [English](#en-top)
 
 ### 1. 快速开始
 
@@ -335,29 +335,52 @@ wcu-settings check-update
 
 MIT 许可，基于 [cgissing/windows-computer-use](https://github.com/cgissing/windows-computer-use) 衍生；开源项目、社区插件与学术研究致谢见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 
-[官网 computeruse.win](https://computeruse.win) · [插件市场](https://awesome-dsh-plugin.com) · [发布记录](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · [反馈问题](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues) · [返回中文顶部 ↑](#简体中文)
+[官网 computeruse.win](https://computeruse.win) · [插件市场](https://awesome-dsh-plugin.com) · [发布记录](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · [反馈问题](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues) · [返回中文顶部 ↑](#zh-top)
 
 ---
 
-## English
+### <a name="en-top"></a>[简体中文](#zh-top) · English
 
-### AI gets to work. You keep going.
+<div align="center">
+  <img src="assets/market/icon-180.png" alt="Computer Use Win logo" width="84" height="84">
 
-Smooth Windows desktop & browser control — for **DeepSeek Harness**, Antigravity, OpenClaw, and more AI clients.
+  <h1>Computer Use Win</h1>
 
-🌐 **Official Website: [computeruse.win](https://computeruse.win/)** — [Quick Start](https://computeruse.win/start/) · [Integrations](https://computeruse.win/integrations/) · [Online Docs](https://computeruse.win/docs/)
+  <h3>AI gets to work. You keep going.</h3>
 
-🧩 **Browser Connector `0.2.1` (Recommended)**
+  <p>
+    Smooth Windows desktop &amp; browser control — for <b>DeepSeek Harness</b>, Antigravity, OpenClaw, and more AI clients
+  </p>
 
-<p>
-  <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-en-light.png"><img alt="Microsoft Edge Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-edge-en-light.png" width="168" height="44"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-en-light.png"><img alt="Chrome Web Store — Computer Use Win Browser Connector" src="assets/diagrams/store-chrome-en-light.png" width="197" height="44"></picture></a>&nbsp;&nbsp;<a href="https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-en-light.png"><img alt="Firefox Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-firefox-en-light.png" width="179" height="44"></picture></a>
-</p>
+  <p>
+    <a href="https://www.npmjs.com/package/dsh-computer-use-win"><img alt="npm" src="https://img.shields.io/npm/v/dsh-computer-use-win?label=npm&color=blue"></a>
+    <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+    <img alt="Windows" src="https://img.shields.io/badge/platform-Windows-0078D6">
+    <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-green"></a>
+  </p>
 
-<table>
-  <tr>
-    <td align="center">A <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win"><b>Star ⭐</b></a> keeps the updates coming — it means a lot! <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new"><b>Open an issue</b></a>: <b>you make the wish, I’ll make it happen!</b></td>
-  </tr>
-</table>
+  <p>
+    <a href="#1-quick-start"><b>Quick Start</b></a> ·
+    🌐 <a href="https://computeruse.win/"><b>computeruse.win</b></a> ·
+    <a href="https://computeruse.win/integrations/">Integrations</a> ·
+    <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki#english">Wiki</a> ·
+    <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/releases">Releases</a>
+  </p>
+
+  <p>
+    🧩 <b>Browser Connector <code>0.2.1</code> (Recommended)</b>
+  </p>
+
+  <p>
+    <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-en-light.png"><img alt="Microsoft Edge Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-edge-en-light.png" width="168" height="44"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-en-light.png"><img alt="Chrome Web Store — Computer Use Win Browser Connector" src="assets/diagrams/store-chrome-en-light.png" width="197" height="44"></picture></a>&nbsp;&nbsp;<a href="https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-en-light.png"><img alt="Firefox Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-firefox-en-light.png" width="179" height="44"></picture></a>
+  </p>
+
+  <table>
+    <tr>
+      <td align="center">A <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win"><b>Star ⭐</b></a> keeps the updates coming — it means a lot! <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new"><b>Open an issue</b></a>: <b>you make the wish, I’ll make it happen!</b></td>
+    </tr>
+  </table>
+</div>
 
 <details>
 <summary><b>What’s new in <code>v0.7.3</code></b>: Desktop batch &amp; trusted build folders · HDR tone-mapped capture · tray/QQ/non-default Firefox fixes · extension <code>0.2.1</code> tab status (<a href="CHANGELOG.md">Changelog</a>)</summary>
@@ -369,6 +392,10 @@ Smooth Windows desktop & browser control — for **DeepSeek Harness**, Antigravi
 
 </details>
 
+---
+
+## English
+
 An open-source Windows desktop and browser MCP server for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) and **multiple Windows AI clients** (website: [computeruse.win](https://computeruse.win/)). **Web tasks run in your signed-in Edge, Chrome, or Firefox first, desktop tasks default to Low disruption in the background, and Computer Use Win supports cross-lane Desktop ↔ Browser workflows, human handoffs, and workflow replay.**
 
 **Multiple AI clients · Browser Connector `0.2.1` · Desktop ↔ Browser synergy · Human handoffs · Tiered safety approvals**
@@ -378,7 +405,7 @@ An open-source Windows desktop and browser MCP server for [DeepSeek Harness](htt
   <img alt="How it works. Step 1: right-click the tray icon, open DSH Terminal, run the install command, then quit and reopen DSH Desktop; installing the companion Edge or Chrome browser extension is recommended, falling back to the dedicated DSH browser when no local browser is connected. Step 2: ask in a conversation, watch the live task list, and expand Steps and screenshots in the turn summary afterwards. Step 3: web pages run in your connected browser first or fall back to the blue-framed DSH browser without hijacking your mouse; desktop apps run in the background where possible and show glowing edges, a theme-aware banner and the DSH pointer when input is needed, with Esc stopping the turn immediately; the progress overlay shows live progress while letting clicks pass through. Below is the Look, Locate, Act, Confirm loop." src="assets/diagrams/how-it-works-en-light.png">
 </picture>
 
-**Contents:** [1 Quick start](#1-quick-start) ([Other AI Harnesses](#13-using-with-other-ai-harnesses)) · [2 Interface tour](#2-interface-tour) · [3 Capabilities](#3-capabilities-at-a-glance) · [4 How it works](#4-how-it-works) · [5 Key settings](#5-key-settings) · [6 Common workflows](#6-common-workflows) · [7 Tools & browser](#7-tools-and-browser-lane) · [8 FAQ & privacy](#8-faq-and-privacy) · [9 Docs & development](#9-docs-and-development) · [简体中文](#简体中文)
+**Contents:** [1 Quick start](#1-quick-start) ([Other AI Harnesses](#13-using-with-other-ai-harnesses)) · [2 Interface tour](#2-interface-tour) · [3 Capabilities](#3-capabilities-at-a-glance) · [4 How it works](#4-how-it-works) · [5 Key settings](#5-key-settings) · [6 Common workflows](#6-common-workflows) · [7 Tools & browser](#7-tools-and-browser-lane) · [8 FAQ & privacy](#8-faq-and-privacy) · [9 Docs & development](#9-docs-and-development) · [简体中文](#zh-top)
 
 ### 1. Quick start
 
@@ -649,7 +676,7 @@ Pass `browserTab` to use the same tools on web pages. **Routing order:** your co
 
 MIT License. Derived from [cgissing/windows-computer-use](https://github.com/cgissing/windows-computer-use). Acknowledgments for open-source projects, community plugins, and academic research live in [THIRD_PARTY.md](THIRD_PARTY.md).
 
-[Website (computeruse.win)](https://computeruse.win/) · [Plugin Market](https://awesome-dsh-plugin.com) · [Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · [Issues](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues) · [Back to top ↑](#english)
+[Website (computeruse.win)](https://computeruse.win/) · [Plugin Market](https://awesome-dsh-plugin.com) · [Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · [Issues](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues) · [Back to top ↑](#en-top)
 
 ---
 
