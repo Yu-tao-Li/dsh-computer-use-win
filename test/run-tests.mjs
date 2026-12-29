@@ -72,6 +72,7 @@ const suites = [
   ['clipboard-delayed',powershell,['-NoProfile','-STA','-File','test/clipboard-delayed.ps1']],
   ['browser-policy',process.execPath,['test/browser-policy.mjs']],
   ['source-encoding', process.execPath, ['test/source-encoding.mjs']],
+  ['ci-shards-contract', process.execPath, ['test/ci-shards-contract.mjs']],
   ['tool-context', process.execPath, ['test/tool-context.mjs']],
   ['lazy-tools', process.execPath, ['test/lazy-tools.mjs']],
   ['client-settings-contract', process.execPath, ['test/client-settings-contract.mjs']],
@@ -339,7 +340,7 @@ if (spec !== undefined) {
   const [index, count] = spec.split('/').map(Number);
   const hostSuite = process.env.WCU_HOST_SUITE;
   if (hostSuite && !suites.some(([name]) => name === hostSuite)) throw new Error('Unknown WCU_HOST_SUITE');
-  const bin = planShards(suites.filter(([name]) => name !== hostSuite), count)[index - 1];
+  const bin = planShards(suites.filter(([name]) => name !== hostSuite), count, powershell)[index - 1];
   if (!bin?.tasks.length) throw new Error('Invalid or empty shard ' + spec);
   tasks = bin.tasks;
   console.error('Shard ' + spec + ': ' + tasks.length + ' tasks, estimated ' + bin.seconds + 's including post-tests');
