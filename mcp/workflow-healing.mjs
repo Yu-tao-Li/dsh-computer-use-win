@@ -1706,11 +1706,11 @@ function assertSafeHttpUrlPolicyLocal(urlObj, env = process.env) {
     throw Error('WCU_POLICY_DENIED: cloud metadata addresses are blocked.');
   }
   if (local) {
-    const cfgFile = env?.WCU_CONFIG_FILE;
+    const cfgFile = env?.WCU_CONFIG_FILE || env?.WCU_STANDALONE_SETTINGS_FILE;
     let allowDshHost = env?.WCU_ALLOW_DSH_HOST_CONTROL === '1' || env?.WCU_ALLOW_DSH_HOST_CONTROL === 'true';
     if (cfgFile) {
       try {
-        const parsedCfg = JSON.parse(readFileSync(cfgFile, 'utf8'));
+        const parsedCfg = JSON.parse(readFileSync(cfgFile, 'utf8').replace(/^\uFEFF/, ''));
         if (typeof parsedCfg?.allowDshHostControl === 'boolean') allowDshHost = parsedCfg.allowDshHostControl;
       } catch {}
     }

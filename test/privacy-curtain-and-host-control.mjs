@@ -26,7 +26,7 @@ import {
   isPasswordCurtainHandoff,
 } from '../mcp/handoff-store.mjs';
 import { TakeoverControl } from '../mcp/takeover.mjs';
-import { domElement } from '../mcp/browser-bidi-dom.mjs';
+import { domElement, domFocused } from '../mcp/browser-bidi-dom.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wcu-priv-host-test-'));
@@ -247,6 +247,42 @@ try {
     assert.equal(fakePasswordEl.value, 'demo', 'BiDi domElement must write password value when allowSensitive is true');
     assert.equal(allowedSet.sensitive, true, 'BiDi domElement should still mark password field sensitive');
     assert.equal(allowedSet.value, null, 'BiDi domElement should still avoid echoing raw password value in logs');
+
+    // P1-1 regression: unverified / broken elements MUST still fail-closed even when allowSensitive: true
+    const brokenEl = {
+      tagName: 'INPUT',
+      type: 'text',
+      isConnected: true,
+      matches() { return false; },
+      closest() { return null; },
+      hasAttribute() { return false; },
+      getAttribute() { throw new Error('DOM_PROBE_ERROR'); },
+    };
+    assert.throws(
+      () => domElement.call(brokenEl, 'set', 'demo', null, { detailed: true, allowSensitive: true }),
+      /HIGH_RISK_CLASS_A: sensitive_target_unverified/,
+      'BiDi domElement must stay fail-closed on unverified targets even with allowSensitive: true',
+    );
+    // P1-1 regression: domFocused must still fail-closed on opaque cross-origin iframe even with allowSensitive: true
+    globalThis.document.activeElement = { tagName: 'IFRAME', nodeType: 1, isConnected: true, get contentDocument() { throw new Error('SecurityError'); } };
+    assert.throws(
+      () => domFocused({ allowSensitive: true }),
+      /HIGH_RISK_CLASS_A/,
+      'BiDi domFocused must stay fail-closed on opaque cross-origin iframes even with allowSensitive: true',
+    );
+    // P1-1 regression: domFocused allows verified password field when allowSensitive: true
+    globalThis.document.activeElement = fakePasswordEl;
+    assert.equal(domFocused({ allowSensitive: true }), fakePasswordEl);
+    assert.throws(() => domFocused(), /HIGH_RISK_CLASS_A/, 'BiDi domFocused must block password field by default');
+
+    // P3-1 + P2-6 regression: UTF-8 BOM in config/standalone file must still hot-read cleanly in policy & workflow-healing
+    const bomCfgFile = path.join(tmpRoot, 'bom-settings.json');
+    fs.writeFileSync(bomCfgFile, '\uFEFF' + JSON.stringify({ privacyCurtainEnabled: false, allowDshHostControl: true }), 'utf8');
+    const bomEnv = { ...process.env, WCU_CONFIG_FILE: '', WCU_STANDALONE_SETTINGS_FILE: bomCfgFile, WCU_HOST_PORT_FILE: hostPortFile };
+    assert.equal(isPrivacyCurtainEnabled(bomEnv), false, 'BOM-prefixed config must hot-read privacyCurtainEnabled=false');
+    assert.equal(isDshHostControlAllowed(bomEnv), true, 'BOM-prefixed config must hot-read allowDshHostControl=true');
+    const bomHealed = assembleSafeQueryUrl({ urlTemplate: 'http://127.0.0.1:43210/api' }, {}, { env: bomEnv });
+    assert.equal(bomHealed, 'http://127.0.0.1:43210/api');
   } finally {
     if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
     if (prevEvent === undefined) delete globalThis.Event; else globalThis.Event = prevEvent;
@@ -290,16 +326,28 @@ try {
   assert.equal(isPasswordCurtainHandoff({ reason: 'high_risk_credential_field', privacyCurtain: true }), true);
   assert.equal(isPasswordCurtainHandoff({ reason: 'secure_desktop', privacyCurtain: true }), false);
   assert.equal(isPasswordCurtainHandoff({ reason: 'uac_prompt', privacyCurtain: true }), false);
+  assert.equal(isPasswordCurtainHandoff({ reason: 'high_risk_payment_field', sourceCode: 'HIGH_RISK_CLASS_A', privacyCurtain: true }), false, 'Non-password Class A reasons must NOT match isPasswordCurtainHandoff');
+  assert.equal(isPasswordCurtainHandoff({ reason: 'beforeunload_dialog', sourceCode: 'HIGH_RISK_CLASS_A', privacyCurtain: true }), false);
 
   const store = createHandoffStore({ controlDir: tmpRoot });
   let disabledCalls = 0;
+  let rollbackCalls = 0;
   let shouldFailSave = false;
+  let raceHook = null;
   const handler = createHandoffHttpHandler(store, {
     trustedRequest: () => true,
     allowUnboundSession: true,
     onDisablePrivacyCurtain: async () => {
       disabledCalls += 1;
+      if (typeof raceHook === 'function') {
+        const fn = raceHook;
+        raceHook = null;
+        fn();
+      }
       if (shouldFailSave) throw new Error('disk read-only');
+    },
+    onRollbackPrivacyCurtain: async () => {
+      rollbackCalls += 1;
     },
   });
 
@@ -350,17 +398,38 @@ try {
   assert.equal(failRes.json().body.error, 'SETTINGS_SAVE_FAILED');
   assert.equal(store.getSnapshot().privacyCurtain, true, 'Failed settings save must keep privacy curtain active');
 
-  // 6d. Happy path: persists setting, clears curtain, marks privacyCurtainDisabled: true
+  // 6c-race. P2-1 regression: if another request mutates the handoff during await onDisablePrivacyCurtain,
+  // authoritative handleAction fails with 409 STALE_REVISION and MUST invoke onRollbackPrivacyCurtain.
   shouldFailSave = false;
-  const okRes = makeMockRes();
+  raceHook = () => {
+    store.requestHandoff({
+      sessionId: 'sess-1',
+      reason: 'desktop_password_field',
+      privacyCurtain: true,
+      sourceCode: 'DESKTOP_PASSWORD_FIELD_BLOCKED',
+    });
+  };
+  const raceRes = makeMockRes();
   await handler(
     makeMockReq({ body: { op: 'disable_privacy_curtain', handoffId: pwdRec.handoffId, revision: pwdRec.revision, source: 'global_dock', sessionId: 'sess-1' } }),
+    raceRes,
+  );
+  assert.equal(raceRes.json().statusCode, 404, 'Concurrent handoff replacement during await must reject with 404');
+  assert.equal(raceRes.json().body.error, 'HANDOFF_NOT_FOUND');
+  assert.equal(rollbackCalls, 1, 'Concurrent handoff conflict after save MUST invoke onRollbackPrivacyCurtain');
+
+  // 6d. Happy path: persists setting, clears curtain, marks privacyCurtainDisabled: true
+  const latestSnap = store.getSnapshot();
+  const okRes = makeMockRes();
+  await handler(
+    makeMockReq({ body: { op: 'disable_privacy_curtain', handoffId: latestSnap.current.handoffId, revision: latestSnap.revision, source: 'global_dock', sessionId: 'sess-1' } }),
     okRes,
   );
   assert.equal(okRes.json().statusCode, 200);
   assert.equal(okRes.json().body.ok, true);
   assert.equal(okRes.json().body.applied, true);
   assert.equal(okRes.json().body.privacyCurtainDisabled, true);
+  assert.equal(rollbackCalls, 1, 'Happy path must not trigger rollback');
   assert.equal(store.getSnapshot().privacyCurtain, false, 'Privacy curtain must be lifted after disable_privacy_curtain');
 
   // 7. Real cross-process Windows UIA regression for #272 (eNSP-style multiline RichTextBox/TextBox) & #271 (Assert-InputProcess)

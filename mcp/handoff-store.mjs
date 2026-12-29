@@ -117,8 +117,9 @@ export function isPasswordCurtainHandoff(record) {
   if (!record || typeof record !== 'object') return false;
   const reason = typeof record.reason === 'string' ? record.reason.trim().toLowerCase() : '';
   if (PASSWORD_CURTAIN_REASON_SET.has(reason)) return true;
+  if (reason) return false;
   const code = typeof record.sourceCode === 'string' ? record.sourceCode.trim().toUpperCase() : '';
-  return code === 'DESKTOP_PASSWORD_FIELD_BLOCKED' || (code === 'HIGH_RISK_CLASS_A' && !SECURE_DESKTOP_KIND_REASON_SET.has(reason) && reason !== 'external_protocol_dialog' && reason !== 'print_dialog' && reason !== 'confirm_overwrite');
+  return code === 'DESKTOP_PASSWORD_FIELD_BLOCKED';
 }
 const INBOX_UNLOCK_OPS = Object.freeze([
   'desktop_unlocked',
@@ -2822,6 +2823,7 @@ export function createHandoffHttpHandler(
     allowUnboundSession = false,
     getLocale,
     onDisablePrivacyCurtain,
+    onRollbackPrivacyCurtain,
   } = {},
 ) {
   const isTrusted = typeof trustedRequest === 'function'
@@ -3010,6 +3012,7 @@ export function createHandoffHttpHandler(
         }
         return sendJson(400, res);
       };
+      let disabledCurtainHandoff = null;
       if (body.op === 'disable_privacy_curtain') {
         if (typeof onDisablePrivacyCurtain !== 'function') {
           return sendJson(409, { ok: false, applied: false, error: 'PRIVACY_CURTAIN_TOGGLE_UNAVAILABLE' });
@@ -3019,13 +3022,18 @@ export function createHandoffHttpHandler(
         if (precheck.applied === false) return sendJson(200, precheck);
         try {
           await onDisablePrivacyCurtain(precheck.handoff);
+          disabledCurtainHandoff = precheck.handoff;
         } catch (error) {
           return sendJson(500, { ok: false, applied: false, error: 'SETTINGS_SAVE_FAILED', detail: clipText(String(error?.message ?? error), 200) });
         }
       }
       const result = store.handleAction(body, actionContext);
-      if (!result.ok) {
-        return sendActionError(result);
+      if (!result.ok || (disabledCurtainHandoff && result.applied === false)) {
+        if (disabledCurtainHandoff && typeof onRollbackPrivacyCurtain === 'function') {
+          try { await onRollbackPrivacyCurtain(disabledCurtainHandoff); } catch {}
+        }
+        if (!result.ok) return sendActionError(result);
+        return sendJson(200, result);
       }
       return sendJson(200, body.op === 'disable_privacy_curtain' ? { ...result, privacyCurtainDisabled: true } : result);
     }

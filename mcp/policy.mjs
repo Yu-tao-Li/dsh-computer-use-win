@@ -337,7 +337,7 @@ function readLiveConfigFlag(env, key) {
     return typeof cached.data?.[key] === 'boolean' ? cached.data[key] : undefined;
   }
   let parsed;
-  try { parsed = JSON.parse(readFileSync(file, 'utf8')); }
+  try { parsed = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); }
   catch { return undefined; }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
   cachedConfigFlags.set(file, { ino: st.ino, mtimeNs: st.mtimeNs, size: st.size, data: parsed });

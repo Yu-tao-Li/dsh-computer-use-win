@@ -6729,8 +6729,6 @@ $script:ImProcessNames = @(
   'qq.exe','qqnt.exe','tim.exe','wxwork.exe','wxworkweb.exe'
 )
 
-$script:LiveConfigFlagCache = @{ file = ''; mtime = [int64]0; length = [int64]-1; data = $null }
-
 function Get-LiveConfigBooleanFlag {
   param([string]$Key)
   $cfgFile = if (-not [string]::IsNullOrWhiteSpace([string]$env:WCU_CONFIG_FILE)) {
@@ -6742,15 +6740,10 @@ function Get-LiveConfigBooleanFlag {
   }
   if ([string]::IsNullOrWhiteSpace($cfgFile) -or -not [IO.File]::Exists($cfgFile)) { return $null }
   try {
-    $fi = [IO.FileInfo]::new($cfgFile)
-    $mtime = $fi.LastWriteTimeUtc.Ticks
-    $len = $fi.Length
-    if ($script:LiveConfigFlagCache.file -ne $cfgFile -or $script:LiveConfigFlagCache.mtime -ne $mtime -or $script:LiveConfigFlagCache.length -ne $len) {
-      $raw = [IO.File]::ReadAllText($cfgFile, [Text.Encoding]::UTF8)
-      $parsed = if (-not [string]::IsNullOrWhiteSpace($raw)) { $raw | ConvertFrom-Json -ErrorAction Stop } else { $null }
-      $script:LiveConfigFlagCache = @{ file = $cfgFile; mtime = $mtime; length = $len; data = $parsed }
-    }
-    $doc = $script:LiveConfigFlagCache.data
+    # The settings file is small (<2 KB); read fresh on each security check to avoid
+    # same-timestamp + same-length cache collisions (matching Test-PrivacyCurtainActive).
+    $raw = [IO.File]::ReadAllText($cfgFile, [Text.Encoding]::UTF8)
+    $doc = if (-not [string]::IsNullOrWhiteSpace($raw)) { $raw | ConvertFrom-Json -ErrorAction Stop } else { $null }
     if ($null -ne $doc -and $doc.PSObject.Properties[$Key]) {
       $val = $doc.$Key
       if ($val -is [bool]) { return $val }
@@ -7587,7 +7580,10 @@ function Test-IsPasswordElement {
       $cSb = New-Object System.Text.StringBuilder 128
       [void][WindowsComputerUseNative]::GetClassName([IntPtr]$targetHwnd, $cSb, $cSb.Capacity)
       $win32Cls = $cSb.ToString()
-      $isWin32Edit = $win32Cls -match '^(Edit|RichEdit\w*|WindowsForms10\.EDIT\..*|WindowsForms10\.RichEdit\w*\..*)$'
+      # Match classic Win32/WinForms/Delphi/VB6/wxWidgets edit & RichEdit HWND proxies whose
+      # WM_GETTEXT buffer is mirrored into UIA Current.Name (Win11 RichEditD2DPT uses
+      # ControlType=Document and is excluded by the $ct -eq 'Document' check below).
+      $isWin32Edit = $win32Cls -match '^(Edit|RichEdit\w*|TEdit|TMemo|ThunderRT6TextBox|wxWindowNR|WindowsForms10\.EDIT\..*|WindowsForms10\.RichEdit\w*\..*)$'
       if ($isWin32Edit -and [WindowsComputerUseNative].GetMethod('GetWindowLong') -ne $null) {
         # ES_MULTILINE (0x0004): multiline editors / RichEdit consoles are text buffers, not unmasked password labels.
         $isWin32Multiline = (([WindowsComputerUseNative]::GetWindowLong([IntPtr]$targetHwnd, -16) -band 0x0004) -ne 0)
@@ -7638,7 +7634,7 @@ function Test-IsPasswordElement {
     if (-not [string]::IsNullOrWhiteSpace($label)) {
       $pinHit = $false
       if ($label -match '(?i)\bpin\b') {
-        $pinHit = ($ct -in @('Edit','ComboBox')) -or ($nameTrim -match '^(?i)pin\s*[:：]?$') -or ($labeledBy -match '^(?i)(?:enter\s+)?pin\s*[:：]?$')
+        $pinHit = ($ct -in @('Edit','ComboBox')) -or ($name -match '^(?i)pin\s*[:：]?$') -or ($labeledBy -match '^(?i)(?:enter\s+)?pin\s*[:：]?$')
       }
       if (($label -match $strongRe) -or $pinHit) {
         if ($TriggerKind -is [ref]) { $TriggerKind.Value = 'label_heuristic' }

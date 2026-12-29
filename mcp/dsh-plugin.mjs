@@ -1912,6 +1912,7 @@ export function createHostHandoffRoute(
     resolveSessionId = resolveHostRequestSessionId,
     requireSessionBinding = false,
     onDisablePrivacyCurtain,
+    onRollbackPrivacyCurtain,
   } = {},
 ) {
   const boundHandler = createLazyRouteHandler(async () => {
@@ -1920,6 +1921,7 @@ export function createHostHandoffRoute(
       trustedRequest: trust,
       resolveSessionId,
       onDisablePrivacyCurtain,
+      onRollbackPrivacyCurtain,
     });
   });
   const compatHandler = createLazyRouteHandler(async () => {
@@ -1927,6 +1929,7 @@ export function createHostHandoffRoute(
     return createHandoffHttpHandler(handoffStore, {
       trustedRequest: trust,
       onDisablePrivacyCurtain,
+      onRollbackPrivacyCurtain,
     });
   });
   return async (request, response) => {
@@ -8284,16 +8287,40 @@ export async function apply(ctx, config) {
       const resolveSessionId = (request) => resolveHostRequestSessionId(request, { findSession });
       const trustReq = diagnosticsMod.trustedRequest;
       const syncIndexLazy = () => loadLearnedIndexModule().then(m => m.syncLearnedIndex()).catch(() => {});
+      let previousCurtainEnabledForRollback = true;
       const handoffHandler = createHostHandoffRoute(handoffStore, {
         trustedRequest: trustReq,
         resolveSessionId,
         onDisablePrivacyCurtain: async () => {
           if (typeof saveOverlayPatch !== 'function') throw Error('SETTINGS_UNAVAILABLE');
+          previousCurtainEnabledForRollback = desired.privacyCurtainEnabled !== false;
+          const prev = desired;
           const next = normalizeSettings({ ...desired, privacyCurtainEnabled: false });
           suppressingCurtainAutoLift = true;
+          let overlaySaved = false;
           try {
             await saveOverlayPatch({ privacyCurtainEnabled: false });
+            overlaySaved = true;
             await applySettings(next);
+          } catch (error) {
+            if (overlaySaved) {
+              try {
+                await saveOverlayPatch({ privacyCurtainEnabled: previousCurtainEnabledForRollback });
+                await applySettings(normalizeSettings({ ...prev, privacyCurtainEnabled: previousCurtainEnabledForRollback }));
+              } catch {}
+            }
+            throw error;
+          } finally {
+            suppressingCurtainAutoLift = false;
+          }
+        },
+        onRollbackPrivacyCurtain: async () => {
+          if (typeof saveOverlayPatch !== 'function') return;
+          const restoreVal = previousCurtainEnabledForRollback;
+          suppressingCurtainAutoLift = true;
+          try {
+            await saveOverlayPatch({ privacyCurtainEnabled: restoreVal });
+            await applySettings(normalizeSettings({ ...desired, privacyCurtainEnabled: restoreVal }));
           } finally {
             suppressingCurtainAutoLift = false;
           }
@@ -9193,7 +9220,7 @@ export async function apply(ctx, config) {
         try {
           const snap = handoffStore.getSnapshot();
           const cur = snap?.current;
-          if (cur && snap?.privacyCurtain && ['desktop_password_field', 'high_risk_credential_field', 'password_manager', 'credential_ui'].includes(String(cur.reason ?? '').trim().toLowerCase())) {
+          if (cur && snap?.privacyCurtain && handoffStoreMod.isPasswordCurtainHandoff(cur)) {
             handoffStore.handleAction(
               { op: 'complete', handoffId: cur.handoffId, revision: cur.revision, source: 'settings_ui', ...(cur.sessionId ? { sessionId: cur.sessionId } : {}) },
               { channel: 'internal', ...(cur.sessionId ? { trustedSessionId: cur.sessionId, requireTrustedSession: true } : {}) },

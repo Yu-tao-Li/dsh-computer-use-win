@@ -3462,7 +3462,7 @@ export class BidiBrowserLane {
   async assertSafeFocusedInput(tab, action, request, { keys } = {}) {
     const info = await this.probeFocusedTarget(tab, request);
     const guardEnabled = isPrivacyCurtainEnabled(this.env);
-    if (guardEnabled && (!info.verified || info.opaqueFrame || info.sensitive)) {
+    if (!info.verified || info.opaqueFrame || (guardEnabled && info.sensitive)) {
       this.markSensitiveFocus(tab);
       throw createBidiSensitiveBlockError({
         action,
@@ -3476,7 +3476,7 @@ export class BidiBrowserLane {
       }
       if (info.locked) fail('BROWSER_NOT_EDITABLE', 'focused field is locked');
       if (!info.editable) fail('BROWSER_NOT_EDITABLE', 'focused field is not text');
-      if (guardEnabled && !info.node?.sharedId) {
+      if (!info.node?.sharedId) {
         this.markSensitiveFocus(tab);
         throw createBidiSensitiveBlockError({
           action: 'type_text',
@@ -3487,7 +3487,7 @@ export class BidiBrowserLane {
       return info;
     }
     // keypress (non-Escape, non-dialog): fail-closed if activeElement cannot be reliably determined.
-    if (guardEnabled && !info.connected) {
+    if (!info.connected) {
       this.markSensitiveFocus(tab);
       throw createBidiSensitiveBlockError({
         action: 'keypress',
@@ -5004,21 +5004,20 @@ export class BidiBrowserLane {
             });
           }
           // Pre-dispatch read-only sensitivity probe (sends NO value payload over BiDi or trace).
+          // Unverified / failed probes stay fail-closed even when privacyCurtainEnabled is off.
           let targetInspect;
           try {
             targetInspect = await this.call(tab, domElement, ['inspect'], sharedId, request);
           } catch (error) {
             if (isBidiPassthroughError(error)) throw error;
-            if (guardEnabled) {
-              this.markSensitiveFocus(tab);
-              throw createBidiSensitiveBlockError({
-                action: 'set_value',
-                reason: 'sensitive_target_unverified',
-                detectionReason: 'target_inspect_failed',
-              });
-            }
+            this.markSensitiveFocus(tab);
+            throw createBidiSensitiveBlockError({
+              action: 'set_value',
+              reason: 'sensitive_target_unverified',
+              detectionReason: 'target_inspect_failed',
+            });
           }
-          if (guardEnabled && (targetInspect === null || targetInspect === undefined)) {
+          if (targetInspect === null || targetInspect === undefined) {
             this.markSensitiveFocus(tab);
             throw createBidiSensitiveBlockError({
               action: 'set_value',
@@ -5027,7 +5026,7 @@ export class BidiBrowserLane {
             });
           }
           if (typeof targetInspect === 'object' && targetInspect !== null) {
-            if (guardEnabled && (targetInspect.verified !== true || targetInspect.sensitive === true)) {
+            if (targetInspect.verified !== true || (guardEnabled && targetInspect.sensitive === true)) {
               if (targetInspect.sensitive === true) tab.sensitiveByShared.add(sharedId);
               this.markSensitiveFocus(tab);
               throw createBidiSensitiveBlockError({
