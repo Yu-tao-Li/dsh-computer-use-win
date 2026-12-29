@@ -3415,6 +3415,18 @@ export function reviewSystemPrompt(locale = 'zh') {
   ].join('\n');
 }
 
+// Keep the transport in the trace. Only the review prompt needs callable method names.
+function reviewMethod(step) {
+  if (step.tool !== 'type_text' || step.surface === 'browser') return step.method;
+  switch (step.method) {
+    case 'sendinput-unicode': return 'sendinput';
+    case 'clipboard-paste': return 'clipboard';
+    case 'postmessage-wmchar': return 'background';
+    case 'background:EM_REPLACESEL': return 'auto';
+    default: return step.method;
+  }
+}
+
 // The review input: per app, its notes and its runs, newest runs kept when
 // the text has to be cut. Redacts any residual local paths, secrets, tokens,
 // or printable keystroke sequences before sending to the review model.
@@ -3451,7 +3463,7 @@ export function reviewInput(traces, apps) {
             step.tool +
             (step.control ? ' ' + redactSensitiveData(step.control) : '') +
             (step.key && isSafeDesktopKey(step.key) ? ' key ' + canonicalSafeDesktopKey(step.key) : '') +
-            (step.method ? ' via ' + redactSensitiveData(step.method) : '') +
+            (step.method ? ' via ' + redactSensitiveData(reviewMethod(step)) : '') +
             (step.found !== undefined ? ' found ' + step.found : '') +
             (step.ok ? '' : ' FAILED' + (step.error ? ' ' + redactSensitiveData(step.error) : ''))
         );

@@ -2328,7 +2328,12 @@ function suggestUnknownPropertyHint(key, properties, location) {
 // Never coerce strings/booleans into input coordinates or other action arguments
 // (except pure positive numeric strings for nativeWindowHandle).
 function validateArguments(schema, value, location = "arguments") {
-  const fail = message => { throw new Error(`INVALID_ARGUMENTS: ${location} ${message}`); };
+  const fail = message => {
+    const hint = /\.region(?:\[\d+\])?$/.test(location)
+      ? '. Use normalized [left,top,right,bottom] values from 0 to 1, with left < right and top < bottom.'
+      : '';
+    throw new Error(`INVALID_ARGUMENTS: ${location} ${message}${hint}`);
+  };
   if (schema.type === "object") {
     if (!value || typeof value !== "object" || Array.isArray(value)) fail("must be an object");
     if (schema.additionalProperties === true && !schema.properties) return structuredClone(value);
@@ -24235,7 +24240,8 @@ async function backendText(action, args, timeoutMs, request, desk) {
     result.verification = guessed || result.moved === false || result.posted === false || result.activated === false ? "unconfirmed" :
       result.verification ?? (action === 'type_text' && result.verified === false ? 'unconfirmed' : 'sent');
     if (action === 'close_window' && result.modalDialogDetected === true && result.closed !== true) {
-      result.verificationNote = result.note ?? "WM_CLOSE triggered a modal dialog (such as a save confirmation prompt); the window is still open and awaiting dialog handling.";
+      result.verificationNote = (result.note ?? "WM_CLOSE opened a modal dialog. The window is still open.")
+        + " The modalButtons list may be incomplete. If the intended button is missing, use find in the current dialog before acting. Do not repeat close_window or choose a substitute.";
     } else if (guessed) {
       result.verificationNote = "No window target was given and DSH had not worked in a window this turn, so this went to the window in front (deliveredTo). If another window was meant, pass its nativeWindowHandle and check that window.";
     } else if (result.verification === "observed") {

@@ -14214,7 +14214,7 @@ function Assert-ElementPoint {
       return
     }
   }
-  throw 'ELEMENT_POINT_COVERED: the point belongs to another element; no click was sent.'
+  throw 'ELEMENT_POINT_COVERED: the point belongs to another element; no click was sent. Check the current window and refresh the UI tree. For a text label, look for its clickable row or button and verify the target before acting.'
 }
 
 function Confirm-ElementPoint {
