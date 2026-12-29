@@ -6729,6 +6729,8 @@ $script:ImProcessNames = @(
   'qq.exe','qqnt.exe','tim.exe','wxwork.exe','wxworkweb.exe'
 )
 
+$script:LastKnownLiveConfig = @{ file = ''; data = $null }
+
 function Get-LiveConfigBooleanFlag {
   param([string]$Key)
   $cfgFile = if (-not [string]::IsNullOrWhiteSpace([string]$env:WCU_CONFIG_FILE)) {
@@ -6738,17 +6740,31 @@ function Get-LiveConfigBooleanFlag {
   } else {
     ''
   }
-  if ([string]::IsNullOrWhiteSpace($cfgFile) -or -not [IO.File]::Exists($cfgFile)) { return $null }
+  if ([string]::IsNullOrWhiteSpace($cfgFile)) { return $null }
+  if (-not [IO.File]::Exists($cfgFile)) {
+    if ($script:LastKnownLiveConfig.file -eq $cfgFile) { $script:LastKnownLiveConfig = @{ file = ''; data = $null } }
+    return $null
+  }
   try {
     # The settings file is small (<2 KB); read fresh on each security check to avoid
     # same-timestamp + same-length cache collisions (matching Test-PrivacyCurtainActive).
     $raw = [IO.File]::ReadAllText($cfgFile, [Text.Encoding]::UTF8)
     $doc = if (-not [string]::IsNullOrWhiteSpace($raw)) { $raw | ConvertFrom-Json -ErrorAction Stop } else { $null }
-    if ($null -ne $doc -and $doc.PSObject.Properties[$Key]) {
-      $val = $doc.$Key
+    if ($null -ne $doc) {
+      $script:LastKnownLiveConfig = @{ file = $cfgFile; data = $doc }
+      if ($doc.PSObject.Properties[$Key]) {
+        $val = $doc.$Key
+        if ($val -is [bool]) { return $val }
+      }
+    }
+  } catch {
+    # On transient file-sharing lock during atomic replacement, fall back to the last
+    # parsed snapshot for this exact file instead of reverting to spawn-time env vars.
+    if ($script:LastKnownLiveConfig.file -eq $cfgFile -and $null -ne $script:LastKnownLiveConfig.data -and $script:LastKnownLiveConfig.data.PSObject.Properties[$Key]) {
+      $val = $script:LastKnownLiveConfig.data.$Key
       if ($val -is [bool]) { return $val }
     }
-  } catch {}
+  }
   return $null
 }
 
@@ -7529,7 +7545,7 @@ function Test-Win32PasswordHwnd {
       if ([WindowsComputerUseNative].GetMethod('GetClassName') -ne $null) {
         $cls = New-Object System.Text.StringBuilder 128
         [void][WindowsComputerUseNative]::GetClassName($ptr, $cls, $cls.Capacity)
-        if ($cls.ToString() -match '^(Edit|RichEdit\w*|WindowsForms10\.EDIT\..*|WindowsForms10\.RichEdit\w*\..*)$') { return $true }
+        if ($cls.ToString() -match '^(Edit|RichEdit\w*|TEdit|TMemo|ThunderRT6TextBox|WindowsForms10\.EDIT\..*|WindowsForms10\.RichEdit\w*\..*)$') { return $true }
       } else {
         return $true
       }
@@ -7539,7 +7555,7 @@ function Test-Win32PasswordHwnd {
       [WindowsComputerUseNative].GetMethod('GetClassName') -ne $null) {
     $cls2 = New-Object System.Text.StringBuilder 128
     [void][WindowsComputerUseNative]::GetClassName($ptr, $cls2, $cls2.Capacity)
-    if ($cls2.ToString() -match '^(Edit|RichEdit\w*|WindowsForms10\.EDIT\..*|WindowsForms10\.RichEdit\w*\..*)$') {
+    if ($cls2.ToString() -match '^(Edit|RichEdit\w*|TEdit|TMemo|ThunderRT6TextBox|WindowsForms10\.EDIT\..*|WindowsForms10\.RichEdit\w*\..*)$') {
       $reply = [UIntPtr]::Zero
       # EM_GETPASSWORDCHAR (0x00D2): catches runtime UseSystemPasswordChar / PasswordChar masks.
       if ([WindowsComputerUseNative]::SendMessageTimeout($ptr, 0x00D2, [UIntPtr]::Zero, [IntPtr]::Zero, 3, 100, [ref]$reply) -ne [IntPtr]::Zero -and $reply.ToUInt64() -ne 0) {
@@ -7580,10 +7596,10 @@ function Test-IsPasswordElement {
       $cSb = New-Object System.Text.StringBuilder 128
       [void][WindowsComputerUseNative]::GetClassName([IntPtr]$targetHwnd, $cSb, $cSb.Capacity)
       $win32Cls = $cSb.ToString()
-      # Match classic Win32/WinForms/Delphi/VB6/wxWidgets edit & RichEdit HWND proxies whose
-      # WM_GETTEXT buffer is mirrored into UIA Current.Name (Win11 RichEditD2DPT uses
-      # ControlType=Document and is excluded by the $ct -eq 'Document' check below).
-      $isWin32Edit = $win32Cls -match '^(Edit|RichEdit\w*|TEdit|TMemo|ThunderRT6TextBox|wxWindowNR|WindowsForms10\.EDIT\..*|WindowsForms10\.RichEdit\w*\..*)$'
+      # Match classic Win32/WinForms/Delphi/VB6 edit & RichEdit HWND proxies (kept symmetric with
+      # Test-Win32PasswordHwnd; generic container classes like wxWindowNR are intentionally excluded;
+      # Win11 RichEditD2DPT uses ControlType=Document and is excluded by $ct -eq 'Document' below).
+      $isWin32Edit = $win32Cls -match '^(Edit|RichEdit\w*|TEdit|TMemo|ThunderRT6TextBox|WindowsForms10\.EDIT\..*|WindowsForms10\.RichEdit\w*\..*)$'
       if ($isWin32Edit -and [WindowsComputerUseNative].GetMethod('GetWindowLong') -ne $null) {
         # ES_MULTILINE (0x0004): multiline editors / RichEdit consoles are text buffers, not unmasked password labels.
         $isWin32Multiline = (([WindowsComputerUseNative]::GetWindowLong([IntPtr]$targetHwnd, -16) -band 0x0004) -ne 0)

@@ -332,6 +332,7 @@ try {
   const store = createHandoffStore({ controlDir: tmpRoot });
   let disabledCalls = 0;
   let rollbackCalls = 0;
+  let lastRollbackToken = null;
   let shouldFailSave = false;
   let raceHook = null;
   const handler = createHandoffHttpHandler(store, {
@@ -345,9 +346,11 @@ try {
         fn();
       }
       if (shouldFailSave) throw new Error('disk read-only');
+      return { previousEnabled: true, callSeq: disabledCalls };
     },
-    onRollbackPrivacyCurtain: async () => {
+    onRollbackPrivacyCurtain: async (_handoff, token) => {
       rollbackCalls += 1;
+      lastRollbackToken = token;
     },
   });
 
@@ -417,6 +420,31 @@ try {
   assert.equal(raceRes.json().statusCode, 404, 'Concurrent handoff replacement during await must reject with 404');
   assert.equal(raceRes.json().body.error, 'HANDOFF_NOT_FOUND');
   assert.equal(rollbackCalls, 1, 'Concurrent handoff conflict after save MUST invoke onRollbackPrivacyCurtain');
+  assert.equal(lastRollbackToken?.previousEnabled, true, 'Rollback must receive per-request token');
+
+  // 6c-throw. P2-A regression: if authoritative store.handleAction throws (e.g. Windows EPERM persist failure),
+  // HTTP handler MUST still invoke onRollbackPrivacyCurtain before rethrowing.
+  const latestBeforeThrow = store.getSnapshot();
+  const origHandleAction = store.handleAction.bind(store);
+  store.handleAction = (actionBody, ctx) => {
+    if (!ctx?.dryRun && actionBody?.op === 'disable_privacy_curtain') {
+      throw new Error('EPERM: rename failed');
+    }
+    return origHandleAction(actionBody, ctx);
+  };
+  try {
+    await assert.rejects(
+      () => handler(
+        makeMockReq({ body: { op: 'disable_privacy_curtain', handoffId: latestBeforeThrow.current.handoffId, revision: latestBeforeThrow.revision, source: 'global_dock', sessionId: 'sess-1' } }),
+        makeMockRes(),
+      ),
+      /EPERM: rename failed/,
+    );
+  } finally {
+    store.handleAction = origHandleAction;
+  }
+  assert.equal(rollbackCalls, 2, 'Throwing store.handleAction MUST invoke onRollbackPrivacyCurtain');
+  assert.equal(lastRollbackToken?.previousEnabled, true);
 
   // 6d. Happy path: persists setting, clears curtain, marks privacyCurtainDisabled: true
   const latestSnap = store.getSnapshot();
@@ -429,7 +457,7 @@ try {
   assert.equal(okRes.json().body.ok, true);
   assert.equal(okRes.json().body.applied, true);
   assert.equal(okRes.json().body.privacyCurtainDisabled, true);
-  assert.equal(rollbackCalls, 1, 'Happy path must not trigger rollback');
+  assert.equal(rollbackCalls, 2, 'Happy path must not trigger rollback');
   assert.equal(store.getSnapshot().privacyCurtain, false, 'Privacy curtain must be lifted after disable_privacy_curtain');
 
   // 7. Real cross-process Windows UIA regression for #272 (eNSP-style multiline RichTextBox/TextBox) & #271 (Assert-InputProcess)
@@ -518,7 +546,7 @@ $needed = @(
 $set = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 foreach ($n in $needed) { [void]$set.Add($n) }
 $script:CredentialProcessNames = @('keepass.exe','bitwarden.exe','1password.exe')
-$script:LiveConfigFlagCache = @{ file = ''; mtime = [int64]0; length = [int64]-1; data = $null }
+$script:LastKnownLiveConfig = @{ file = ''; data = $null }
 $script:TakeoverProcessId = 0
 
 $fnAsts = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $set.Contains($node.Name) }, $true)
@@ -613,7 +641,13 @@ try {
     assert.match(psOut, /PASS_DESKTOP_UIA_LIVE/, `Expected PASS_DESKTOP_UIA_LIVE, got:\n${psOut}`);
   }
 
-  // 8. Client UI bundle & source contract: quick-disable privacy curtain action + persisted Advanced toggles
+  // 8. Client UI bundle & source contract + P2-B symmetric Win32 Edit regex guard
+  const uiaSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'windows-uia.ps1'), 'utf8');
+  const win32EditRegexMatches = uiaSrc.match(/\^\(Edit\|RichEdit\\w\*\|TEdit\|TMemo\|ThunderRT6TextBox\|WindowsForms10\\\.EDIT\\\.\.\*\|WindowsForms10\\\.RichEdit\\w\*\\\.\.\*\)\$/g) || [];
+  assert.equal(win32EditRegexMatches.length, 3, 'Test-Win32PasswordHwnd (2 checks) and Test-IsPasswordElement must share the exact symmetric Win32 edit class regex');
+  assert.equal(uiaSrc.includes('wxWindowNR'), true, 'Comment documents exclusion of generic wxWindowNR');
+  assert.doesNotMatch(uiaSrc, /Edit\|[^\n]*wxWindowNR/, 'Generic wxWindowNR must NOT be inside any Win32 edit class regex');
+
   const clientSrc = fs.readFileSync(path.join(REPO_ROOT, 'client', 'src', 'main.js'), 'utf8');
   const clientBundle = fs.readFileSync(path.join(REPO_ROOT, 'mcp', 'client.js'), 'utf8');
   for (const [label, src] of [['client/src/main.js', clientSrc], ['mcp/client.js', clientBundle]]) {

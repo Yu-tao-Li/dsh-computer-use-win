@@ -8287,13 +8287,12 @@ export async function apply(ctx, config) {
       const resolveSessionId = (request) => resolveHostRequestSessionId(request, { findSession });
       const trustReq = diagnosticsMod.trustedRequest;
       const syncIndexLazy = () => loadLearnedIndexModule().then(m => m.syncLearnedIndex()).catch(() => {});
-      let previousCurtainEnabledForRollback = true;
       const handoffHandler = createHostHandoffRoute(handoffStore, {
         trustedRequest: trustReq,
         resolveSessionId,
         onDisablePrivacyCurtain: async () => {
           if (typeof saveOverlayPatch !== 'function') throw Error('SETTINGS_UNAVAILABLE');
-          previousCurtainEnabledForRollback = desired.privacyCurtainEnabled !== false;
+          const previousEnabled = desired.privacyCurtainEnabled !== false;
           const prev = desired;
           const next = normalizeSettings({ ...desired, privacyCurtainEnabled: false });
           suppressingCurtainAutoLift = true;
@@ -8302,25 +8301,32 @@ export async function apply(ctx, config) {
             await saveOverlayPatch({ privacyCurtainEnabled: false });
             overlaySaved = true;
             await applySettings(next);
+            return { previousEnabled };
           } catch (error) {
             if (overlaySaved) {
               try {
-                await saveOverlayPatch({ privacyCurtainEnabled: previousCurtainEnabledForRollback });
-                await applySettings(normalizeSettings({ ...prev, privacyCurtainEnabled: previousCurtainEnabledForRollback }));
-              } catch {}
+                await saveOverlayPatch({ privacyCurtainEnabled: previousEnabled });
+                await applySettings(normalizeSettings({ ...prev, privacyCurtainEnabled: previousEnabled }));
+              } catch (rollbackError) {
+                owner.logger?.warn?.('dsh-computer-use-win: privacyCurtainEnabled rollback after applySettings failure failed: %s', rollbackError?.message ?? rollbackError);
+              }
             }
             throw error;
           } finally {
             suppressingCurtainAutoLift = false;
           }
         },
-        onRollbackPrivacyCurtain: async () => {
+        onRollbackPrivacyCurtain: async (_handoff, token) => {
           if (typeof saveOverlayPatch !== 'function') return;
-          const restoreVal = previousCurtainEnabledForRollback;
+          const restoreVal = token && typeof token.previousEnabled === 'boolean' ? token.previousEnabled : true;
+          // Compare-and-restore: only restore when our disable write is still the active state.
+          if (desired.privacyCurtainEnabled !== false || restoreVal === false) return;
           suppressingCurtainAutoLift = true;
           try {
             await saveOverlayPatch({ privacyCurtainEnabled: restoreVal });
             await applySettings(normalizeSettings({ ...desired, privacyCurtainEnabled: restoreVal }));
+          } catch (rollbackError) {
+            owner.logger?.warn?.('dsh-computer-use-win: privacyCurtainEnabled rollback failed: %s', rollbackError?.message ?? rollbackError);
           } finally {
             suppressingCurtainAutoLift = false;
           }

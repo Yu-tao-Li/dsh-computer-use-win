@@ -3013,6 +3013,7 @@ export function createHandoffHttpHandler(
         return sendJson(400, res);
       };
       let disabledCurtainHandoff = null;
+      let disableCurtainToken = null;
       if (body.op === 'disable_privacy_curtain') {
         if (typeof onDisablePrivacyCurtain !== 'function') {
           return sendJson(409, { ok: false, applied: false, error: 'PRIVACY_CURTAIN_TOGGLE_UNAVAILABLE' });
@@ -3021,16 +3022,24 @@ export function createHandoffHttpHandler(
         if (!precheck.ok) return sendActionError(precheck);
         if (precheck.applied === false) return sendJson(200, precheck);
         try {
-          await onDisablePrivacyCurtain(precheck.handoff);
+          disableCurtainToken = await onDisablePrivacyCurtain(precheck.handoff);
           disabledCurtainHandoff = precheck.handoff;
         } catch (error) {
           return sendJson(500, { ok: false, applied: false, error: 'SETTINGS_SAVE_FAILED', detail: clipText(String(error?.message ?? error), 200) });
         }
       }
-      const result = store.handleAction(body, actionContext);
+      let result;
+      try {
+        result = store.handleAction(body, actionContext);
+      } catch (error) {
+        if (disabledCurtainHandoff && typeof onRollbackPrivacyCurtain === 'function') {
+          try { await onRollbackPrivacyCurtain(disabledCurtainHandoff, disableCurtainToken); } catch {}
+        }
+        throw error;
+      }
       if (!result.ok || (disabledCurtainHandoff && result.applied === false)) {
         if (disabledCurtainHandoff && typeof onRollbackPrivacyCurtain === 'function') {
-          try { await onRollbackPrivacyCurtain(disabledCurtainHandoff); } catch {}
+          try { await onRollbackPrivacyCurtain(disabledCurtainHandoff, disableCurtainToken); } catch {}
         }
         if (!result.ok) return sendActionError(result);
         return sendJson(200, result);
