@@ -81,6 +81,28 @@ function errorText(result) {
   return text || String(result?.error?.message ?? '');
 }
 
+function handoffCallSummary(result, redact) {
+  const raw = errorText(result);
+  if (!raw || raw[0] !== '{') return null;
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object') return null;
+  if (parsed.handoffSuspend !== true && !(parsed.ok === false && (parsed.sourceCode || parsed.code))) return null;
+  const code = typeof parsed.sourceCode === 'string' && parsed.sourceCode
+    ? parsed.sourceCode
+    : (typeof parsed.code === 'string' && parsed.code ? parsed.code : 'WORKFLOW_HANDOFF_REQUIRED');
+  const reason = typeof parsed.handoff?.reason === 'string' && parsed.handoff.reason
+    ? parsed.handoff.reason
+    : (typeof parsed.v7?.reason === 'string' && parsed.v7.reason ? parsed.v7.reason : '');
+  const trigger = typeof parsed.v7?.details?.trigger === 'string' && parsed.v7.details.trigger
+    ? parsed.v7.details.trigger
+    : '';
+  const parts = [code];
+  if (reason) parts.push(`reason=${reason}`);
+  if (trigger) parts.push(trigger);
+  return clip(redact(`handoff: ${parts.join(' ')}`), 400);
+}
+
 // The last computer-use calls in this DSH run, in memory only.
 export function installCallLog(ctx, { limit = CALL_LIMIT, redact = makeRedactor() } = {}) {
   const calls = [];
@@ -95,7 +117,12 @@ export function installCallLog(ctx, { limit = CALL_LIMIT, redact = makeRedactor(
     };
     try {
       const result = await next();
-      finish(result?.isError ? { ok: false, error: clip(redact(errorText(result)), 400) } : { ok: true });
+      if (result?.isError) {
+        finish({ ok: false, error: clip(redact(errorText(result)), 400) });
+      } else {
+        const handoffError = handoffCallSummary(result, redact);
+        finish(handoffError ? { ok: false, error: handoffError } : { ok: true });
+      }
       return result;
     } catch (error) {
       finish({ ok: false, error: clip(redact(String(error?.message ?? error)), 400) });

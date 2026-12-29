@@ -19,7 +19,7 @@ import {profileLock} from './browser-profile-lock.mjs';
 import {pluginDataRoot} from './data-paths.mjs';
 import {classifyStorageSecurityError} from './acl-hint.mjs';
 import { linuxPath } from './takeover.mjs';
-import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, sanitizePublicDownloadUrl, browserChildEnv as browserEnv } from './policy.mjs';
+import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, isPrivacyCurtainEnabled, sanitizePublicDownloadUrl, browserChildEnv as browserEnv } from './policy.mjs';
 // Browser lane: Chromium pages over the Chrome DevTools Protocol (CDP).
 // A page is read as an accessibility outline whose element ids act inside the
 // page itself, so a tab can be read and operated in the background: no desktop
@@ -18607,7 +18607,7 @@ export class BrowserLane {
     // input actions (and preserve its exact error ordering & Tab/Escape handling) while still capturing
     // lightweight metadata when turn-trace recording is active.
     if (bidiTab && !bidiTab.closed && !bidiTab.dialog && !opener) {
-      if (!hasNativeSensitiveGuard) {
+      if (!hasNativeSensitiveGuard && isPrivacyCurtainEnabled(this.env)) {
         if (action === 'set_value' && !address && match && /^\d+$/.test(match[2])) {
           const sharedId = bidiTab.ids?.get(Number(match[2]));
           if (sharedId) {
@@ -21133,7 +21133,7 @@ export class BrowserLane {
               const fgVal = await this.verifyFocusGuard(tab, objectId, { requireFocused: false });
               if (fgVal?.sensitive) valueSensitive = true;
             }
-            if (valueSensitive) {
+            if (valueSensitive && isPrivacyCurtainEnabled(this.env)) {
               this.markSensitiveFocus(tab);
               throw new BrowserActionError('HIGH_RISK_CLASS_A', 'HIGH_RISK_CREDENTIAL_FIELD: sensitive credential, OTP, or payment field requires human input; no text was written', {
                 phase: 'pre_dispatch', dispatch: 'not_sent', outcome: 'rejected', reason: 'high_risk_credential_field',
@@ -21196,7 +21196,7 @@ export class BrowserLane {
                       },
                     );
                   }
-                  if (atomicRes.sensitive) {
+                  if (atomicRes.sensitive && isPrivacyCurtainEnabled(this.env)) {
                     this.markSensitiveFocus(tab);
                     throw new BrowserActionError('HIGH_RISK_CLASS_A', 'HIGH_RISK_CREDENTIAL_FIELD: sensitive credential, OTP, or payment field requires human input; no text was written', {
                       phase: atomicRes.phase || 'post_focus', dispatch: 'not_sent', outcome: 'rejected', reason: 'high_risk_credential_field',
@@ -21220,7 +21220,7 @@ export class BrowserLane {
                     phase: 'post_focus', dispatch: 'not_sent', outcome: 'rejected', suggestedAction: 'reread_page_or_dismiss_focus_trap',
                     backend: this.backendOf(tab), checks: { ...actionChecks, focus: 'fail' }, diagnostics,
                   });
-                } else if (f1.sensitive) {
+                } else if (f1.sensitive && isPrivacyCurtainEnabled(this.env)) {
                   this.markSensitiveFocus(tab);
                   throw new BrowserActionError('HIGH_RISK_CLASS_A', 'HIGH_RISK_CREDENTIAL_FIELD: sensitive credential, OTP, or payment field requires human input; no text was written', {
                     phase: 'post_focus', dispatch: 'not_sent', outcome: 'rejected', reason: 'high_risk_credential_field',
@@ -21301,7 +21301,7 @@ export class BrowserLane {
                       backend: this.backendOf(tab), checks: { ...actionChecks, focus: 'fail' }, diagnostics,
                     });
                   }
-                  if (f2.sensitive) {
+                  if (f2.sensitive && isPrivacyCurtainEnabled(this.env)) {
                     this.markSensitiveFocus(tab);
                     throw new BrowserActionError('HIGH_RISK_CLASS_A', 'HIGH_RISK_CREDENTIAL_FIELD: sensitive credential, OTP, or payment field requires human input; no text was written', {
                       phase: 'pre_insert', dispatch: 'not_sent', outcome: 'rejected', reason: 'high_risk_credential_field',
@@ -21557,7 +21557,7 @@ export class BrowserLane {
           if (field === 'locked') fail('BROWSER_NOT_EDITABLE', `the focused field in tab ${tab.key} is disabled or read-only`);
           if (field !== 'editable') fail('BROWSER_NO_FOCUSED_FIELD', `nothing editable has focus in tab ${tab.key}; click or focus a field first, or use set_value on its id`);
           // P0-5: Block sensitive credential / OTP / payment fields BEFORE typing (Class A handoff).
-          if (sensitiveType) {
+          if (sensitiveType && isPrivacyCurtainEnabled(this.env)) {
             this.markSensitiveFocus(tab);
             throw new BrowserActionError(
               'HIGH_RISK_CLASS_A',
@@ -21709,7 +21709,7 @@ export class BrowserLane {
                 }
               }
             }
-            if (sensitiveKey) {
+            if (sensitiveKey && isPrivacyCurtainEnabled(this.env)) {
               this.markSensitiveFocus(tab);
               throw new BrowserActionError(
                 'HIGH_RISK_CLASS_A',

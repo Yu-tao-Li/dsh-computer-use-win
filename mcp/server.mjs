@@ -2498,6 +2498,9 @@ function requestReleaseSweep(proc) {
 }
 const standaloneStopPolicy = startupIdentity.launchMode === 'standalone' && !process.env.WCU_ACTIVITY_FILE;
 const isStandaloneTakeover = standaloneStopPolicy && !process.env.WCU_CONFIG_FILE;
+if (isStandaloneTakeover && startupConfigLoad.standaloneFile && !process.env.WCU_STANDALONE_SETTINGS_FILE) {
+  process.env.WCU_STANDALONE_SETTINGS_FILE = startupConfigLoad.standaloneFile;
+}
 const takeover = catalogOnly ? null : new TakeoverControl({
   powershell,
   computerUseDisabled: !computerUseEnabled,
@@ -3052,7 +3055,10 @@ function isSensitivePasswordNode(node) {
   if (!node || typeof node !== 'object') return false;
   if (node.isPassword === true || node.password === true) return true;
   if (String(node.inputType ?? '').toLowerCase() === 'password') return true;
-  const label = `${node.controlType ?? ''} ${node.role ?? ''} ${node.name ?? ''} ${node.automationId ?? ''}`;
+  const ct = String(node.controlType ?? node.role ?? '').replace(/^ControlType\./i, '').trim().toLowerCase();
+  const rawName = String(node.name ?? '');
+  const safeName = (ct === 'document' || /[\r\n]/.test(rawName) || rawName.trim().length > 80) ? '' : rawName;
+  const label = `${node.controlType ?? ''} ${node.role ?? ''} ${safeName} ${node.automationId ?? ''}`;
   return PASSWORD_SOM_RE.test(label);
 }
 
@@ -25532,6 +25538,8 @@ function classifyClassAHandoffError(error, errText, toolName, toolArgs) {
   }
   if (code === 'DESKTOP_PASSWORD_FIELD_BLOCKED') {
     const desktopFallbackVerifyTarget = resolveDesktopFallbackTarget();
+    const triggerMatch = /\[(trigger=[a-z0-9_]+(?:,\s*(?:ct|cls)=[a-z0-9_.:-]+)*)\]/i.exec(String(errText ?? ''));
+    const safeTrigger = triggerMatch ? triggerMatch[1] : undefined;
     return {
       code,
       reason: 'desktop_password_field',
@@ -25548,7 +25556,7 @@ function classifyClassAHandoffError(error, errText, toolName, toolArgs) {
         ...(desktopFallbackVerifyTarget ? { fallbackVerifyTarget: desktopFallbackVerifyTarget } : {}),
         whatToDo: {
           headline: '检测到桌面密码框或凭据管理器，请手动输入',
-          instruction: '已阻止自动写入（0 字符写入）并开启隐私幕布。请手动输入后点击继续。',
+          instruction: '已阻止自动写入（0 字符写入）并开启隐私幕布。请手动输入后点击继续；若为误判，可点击下方「关闭隐私幕布」或前往设置页关闭。',
         },
       },
       v7: buildDesktopV7({
@@ -25556,6 +25564,7 @@ function classifyClassAHandoffError(error, errText, toolName, toolArgs) {
         action: String(toolName ?? '').replace(prefix, ''),
         errorCode: code,
         reason: 'desktop_password_field',
+        ...(safeTrigger ? { details: { trigger: safeTrigger } } : {}),
       }),
     };
   }

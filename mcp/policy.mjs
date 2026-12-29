@@ -323,6 +323,48 @@ export function classifyHostAddress(rawHost) {
 }
 
 let cachedHostPortFile;
+const cachedConfigFlags = new Map();
+const CONFIG_FLAG_CACHE_MAX = 8;
+
+function readLiveConfigFlag(env, key) {
+  const file = env?.WCU_CONFIG_FILE || env?.WCU_STANDALONE_SETTINGS_FILE;
+  if (!file || typeof file !== 'string') return undefined;
+  let st;
+  try { st = statSync(file, { bigint: true }); }
+  catch { return undefined; }
+  const cached = cachedConfigFlags.get(file);
+  if (cached && cached.ino === st.ino && cached.mtimeNs === st.mtimeNs && cached.size === st.size) {
+    return typeof cached.data?.[key] === 'boolean' ? cached.data[key] : undefined;
+  }
+  let parsed;
+  try { parsed = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); }
+  catch { return undefined; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+  cachedConfigFlags.set(file, { ino: st.ino, mtimeNs: st.mtimeNs, size: st.size, data: parsed });
+  if (cachedConfigFlags.size > CONFIG_FLAG_CACHE_MAX) cachedConfigFlags.delete(cachedConfigFlags.keys().next().value);
+  return typeof parsed[key] === 'boolean' ? parsed[key] : undefined;
+}
+
+export function isPrivacyCurtainEnabled(env = process.env) {
+  const fromFile = readLiveConfigFlag(env, 'privacyCurtainEnabled');
+  if (typeof fromFile === 'boolean') return fromFile;
+  const raw = env?.WCU_PRIVACY_CURTAIN_ENABLED;
+  if (raw === '0' || raw === 'false') return false;
+  if (raw === '1' || raw === 'true') return true;
+  return true;
+}
+
+export function isDshHostControlAllowed(env = process.env) {
+  const fromFile = readLiveConfigFlag(env, 'allowDshHostControl');
+  if (typeof fromFile === 'boolean') return fromFile;
+  const raw = env?.WCU_ALLOW_DSH_HOST_CONTROL;
+  if (raw === '1' || raw === 'true') return true;
+  if (raw === '0' || raw === 'false') return false;
+  return false;
+}
+
+export const DSH_HOST_DENIED_MESSAGE = 'WCU_POLICY_DENIED: this address belongs to the DSH host (blocked by default even under Full Access or approvals; perform DSH actions manually, or enable "Allow controlling the DSH host UI" in Settings -> Computer Use -> Advanced).';
+
 const browserPrivateEnv = new Set(['WCU_APPROVAL_SECRET','WCU_APPROVAL_LEDGER','WCU_INPUT_MARKER','WCU_CANCEL_EVENT','WCU_READY_EVENT','__COMPAT_LAYER']);
 
 export function browserChildEnv(env = process.env) {
@@ -486,10 +528,10 @@ export function isBlockedRuntimeRequestUrl(value, env = process.env, options) {
     return {blocked: true, reason: `WCU_POLICY_DENIED: ${scheme} URLs are blocked.`};
   }
   if (metadata) return {blocked: true, reason: 'WCU_POLICY_DENIED: cloud metadata addresses are blocked.'};
-  if (local) {
+  if (local && !isDshHostControlAllowed(env)) {
     const {ports, pending} = readHostPorts(env);
     if (pending) throw Error('WCU_POLICY_UNAVAILABLE: host address policy is starting.');
-    if (ports.includes(effectivePort)) return {blocked: true, reason: 'WCU_POLICY_DENIED: this address belongs to the DSH host.'};
+    if (ports.includes(effectivePort)) return {blocked: true, reason: DSH_HOST_DENIED_MESSAGE};
   }
   return {blocked: false};
 }
@@ -5425,10 +5467,10 @@ function classifyUrl(value, env = process.env, locale = env?.WCU_LOCALE || syste
     return verdict('deny', 'WCU_POLICY_DENIED: internal browser about URLs are blocked.');
   }
   if (metadata) return verdict('deny', 'WCU_POLICY_DENIED: cloud metadata addresses are blocked.');
-  if (local) {
+  if (local && !isDshHostControlAllowed(env)) {
     const {ports, pending} = readHostPorts(env);
     if (pending) throw Error('WCU_POLICY_UNAVAILABLE: host address policy is starting.');
-    if (ports.includes(effectivePort)) return verdict('deny', 'WCU_POLICY_DENIED: this address belongs to the DSH host.');
+    if (ports.includes(effectivePort)) return verdict('deny', DSH_HOST_DENIED_MESSAGE);
   }
   if (scheme === 'file:') {
     if (host && host !== 'localhost') return verdict('deny', 'WCU_POLICY_DENIED: network file URLs are blocked.');
@@ -6410,6 +6452,11 @@ export function installHostPolicy(ctx, runtime) {
       WCU_HOST_PORTS: (runtime.hostPorts ?? []).join('|'),
       WCU_HOST_PORT_FILE: runtime.hostPortFile,
     }),
+    ...(runtime.configFile ? { WCU_CONFIG_FILE: runtime.configFile } : {}),
+    ...(runtime.getSettings ? {
+      WCU_PRIVACY_CURTAIN_ENABLED: runtime.getSettings()?.privacyCurtainEnabled === false ? '0' : '1',
+      WCU_ALLOW_DSH_HOST_CONTROL: runtime.getSettings()?.allowDshHostControl === true ? '1' : '0',
+    } : {}),
     WCU_USER_TABS_FILE: runtime.userTabsFile,
     ...(process.env.WCU_TEST_CASE_DIR ? { WCU_TEST_CASE_DIR: process.env.WCU_TEST_CASE_DIR } : {}),
     ...(process.env.DSH_HOME ? { DSH_HOME: process.env.DSH_HOME } : {}),
