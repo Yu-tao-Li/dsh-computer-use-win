@@ -7594,28 +7594,33 @@ function Test-IsPasswordElement {
       }
     }
     $purePlaceholderRe = '^(?i)(?:(?:enter|input|type)\s+|请输入|输入)?(?:password|passwd|passcode|passphrase|pin|otp|totp|2fa|cvv|cvc|密码|口令|验证码|动态码|安全码)\s*[:：]?$'
+    $strongRe = '(?i)(\b(password|passwd|passcode|passphrase|cvv|cvc|otp|totp|2fa|secret|token|auth\s*code|verification\s*code|pin\s*(?:code|number)|enter\s+pin|windows\s+hello\s+pin)\b|密码|口令|验证码|动态码|安全码|卡号|密钥|私钥|pin码)'
     $rawName = [string](Invoke-Safe { $Element.Current.Name } '')
     $nameTrim = $rawName.Trim()
     $useName = $true
     if ([string]::IsNullOrWhiteSpace($nameTrim) -or $ct -eq 'Document' -or $isWin32Multiline -or ($rawName -match '[\r\n]') -or $nameTrim.Length -gt 80) {
       $useName = $false
     }
-    # Win32/WinForms HWND UIA proxies mirror WM_GETTEXT (user/app buffer content) into Current.Name.
-    if ($useName -and $isWin32Edit -and $targetHwnd -gt 0 -and [WindowsComputerUseNative].GetMethod('GetWindowText') -ne $null) {
-      $wtSb = New-Object System.Text.StringBuilder 256
-      [void][WindowsComputerUseNative]::GetWindowText([IntPtr]$targetHwnd, $wtSb, $wtSb.Capacity)
-      $winText = $wtSb.ToString().Trim()
-      if ($winText.Length -gt 0 -and [string]::Equals($winText, $nameTrim, [System.StringComparison]::Ordinal) -and ($nameTrim -notmatch $purePlaceholderRe)) {
-        $useName = $false
-      }
-    }
-    # Also guard controls whose ValuePattern.Value is mirrored verbatim into Current.Name.
-    if ($useName -and ('System.Windows.Automation.ValuePattern' -as [type])) {
-      $vpObj = $null
-      if (Invoke-Safe { $Element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpObj) } $false) {
-        $curVal = [string](Invoke-Safe { $vpObj.Current.Value } '')
-        if ($curVal.Trim().Length -gt 0 -and [string]::Equals($curVal.Trim(), $nameTrim, [System.StringComparison]::Ordinal) -and ($nameTrim -notmatch $purePlaceholderRe)) {
+    # Only query GetWindowText / ValuePattern.Value lazily when Current.Name itself would trigger a
+    # keyword match and is not a pure short placeholder label, avoiding redundant UIA/Win32 reads.
+    if ($useName -and ($nameTrim -notmatch $purePlaceholderRe) -and (($nameTrim -match $strongRe) -or ($nameTrim -match '(?i)\bpin\b'))) {
+      # Win32/WinForms HWND UIA proxies mirror WM_GETTEXT (user/app buffer content) into Current.Name.
+      if ($isWin32Edit -and $targetHwnd -gt 0 -and ('WindowsComputerUseNative' -as [type]) -and [WindowsComputerUseNative].GetMethod('GetWindowText') -ne $null) {
+        $wtSb = New-Object System.Text.StringBuilder 256
+        [void][WindowsComputerUseNative]::GetWindowText([IntPtr]$targetHwnd, $wtSb, $wtSb.Capacity)
+        $winText = $wtSb.ToString().Trim()
+        if ($winText.Length -gt 0 -and [string]::Equals($winText, $nameTrim, [System.StringComparison]::Ordinal)) {
           $useName = $false
+        }
+      }
+      # Also guard controls whose ValuePattern.Value is mirrored verbatim into Current.Name.
+      if ($useName -and ('System.Windows.Automation.ValuePattern' -as [type])) {
+        $vpObj = $null
+        if (Invoke-Safe { $Element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpObj) } $false) {
+          $curVal = [string](Invoke-Safe { $vpObj.Current.Value } '')
+          if ($curVal.Trim().Length -gt 0 -and [string]::Equals($curVal.Trim(), $nameTrim, [System.StringComparison]::Ordinal)) {
+            $useName = $false
+          }
         }
       }
     }
@@ -7631,7 +7636,6 @@ function Test-IsPasswordElement {
     $labeledBy = if (($labeledByRaw -notmatch '[\r\n]') -and $labeledByRaw.Trim().Length -le 120) { $labeledByRaw.Trim() } else { '' }
     $label = ("$name $aid $help $labeledBy").Trim()
     if (-not [string]::IsNullOrWhiteSpace($label)) {
-      $strongRe = '(?i)(\b(password|passwd|passcode|passphrase|cvv|cvc|otp|totp|2fa|secret|token|auth\s*code|verification\s*code|pin\s*(?:code|number)|enter\s+pin|windows\s+hello\s+pin)\b|密码|口令|验证码|动态码|安全码|卡号|密钥|私钥|pin码)'
       $pinHit = $false
       if ($label -match '(?i)\bpin\b') {
         $pinHit = ($ct -in @('Edit','ComboBox')) -or ($nameTrim -match '^(?i)pin\s*[:：]?$') -or ($labeledBy -match '^(?i)(?:enter\s+)?pin\s*[:：]?$')
