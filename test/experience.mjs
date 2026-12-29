@@ -295,6 +295,22 @@ assert.deepEqual(parsed.retire, [auto.note.id]);
 assert.throws(() => learning.parseReview('no json here', { apps, keys: [] }));
 const input = learning.reviewInput([trace], apps);
 assert.ok(input.includes('App win:notepad') && input.includes('set_value FAILED ELEMENT_NOT_FOUND'));
+for (const [method, option] of [
+  ['sendinput-unicode', 'sendinput'], ['clipboard-paste', 'clipboard'],
+  ['postmessage-wmchar', 'background'], ['background:EM_REPLACESEL', 'auto'],
+]) {
+  const typed = learning.buildTrace({ outcome: 'done', records: [
+    { kind: 'call', tool: 'type_text', app: notepad.key, surface: 'desktop', method, ok: true },
+  ] });
+  const prompt = learning.reviewInput([typed], apps);
+  assert.ok(prompt.includes('type_text via ' + option));
+  assert.ok(!prompt.includes('via ' + method));
+  assert.equal(typed.steps[0].method, method);
+}
+const other = learning.buildTrace({ outcome: 'done', records: [
+  { kind: 'call', tool: 'click', app: notepad.key, method: 'sendinput-unicode', ok: true },
+] });
+assert.ok(learning.reviewInput([other], apps).includes('click via sendinput-unicode'));
 report.helpers = true;
 
 // --- 3. Adapter: turn accounting and the review ------------------------------

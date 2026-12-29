@@ -2328,7 +2328,12 @@ function suggestUnknownPropertyHint(key, properties, location) {
 // Never coerce strings/booleans into input coordinates or other action arguments
 // (except pure positive numeric strings for nativeWindowHandle).
 function validateArguments(schema, value, location = "arguments") {
-  const fail = message => { throw new Error(`INVALID_ARGUMENTS: ${location} ${message}`); };
+  const fail = message => {
+    const hint = /\.region(?:\[\d+\])?$/.test(location)
+      ? '. Use normalized [left,top,right,bottom] values from 0 to 1, with left < right and top < bottom.'
+      : '';
+    throw new Error(`INVALID_ARGUMENTS: ${location} ${message}${hint}`);
+  };
   if (schema.type === "object") {
     if (!value || typeof value !== "object" || Array.isArray(value)) fail("must be an object");
     if (schema.additionalProperties === true && !schema.properties) return structuredClone(value);

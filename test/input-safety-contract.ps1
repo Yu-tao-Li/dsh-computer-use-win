@@ -310,7 +310,7 @@ Assert-Equal $point.x 17;Assert-Equal $point.y 25
 $child=New-Object Fixture.Element(11);$child.Parent=$script:Element;[Fixture.Element]::Hit=$child
 Assert-ElementPoint $script:Element 17 25
 [Fixture.Element]::Hit=New-Object Fixture.Element(12)
-Expect-Error {Assert-ElementPoint $script:Element 17 25} 'ELEMENT_POINT_COVERED'
+Expect-Error {Assert-ElementPoint $script:Element 17 25} 'ELEMENT_POINT_COVERED:.*no click was sent.*refresh the UI tree.*clickable row or button'
 $script:Element.Current.IsOffscreen=$true
 Expect-Error {Assert-ElementPoint $script:Element 17 25} 'ELEMENT_OFFSCREEN'
 $script:Element.Current.IsOffscreen=$false;$script:Element.Current.IsEnabled=$false
