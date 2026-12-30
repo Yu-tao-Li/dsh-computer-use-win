@@ -2221,7 +2221,6 @@ try {
         orphanPids: orphanCheckResult?.orphans?.length ?? 0,
       },
     };
-    if (reportPath) await writeFile(reportPath, JSON.stringify(finalReport, null, 2), 'utf8');
     console.log(JSON.stringify(finalReport, null, 2));
   }
 
