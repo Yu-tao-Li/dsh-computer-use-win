@@ -5,10 +5,6 @@ permissions:
   contents: read
 jobs:
   menu:
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [before, after]
     runs-on: windows-latest
     timeout-minutes: 18
     env:
@@ -25,12 +21,49 @@ jobs:
       - run: |
           "WCU_DATA_DIR=$env:RUNNER_TEMP\wcu-acceptance" | Add-Content $env:GITHUB_ENV
           "DSH_HOME=$env:RUNNER_TEMP\dsh-acceptance" | Add-Content $env:GITHUB_ENV
-      - if: matrix.variant == 'before'
-        run: |
-          git fetch --depth=1 https://github.com/Yu-tao-Li/dsh-computer-use-win.git fbc37d3c99721d1b454ec36c7670a7084fab6134
-          git restore --source=fbc37d3c99721d1b454ec36c7670a7084fab6134 -- mcp scripts
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to restore baseline' }
-      - name: Check real WPF menu events and synthetic commands
-        env:
-          OLD: ${{ matrix.variant == 'before' && '1' || '0' }}
+      - name: Hosted policy and signed MCP request with real WPF controls
         run: node test/menu-probe.mjs
+  scope:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      WCU_BROWSER_HEADLESS: '1'
+      WCU_INDICATOR: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - run: |
+          "WCU_DATA_DIR=$env:RUNNER_TEMP\wcu-acceptance" | Add-Content $env:GITHUB_ENV
+          "DSH_HOME=$env:RUNNER_TEMP\dsh-acceptance" | Add-Content $env:GITHUB_ENV
+      - name: v7-iter5-w06-bgd-security.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter5-w06-bgd-security.mjs
+      - name: v7-iter4-w06-policy-taint.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter4-w06-policy-taint.mjs
+      - name: v7-w6-security-redteam.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-w6-security-redteam.mjs
+      - name: v7-iter4-w11-dsh-host.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter4-w11-dsh-host.mjs
+      - name: v7-iter3-w13-server-ultra.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter3-w13-server-ultra.mjs
+      - name: v7-w5-desktop-policy-and-handoff.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-w5-desktop-policy-and-handoff.mjs
+      - name: v7-iter6-w05-security-ifc-decouple.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter6-w05-security-ifc-decouple.mjs
+      - name: policy.mjs
+        if: ${{ !cancelled() }}
+        run: node test/policy.mjs
+      - name: ui-copy.mjs
+        if: ${{ !cancelled() }}
+        run: node test/ui-copy.mjs

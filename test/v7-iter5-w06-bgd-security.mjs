@@ -825,6 +825,32 @@ try {
       /WCU_APPROVAL_REQUIRED/,
     );
 
+    // A delete burst is not permission to send clipboard contents, secrets or a whole batch.
+    const args = { elementId: 'uia:opaque', nativeWindowHandle: 4021 };
+    const scope = { trajectoryLedger: ledger, sessionId: 's1', turnId: 1 };
+    const prep = prepareApprovalCheck('invoke', args, scope);
+    const key = 'single-step-test-secret';
+    const now = Date.now();
+    const token = mintGrant('invoke', args, key, now, prep);
+    const used = new Map();
+    const consume = (a = args, ctx = scope, nonces = used) =>
+      consumeGrantSnapshot(token, 'invoke', a, key, nonces, now, undefined, ctx);
+    assert.equal(consume({ ...args, nativeWindowHandle: 4022 }).ok, false);
+    assert.equal(consume(args, { ...scope, sessionId: 's2' }).ok, false);
+    assert.equal(consume(args, { ...scope, turnId: 2 }).ok, false);
+    const approved = consume();
+    assert.equal(approved.ok, true);
+    assert.equal(approved.grants.trajectoryApproval.count, 3);
+    assert.equal(approved.grants.taintApproved, false);
+    assert.deepEqual(approved.grants.taintApprovals, []);
+    assert.doesNotThrow(() => assertOperation('invoke', args, { ...scope, grants: approved.grants }));
+    assert.throws(() => assertOperation('invoke', args, { ...scope, grants: { taintApproved: true } }), /WCU_APPROVAL_REQUIRED/);
+    assert.throws(() => assertOperation('batch', {steps:[{action:'invoke',arguments:args}]}, { ...scope, grants: approved.grants }), /WCU_APPROVAL_REQUIRED/);
+    assert.equal(consume().ok, false, 'grant already consumed');
+    ledger.recordIrreversibleOp('s1', 1, { label: 'Delete again' });
+    assert.equal(consume(args, scope, new Map()).ok, false, 'count changed');
+    assert.throws(() => assertOperation('invoke', args, { ...scope, grants: approved.grants }), /WCU_APPROVAL_REQUIRED/);
+
     // Bounded LRU session eviction
     ledger.recordIrreversibleOp('s4', 1, { label: 'Delete x' });
     ledger.recordIrreversibleOp('s5', 1, { label: 'Delete y' });
@@ -1089,7 +1115,7 @@ try {
         agent: { id: sid, session: { id: sid } },
       };
       const pre = await hooks['tools/pre-execute'](execObj, async () => ({ kind: 'allow' }));
-      assert.equal(pre.kind, 'ask', `tools/pre-execute must hard-gate mutating ${tool}`);
+      assert.equal(pre.kind, tool === 'type_text' ? 'deny' : 'ask', `tools/pre-execute must hard-gate mutating ${tool}`);
       // Direct tools/execute without prior approval must also throw!
       const ungatedExec = {
         name: `mcp__wincu__windows_computer_use_${tool}`,

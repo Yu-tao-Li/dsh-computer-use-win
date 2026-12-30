@@ -6127,6 +6127,14 @@ export function createHostTaintBridge({
 } = {}) {
   const ledger = taintLedger;
   const sessionTurns = new Map();
+  // Only a prompt hint. The MCP process rechecks the signed step against its own live count.
+  const bursts = new Map();
+  const trajectoryLedger = {
+    getPendingSafetyChecks(sid, turnId) {
+      const seen = bursts.get(sid);
+      return seen && seen.turnId === turnId ? [{ code: 'BLAST_RADIUS_DELETE_BURST', count: seen.count }] : [];
+    },
+  };
   const tabOrigins = new Map();
   const sessionLastOrigin = new Map();
   const persistedScopes = new Map();
@@ -6162,6 +6170,7 @@ export function createHostTaintBridge({
       return null;
     }
     if (turnId !== undefined && prevTurn !== undefined && turnId > prevTurn) {
+      bursts.delete(sid);
       if (typeof ledger.clearTurn === 'function') ledger.clearTurn(sid, prevTurn);
       else ledger.clearTaint?.(sid, { clearScope: false, turnId: prevTurn });
     }
@@ -6198,14 +6207,15 @@ export function createHostTaintBridge({
     const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
     if (!sid) return false;
     const turnId = Number.isInteger(turn) && turn >= 1 ? turn : sessionTurns.get(sid);
+    if (bursts.get(sid)?.turnId === turnId) bursts.delete(sid);
     if (typeof ledger.clearTurn === 'function') {
       return ledger.clearTurn(sid, turnId);
     }
     return Boolean(ledger.clearTaint?.(sid, { clearScope: false, turnId }));
   };
 
-  const recordToolResult = (exec, args, result) => {
-    if (!isWincuTool(exec?.name) || !result || result.isError) return;
+  const recordToolResult = (exec, args, result, startedTurn = exec?.agent?.phase?.turn) => {
+    if (!isWincuTool(exec?.name) || !result) return;
     const sidRaw = exec?.agent?.session?.id ?? exec?.agent?.id ?? '';
     const sid = typeof sidRaw === 'string' ? sidRaw.trim() : '';
     if (!sid) return;
@@ -6213,7 +6223,18 @@ export function createHostTaintBridge({
       ? exec.agent.phase.turn
       : sessionTurns.get(sid);
     const parsed = parseToolResultJson(result);
-    if (!parsed) return;
+    if (Number.isSafeInteger(turnId) && startedTurn === turnId && sessionTurns.get(sid) === turnId) {
+      // On approval errors the explanation precedes the structured MCP payload.
+      const content = result.content ?? result.value?.content;
+      const receipt = parsed ?? (Array.isArray(content) && content[0]?.text?.startsWith?.('WCU_APPROVAL_REQUIRED:')
+        ? parseToolResultJson(content[1]?.text) : null);
+      const checks = receipt?.v7?.pendingSafetyChecks ?? receipt?.pendingSafetyChecks;
+      const count = Array.isArray(checks) && checks.find(c => c?.code === 'BLAST_RADIUS_DELETE_BURST')?.count;
+      if (Number.isSafeInteger(count) && count >= 3 && count > (bursts.get(sid)?.count ?? 0)) {
+        rememberBounded(bursts, sid, { turnId, count }, 64);
+      }
+    }
+    if (result.isError || !parsed) return;
     const short = shortWincuName(exec.name);
 
     // 1. Track tab -> origin mappings without prematurely tainting on list_windows.
@@ -6341,6 +6362,7 @@ export function createHostTaintBridge({
 
   const clear = () => {
     sessionTurns.clear();
+    bursts.clear();
     tabOrigins.clear();
     sessionLastOrigin.clear();
     persistedScopes.clear();
@@ -6352,6 +6374,7 @@ export function createHostTaintBridge({
     onTurnEnd,
     recordToolResult,
     taintContextFor,
+    trajectoryLedger,
     getScopeSnapshot: () => (persistedScopes.size > 0 ? buildScopeFileBody() : null),
     clear,
   };
@@ -6781,6 +6804,7 @@ export async function apply(ctx, config) {
       ?? null,
   });
   runtime.taintLedger = taintBridge.ledger;
+  runtime.trajectoryLedger = taintBridge.trajectoryLedger;
   runtime.getTaintLedger = () => taintBridge.ledger;
   runtime.taintContextFor = (exec, args) => taintBridge.taintContextFor(exec, args);
   runtime.setUserScope = (sessionId, promptText, opts) => taintBridge.ledger.setUserScope(sessionId, promptText, opts);
@@ -7051,6 +7075,7 @@ export async function apply(ctx, config) {
       activeToolCalls += 1;
       idleController.noteActivity();
       const phase = exec.agent?.phase;
+      const startedTurn = phase?.kind === 'running' ? phase.turn : null;
       const listing = /^(?:mcp__wincu__)?windows_computer_use_list_windows$/.test(exec.name)
         && phase?.kind === 'running' && Number.isInteger(phase.turn) && !runtime.usesGuestLoopback?.()
         ? {sid:exec.agent.session?.id ?? exec.agent.id, turn:phase.turn, connection, at:Date.now(), name:exec.name}
@@ -7060,7 +7085,7 @@ export async function apply(ctx, config) {
         const result = await next();
         try {
           const parsedArgs = parseExecArguments(exec?.arguments);
-          taintBridge.recordToolResult(exec, parsedArgs, result);
+          taintBridge.recordToolResult(exec, parsedArgs, result, startedTurn);
           if (listing && listing === lastWindowList && !result?.isError && !exec.signal?.aborted) {
             listing.windows = listedFormWindows(result);
           }

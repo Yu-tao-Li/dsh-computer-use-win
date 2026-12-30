@@ -13128,11 +13128,12 @@ async function callToolInner(name, args, request) {
   let approvedGrantCheckedArgs = null;
   if (suppliedApproval !== undefined) {
     if(process.env.WCU_APPROVAL_SECRET&&!process.env.WCU_APPROVAL_LEDGER)throw Error('WCU_APPROVAL_STATE_UNAVAILABLE: host approval registry is missing; no action was executed.');
-    let grantCheck = consumeGrantSnapshot(suppliedApproval, name, beforeArtifactArgs, process.env.WCU_APPROVAL_SECRET, usedApprovalGrants, Date.now(), process.env.WCU_APPROVAL_LEDGER);
+    const grantScope = { trajectoryLedger: trajectoryInvariantLedger, sessionId: effectiveTaintSid, turnId: activeCallTurn };
+    let grantCheck = consumeGrantSnapshot(suppliedApproval, name, beforeArtifactArgs, process.env.WCU_APPROVAL_SECRET, usedApprovalGrants, Date.now(), process.env.WCU_APPROVAL_LEDGER, grantScope);
     if (grantCheck.ok) {
       approvedGrantCheckedArgs = beforeArtifactArgs;
     } else if (hadArtifactExpansion || hadSnippetExpansion) {
-      grantCheck = consumeGrantSnapshot(suppliedApproval, name, args, process.env.WCU_APPROVAL_SECRET, usedApprovalGrants, Date.now(), process.env.WCU_APPROVAL_LEDGER);
+      grantCheck = consumeGrantSnapshot(suppliedApproval, name, args, process.env.WCU_APPROVAL_SECRET, usedApprovalGrants, Date.now(), process.env.WCU_APPROVAL_LEDGER, grantScope);
       if (grantCheck.ok) approvedGrantCheckedArgs = args;
     }
     if (!grantCheck.ok) {
@@ -25298,12 +25299,13 @@ async function backendText(action, args, timeoutMs, request, desk) {
     const isDestructiveLabel = isDesktopWriteAction && !navigated && isDestructiveBurstLabel(deskTraceName);
     if (isDestructiveKey || isDestructiveLabel) {
       try {
-        trajectoryInvariantLedger.recordIrreversibleOp(deskSessionId, deskTurnId, {
+        const recorded = trajectoryInvariantLedger.recordIrreversibleOp(deskSessionId, deskTurnId, {
           action,
           label: deskTraceName || (isDestructiveKey ? 'Delete' : action),
           target: String(args?.elementId ?? args?.nativeWindowHandle ?? ''),
           isDestructive: true,
         });
+        if (recorded.escalated && result.v7) result.v7.pendingSafetyChecks = recorded.pendingSafetyChecks;
       } catch { }
     }
   }
