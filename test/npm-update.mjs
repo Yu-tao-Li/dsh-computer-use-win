@@ -92,7 +92,26 @@ try {
   const linked=JSON.parse(readFileSync(profileManifest));linked.dependencies[name]='file:../checkout';put(profileManifest,linked);
   assert.equal((await start()).status,404);
   linked.dependencies[name]='file:D:/Downloads/'+name+'-'+old+'-local.1.tgz';put(profileManifest,linked);
-  assert.deepEqual((await (await fetch(url,{headers})).json()).package,{source:'npm',installedVersion:old,runningVersion:old,profile:'desktop'});
+  // Local scope is optional. An absent UI, oversized file or unreadable host
+  // cannot turn a successful package check into an error.
+  const describe=async()=>(await (await fetch(url,{headers})).json()).package;
+  const {dshVersion,...basic}=await describe();
+  assert.deepEqual(basic,{source:'npm',installedVersion:old,runningVersion:old,profile:'desktop'});
+  if(dshVersion!==undefined)assert.match(dshVersion,/^\d+\.\d+\.\d+/);
+  const anchor=path.join(dir,'host','package.json');
+  const hostDir=path.join(dir,'host','node_modules','@deepseek-ai','dsh');
+  mkdirSync(hostDir,{recursive:true});
+  put(path.join(hostDir,'package.json'),{name:'@deepseek-ai/dsh',version:'0.4.0-rc.2'});
+  handler=make({getProfile:()=>({...profile,installAnchor:anchor})});
+  const client=path.join(root,'mcp','client.js');
+  mkdirSync(path.dirname(client),{recursive:true});
+  for(const text of ['first','changed copy']){
+    writeFileSync(client,text);
+    assert.deepEqual(await describe(),{...basic,dshVersion:'0.4.0-rc.2',clientSha256:createHash('sha256').update(text).digest('hex')});
+  }
+  writeFileSync(client,Buffer.alloc(4*1024*1024+1));
+  assert.deepEqual(await describe(),{...basic,dshVersion:'0.4.0-rc.2'});
+  unlinkSync(client);
   linked.dependencies[name]=old;put(profileManifest,linked);
   handler=make({loadHost:async()=>({semver,compatible:()=>false})});
   const incompatible=await (await start()).json();

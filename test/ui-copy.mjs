@@ -1,10 +1,11 @@
+import {createHash,webcrypto,randomBytes} from 'node:crypto';
 import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
 const source=fs.readFileSync(new URL('../mcp/client.js',import.meta.url),'utf8');
 const savedAdvisories=new Map();
 let definition;
-const context={window:{__ModuleLoader__:{load:d=>definition=d}},
-  localStorage:{getItem:k=>savedAdvisories.get(k),setItem:(k,v)=>savedAdvisories.set(k,v)}};
-vm.runInNewContext(source.replace('return {apply,inject:', 'return {apply,dictionaries,composerTrigger,readReleaseAdvisory,claimAdvisory,inject:'),context);
+const context={crypto:webcrypto,TextEncoder,window:{__ModuleLoader__:{load:d=>definition=d}},
+  localStorage:{getItem:k=>savedAdvisories.get(k),setItem:(k,v)=>savedAdvisories.set(k,v),removeItem:k=>savedAdvisories.delete(k)}};
+vm.runInNewContext(source.replace('return {apply,inject:', 'return {apply,dictionaries,composerTrigger,readReleaseAdvisory,claimAdvisory,advisoryMatches,noticeCommand,inject:'),context);
 const fresh=()=>definition.factory(()=>({}));
 const dict=fresh().dictionaries;
 assert.deepEqual(Object.keys(dict.zh).sort(),Object.keys(dict.en).sort());
@@ -35,11 +36,65 @@ const pkg=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url))
     {kind:['support']},{zh:'text'},{url:'https://example.org'},{script:'alert(1)'},{extra:0},
     {minVersion:'01.2.3'},{maxVersion:null},{maxVersion:'1.0.0-rc..2'},{minVersion:'1.1.0',maxVersion:'0.9.0'},
     {startsAt:'2026-02-31T00:00:00Z'},{expiresAt:'2030-01-02T00:00:00Z'},{expiresAt:1}])assert.equal(check(bad),null);
+  const known='a'.repeat(64),other='b'.repeat(64);
+  for(const bad of [{minDsh:'~0.4'},{maxDsh:'0.4.0-rc.01'},{minDsh:'0.4.1',maxDsh:'0.4.0'},
+    {browser:'*'},{feature:'chat'},{feature:'desktop',browser:'edge'},{audienceSha256:'a@b.org'},
+    {clientSha256:'0'.repeat(63)},{clientSha256:[known]},{kind:'integrity'},{officialClientSha256:known},
+    {kind:'integrity',officialClientSha256:known},{kind:'integrity',officialClientSha256:known,clientSha256:other,minVersion:'1.0.0',maxVersion:'1.0.0'}])
+    assert.equal(check(bad),null,JSON.stringify(bad));
+  const view={browserEnabled:true,browserApp:'edge',computerUseEnabled:false};
+  const facts={dshVersion:'0.4.0-rc.2',clientSha256:known};
+  const scope={minDsh:'0.4.0-rc.2',maxDsh:'0.4.0',feature:'browser',browser:'edge'};
+  const matches=(rule,local=facts,settings=view,connected=[],extension=true)=>{
+    const parsed=check(rule);
+    assert.ok(parsed);
+    return fresh().advisoryMatches({...parsed,end:Date.now()+60000},local,settings,connected,extension);
+  };
+  assert.equal(matches(scope),true);
+  assert.equal(matches(scope,{}),false);
+  for(const v of ['0.4.0-rc.1','0.4.1','unknown'])assert.equal(matches(scope,{dshVersion:v}),false);
+  assert.equal(matches(scope,{dshVersion:'0.4.0'}),true);
+  assert.equal(matches(scope,facts,{...view,browserEnabled:false}),false);
+  assert.equal(matches({feature:'desktop'}),false);
+  assert.equal(matches({feature:'desktop'},facts,{computerUseEnabled:true}),true);
+  const fx={...scope,browser:'firefox',feature:'extension'};
+  assert.equal(matches(fx,facts,view,[{id:'firefox'}]),true);
+  assert.equal(matches(fx,facts,view,[{id:'firefox'}],false),false);
+  assert.equal(matches(fx),false);
+  assert.equal(matches({...scope,clientSha256:known}),true);
+  assert.equal(matches({...scope,clientSha256:other}),false);
+  assert.equal(matches({...scope,clientSha256:known},{}),false);
+  const difference={kind:'integrity',minVersion:'1.0.0',maxVersion:'1.0.0',officialClientSha256:known};
+  assert.equal(matches(difference),false);
+  assert.equal(matches(difference,{}),false);
+  assert.equal(matches(difference,{clientSha256:other}),true);
+  assert.equal(matches({audienceSha256:known}),false);
+  const code='cuwin-'+example.id+'-'+randomBytes(16).toString('hex');
+  const audience={audienceSha256:createHash('sha256').update(code).digest('hex')};
+  const join=query=>fresh().noticeCommand(query,k=>dict.en[k]);
+  for(const query of ['','notice code','接收码','CUWIN-abc','cuwin-x-'+known])assert.equal(join(query),null);
+  const subscription=join(code.toUpperCase());
+  assert.ok(subscription);
+  assert.equal(matches(audience),false,'Searching alone does not opt in');
+  await subscription.run();
+  assert.ok(matches(audience));
+  assert.equal(matches({...audience,id:'other-notice'}),false);
+  assert.equal(matches({...audience,audienceSha256:other}),false);
+  const receiptKey='dsh-computer-use-win.notice-code.v1';
+  const stored=savedAdvisories.get(receiptKey);
+  assert.ok(stored&&!stored.includes(code)&&!stored.includes(code.slice(-32)));
+  await join('接收码').run();
+  assert.equal(matches(audience),false);
+  savedAdvisories.set(receiptKey,JSON.stringify({...JSON.parse(stored),until:Date.now()-1}));
+  assert.equal(matches(audience),false);
+  assert.equal(savedAdvisories.has(receiptKey),false);
   const item={id:example.id,end:Date.now()+60000};
   assert.ok(claim(item));
   assert.equal(fresh().claimAdvisory(item),false,'Restart retains seen IDs');
   context.localStorage={getItem(){throw Error('blocked')},setItem(){throw Error('full')}};
   const fallback=fresh();
+  await join(code).run();
+  assert.equal(matches(audience),false);
   assert.ok(fallback.claimAdvisory(item));
   assert.equal(fallback.claimAdvisory(item),false,'Use memory when storage is unavailable');
   assert.ok(fallback.claimAdvisory({...item,id:'new-id'}));

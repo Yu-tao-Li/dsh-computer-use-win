@@ -45,7 +45,7 @@ app.whenReady().then(async()=>{
         "if(id){if(o.lost||!o.operations)return {status:404,body:{}};const next=o.cancelled?{state:'cancelled'}:o.operations.shift()||{state:'running'};if(next.state==='failed'&&o.removeOnFailure)o.removed=true;return {status:200,body:{operation:{operationId:id,beforeVersion:o.installed,installedVersion:o.installed,progress:{phase:null},outcome:{restartRequired:true},failure:null,...next}}};}"+
         // As the plugin does: a running update first, then nothing newer than what is installed.
         "if(call.method==='POST'){if(o.busy)return {status:409,body:{failure:{code:'OPERATION_BUSY'}}};if(q.get('version')===o.installed)return {status:400,body:{failure:{code:'RESOLVED_VERSION_MISMATCH'}}};n++;return {status:202,body:{operation:{operationId:'boot-update-'+n,state:'running',progress:{phase:'resolving'}}}};}"+
-        "return o.absent||o.removed||!o.installed?{status:404,body:{}}:{status:200,body:{package:{source:'npm',installedVersion:o.installed,runningVersion:window.V,profile:o.profile||'desktop'}}};"+
+        "return o.absent||o.removed||!o.installed?{status:404,body:{}}:{status:200,body:{package:{source:'npm',installedVersion:o.installed,runningVersion:window.V,profile:o.profile||'desktop',dshVersion:o.host,clientSha256:o.clientSha256}}};"+
       "}"+
       "if(u.startsWith('/dsh-computer-use-win/api/browser-extension?openStore='))return {status:window.storeOpenStatus,body:{ok:window.storeOpenStatus===200}};"+
       "if(u==='/dsh-computer-use-win/api/browser-extension')return call.headers['x-wcu-request']==='1'?{status:200,body:JSON.parse(JSON.stringify(window.extensionState))}:{status:403,body:{}};"+
@@ -2147,6 +2147,30 @@ app.whenReady().then(async()=>{
     await checkBar('skip',options);
     assert.equal(await evaluate(present),false,options);
   }
+  await checkBar('host',"{host:'0.4.0-rc.2',advisory:{...window.advisory('host'),minDsh:'0.4.0-rc.2',maxDsh:'0.4.0'}}");
+  await until(present);
+  await checkBar('missing',"{advisory:{...window.advisory('missing'),minDsh:'0.4.0-rc.2'}}");
+  assert.equal(await evaluate(present),false);
+  await checkBar('copy',"{clientSha256:'a'.repeat(64),advisory:{...window.advisory('copy','integrity'),minVersion:window.V,maxVersion:window.V,officialClientSha256:'b'.repeat(64)}}");
+  await until(present);
+  await checkBar('official',"{clientSha256:'b'.repeat(64),advisory:{...window.advisory('official','integrity'),minVersion:window.V,maxVersion:window.V,officialClientSha256:'b'.repeat(64)}}");
+  assert.equal(await evaluate(present),false);
+  // Winning the version race must neither trust a mirror's notice nor discard
+  // a slower official result. An old response cannot affect a newer check.
+  const slowOfficial=async id=>{
+    await recheck("(()=>{const base=window.fakeUpdate({installed:window.V,mirror:window.V,latest:window.V,advisory:window.advisory('"+id+"')});return call=>call.url.includes('registry.npmjs.org')?new Promise(resolve=>{window.answerNpm=()=>resolve(base(call))}):base(call)})()");
+    await until("window.__wcuUpdateTest.state().phase==='latest'&&!window.__wcuUpdateTest.state().checking");
+    assert.equal(await evaluate(present),false);
+    assert.equal(await evaluate("window.fetchCalls.filter(c=>c.url.endsWith('/latest')).length"),3);
+  };
+  await slowOfficial('late');
+  await evaluate('window.answerNpm();void 0');
+  await until(present);
+  await slowOfficial('stale');
+  await checkBar('clear',"{advisory:null}");
+  await evaluate('window.answerNpm();void 0');
+  await evaluate("new Promise(r=>requestAnimationFrame(()=>r(true)))");
+  assert.equal(await evaluate(present),false);
   await evaluate("window.opened=[];window.noticeFocus=document.querySelector('[data-wincu-open-palette]');window.noticeFocus.focus()");
   await checkBar('current',"{advisory:window.advisory('current','impersonation')}");
   await until(present);
@@ -2167,6 +2191,10 @@ app.whenReady().then(async()=>{
   await until("!!document.querySelector('[data-recording=true]')");
   await checkBar('next');
   assert.equal(await evaluate(present),false,'No interruption while capturing a shortcut');
+  await evaluate("document.querySelector('[data-wincu-record]').click()");
+  await until(present);
+  await evaluate("document.querySelector('[data-wincu-record]').click()");
+  await until("!"+present);
   await evaluate("document.querySelector('[data-wincu-record]').click()");
   await until(present);
   await evaluate("window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.V});window.__wcuUpdateTest.check()");
@@ -2522,6 +2550,10 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate(updateSwitches),'自动检查:true:false 自动更新:true:false');
   assert.ok(await evaluate("!!document.querySelector('[data-wincu-updates] .wcu-item:nth-child(2) .wcu-art circle')"),'The picture shows the installed tick once Auto-update is on');
   await savePicture('updates-card-auto.png');
+  // A stale result checked on page entry does not auto-install.
+  await evaluate("window.__wcuUpdateTest.reset();window.fetchCalls=[];window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),advisory:window.advisory('page-check')});window.__wcuUpdateTest.check(false)");
+  await until(present);
+  assert.equal(await evaluate("window.fetchCalls.some(c=>c.method==='POST')"),false);
   // With Auto-update the check at DSH start installs what it found, the way
   // Update does (the folder check, then one request for npm's exact version),
   // and opens no dialog: the title says Updated and offers the restart.

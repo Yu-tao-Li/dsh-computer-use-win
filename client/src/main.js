@@ -4067,6 +4067,38 @@ window.__ModuleLoader__.load({
     // Global Quick Command Palette (Ctrl+Shift+K): renders null when closed so
     // the 6-section SettingsCard DOM layout stays 100% unchanged.
     const OPEN_PALETTE_EVENT='wcu:open-quick-palette';
+    // A support contact can give one person or a group an expiring opt-in
+    // code. It never selects an account and is never attached to a request.
+    const AUDIENCE_KEY='dsh-computer-use-win.notice-code.v1';
+    function noticeAudience(){
+      try{
+        const saved=JSON.parse(localStorage.getItem(AUDIENCE_KEY));
+        if(saved&&/^[0-9a-f]{64}$/.test(saved.digest)&&Number.isFinite(saved.until)){
+          if(saved.until>Date.now())return saved;
+          localStorage.removeItem(AUDIENCE_KEY);
+        }
+      }catch{}
+      return null;
+    }
+    function noticeCommand(input,t,onToast){
+      const code=input.trim().toLowerCase();
+      const joining=/^cuwin-([a-z0-9][a-z0-9-]{0,47})-[a-f0-9]{32}$/.exec(code);
+      if(!joining&&(!['接收码','notice code'].includes(code)||!noticeAudience()))return null;
+      return {id:'notice-code',kind:'command',badge:t('cmdPaletteBadgeCommand'),
+        title:t(joining?'releaseJoin':'releaseLeave'),desc:t(joining?'releaseJoinHint':'releaseLeaveHint'),
+        run:async()=>{
+          try{
+            if(joining){
+              const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(code));
+              const digest=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+              localStorage.setItem(AUDIENCE_KEY,JSON.stringify({id:joining[1],digest,until:Date.now()+30*86400000}));
+              if(noticeAudience()?.digest!==digest)throw Error();
+            }else localStorage.removeItem(AUDIENCE_KEY);
+            updateStore.set({});
+            onToast?.({tone:'success',text:t(joining?'releaseJoined':'releaseLeft')},3000);
+          }catch{onToast?.({tone:'error',text:t('releaseCodeFailed')},4000);}
+        }};
+    }
     function QuickCommandPalette({t,onToast,onLaunchWorkflow,onOpenWorkflows,recording=false,initialOpen=false}){
       const [open,setOpen]=React.useState(Boolean(initialOpen));
       const [query,setQuery]=React.useState('');
@@ -4292,7 +4324,10 @@ window.__ModuleLoader__.load({
         return list;
       },[t,hasResumableHandoff,hasPrivacyCurtainOnly,activeHandoff,workflows,onToast,onLaunchWorkflow,onOpenWorkflows]);
 
-      const filtered=React.useMemo(()=>filterQuickCommands(commands,query),[commands,query]);
+      const filtered=React.useMemo(()=>{
+        const command=noticeCommand(query,t,onToast);
+        return command?[command]:filterQuickCommands(commands,query);
+      },[commands,query,t,onToast]);
       const clampedIndex=filtered.length?Math.min(Math.max(0,activeIndex),filtered.length-1):0;
 
       React.useEffect(()=>{
@@ -4341,7 +4376,7 @@ window.__ModuleLoader__.load({
           h('input',{
             ref:inputRef,
             type:'search',
-            className:'wcu-palette-search',
+            className:'wcu-palette-search',autoComplete:'off',spellCheck:false,
             role:'combobox',
             'aria-expanded':'true',
             'aria-controls':'wcu-cmd-palette-list',
@@ -5426,7 +5461,8 @@ window.__ModuleLoader__.load({
     }
     // Hedged race across npmjs and China mirrors: npmjs starts first; if it has
     // not settled within 800 ms (or fails), both China mirrors launch in parallel
-    // and the first valid version wins while aborting slower requests.
+    // and the first valid version wins. Only the original npm request can
+    // finish later to supply a notice, within the same five seconds.
     const UPDATE_REGISTRIES=['https://registry.npmjs.org','https://mirrors.cloud.tencent.com/npm','https://registry.npmmirror.com'];
     // Optional npm metadata on the official latest package only:
     // wcuNotice: {below: "x.y.z", zh: "...", en: "..."}. Mirrors supply versions only.
@@ -5441,8 +5477,9 @@ window.__ModuleLoader__.load({
     function readReleaseAdvisory(data,installed,now=Date.now()){
       const a=data?.wcuAdvisory;
       if(data?.name!==UPDATE_PACKAGE||!a||typeof a!=='object'||Array.isArray(a))return null;
-      const keys=['id','kind','startsAt','expiresAt','minVersion','maxVersion'];
-      if(Object.keys(a).some(key=>!keys.includes(key))||!['support','security','impersonation'].includes(a.kind)||
+      const keys=['id','kind','startsAt','expiresAt','minVersion','maxVersion','minDsh','maxDsh',
+        'feature','browser','clientSha256','officialClientSha256','audienceSha256'];
+      if(Object.keys(a).some(key=>!keys.includes(key))||!['support','security','impersonation','integrity'].includes(a.kind)||
         typeof a.id!=='string'||!/^[a-z0-9][a-z0-9-]{0,47}$/.test(a.id))return null;
       const utc=value=>{
         if(typeof value!=='string'||value.length!==20)return NaN;
@@ -5456,16 +5493,41 @@ window.__ModuleLoader__.load({
       if(!valid(data.version)||!valid(installed))return null;
       if('minVersion' in a&&(!valid(a.minVersion)||compareVersions(installed,a.minVersion)<0))return null;
       if('maxVersion' in a&&(!valid(a.maxVersion)||compareVersions(installed,a.maxVersion)>0))return null;
-      return {id:a.id,kind:a.kind,end};
+      if(('minDsh' in a&&!valid(a.minDsh))||('maxDsh' in a&&!valid(a.maxDsh))||
+        ('minDsh' in a&&'maxDsh' in a&&compareVersions(a.minDsh,a.maxDsh)>0))return null;
+      if('feature' in a&&!['desktop','browser','extension'].includes(a.feature))return null;
+      if('browser' in a&&(!['edge','chrome','firefox'].includes(a.browser)||a.feature==='desktop'))return null;
+      for(const key of ['clientSha256','officialClientSha256','audienceSha256']){
+        if(key in a&&(typeof a[key]!=='string'||!/^[0-9a-f]{64}$/.test(a[key])))return null;
+      }
+      // A differing official digest only makes sense for one exact version.
+      if(a.officialClientSha256&&(a.clientSha256||a.kind!=='integrity'||!a.minVersion||a.minVersion!==a.maxVersion))return null;
+      if(a.kind==='integrity'&&!a.officialClientSha256&&!a.clientSha256)return null;
+      return {...a,end};
+    }
+    function advisoryMatches(a,local,view,connected,extensionOn){
+      if(!a||a.end<=Date.now())return false;
+      if(a.minDsh&&!(compareVersions(local?.dshVersion,a.minDsh)>=0))return false;
+      if(a.maxDsh&&!(compareVersions(local?.dshVersion,a.maxDsh)<=0))return false;
+      if(a.feature==='desktop'&&!view.computerUseEnabled)return false;
+      if((a.feature==='browser'||a.feature==='extension'||a.browser)&&!view.browserEnabled)return false;
+      if(a.feature==='extension'&&!extensionOn)return false;
+      if(a.browser&&!(extensionOn&&connected.some(b=>b.id===a.browser))&&
+        (a.feature==='extension'||view.browserApp!==a.browser))return false;
+      if(a.clientSha256&&a.clientSha256!==local?.clientSha256)return false;
+      if(a.officialClientSha256&&(!/^[0-9a-f]{64}$/.test(local?.clientSha256)||a.officialClientSha256===local.clientSha256))return false;
+      if(!a.audienceSha256)return true;
+      const audience=noticeAudience();
+      return audience?.id===a.id&&a.audienceSha256===audience.digest;
     }
     async function latestNpmVersion(onNotice){
       if(typeof fetch!=='function')return null;
       const controllers=[];
-      let settled=false,mirrorsLaunched=false,pending=0,hedgeTimer=null;
+      let settled=false,mirrorsLaunched=false,pending=0,hedgeTimer=null,official=null;
       return new Promise(resolve=>{
         const cleanup=()=>{
           if(hedgeTimer){clearTimeout(hedgeTimer);hedgeTimer=null;}
-          for(const c of controllers){try{c.abort();}catch{}}
+          for(const c of controllers)if(c!==official){try{c.abort();}catch{}}
         };
         const finish=ver=>{
           if(settled)return;
@@ -5477,19 +5539,19 @@ window.__ModuleLoader__.load({
           pending++;
           const ctrl=typeof AbortController==='function'?new AbortController():null;
           if(ctrl)controllers.push(ctrl);
+          const primary=registry===UPDATE_REGISTRIES[0];
+          if(primary&&onNotice)official=ctrl;
           const timeoutId=ctrl?setTimeout(()=>{try{ctrl.abort();}catch{}},5000):null;
           fetch(registry+'/'+UPDATE_PACKAGE+'/latest',{cache:'no-store',credentials:'omit',...(ctrl?{signal:ctrl.signal}:{})})
             .then(async response=>{
               let data=null;try{data=await response.json();}catch{}
-              if(settled)return;
+              if(ctrl?.signal.aborted||settled&&!(primary&&onNotice))return;
               const status=Number(response?.status)||0;
               if(response.ok){
                 const ver=versionParts(data?.version)?data.version:null;
                 if(ver){
-                  if(registry===UPDATE_REGISTRIES[0]&&!response.redirected){
-                    const direct=status===200&&response.redirected===false&&response.url===registry+'/'+UPDATE_PACKAGE+'/latest';
-                    onNotice?.(readUpdateNotice(data),direct?data:null);
-                  }
+                  if(primary&&status===200&&response.redirected===false&&response.url===registry+'/'+UPDATE_PACKAGE+'/latest')
+                    onNotice?.(readUpdateNotice(data),data);
                   finish(ver);return;
                 }
               }
@@ -5544,7 +5606,13 @@ window.__ModuleLoader__.load({
       updateReceipt(null);
       return null;
     }
-    function settleUpdateCheck({found,latest,confirmation,advisory,metadata,manual}){
+    function noticeState(legacy,data,installed,found){
+      const parsed=readReleaseAdvisory(data,installed);
+      const bulletin=parsed&&!advisorySeen(parsed.id)?parsed:null;
+      const local=bulletin?{dshVersion:found?.dshVersion,clientSha256:found?.clientSha256}:null;
+      return {bulletin,local,advisory:legacy};
+    }
+    function settleUpdateCheck({found,latest,confirmation,advisory,metadata,manual,installAtStartup}){
       if(confirmation?.tracking)return;
       const installed=confirmation?.installed??found?.installedVersion??PLUGIN_VERSION;
       const source=found?'npm':'help';
@@ -5552,21 +5620,33 @@ window.__ModuleLoader__.load({
       const phase=confirmation||compareVersions(installed,found?.runningVersion??PLUGIN_VERSION)>0?'updated':compareVersions(latest,installed)>0?'available':latest?'latest':'unknown';
       const success=phase==='updated';
       const restartRequired=confirmation?.restartRequired??success;
-      const bulletin=readReleaseAdvisory(metadata,installed);
-      updateStore.set({phase,source,installed,latest,advisory:bulletin?null:advisory,bulletin,manual,failure:null,waiting:null,notice:null,stage:null,bytes:null,stoppable:false,stopping:false,checkedAt:Date.now(),restartRequired,refreshRequired:confirmation?.refreshRequired??false,dialog:confirmation?.dialog??false,runtime:found?.profile&&found.profile!=='desktop'?'web':null});
+      const notices=noticeState(advisory,metadata,installed,found);
+      updateStore.set({phase,source,installed,latest,...notices,manual,installAtStartup,failure:null,waiting:null,notice:null,stage:null,bytes:null,stoppable:false,stopping:false,checkedAt:Date.now(),restartRequired,refreshRequired:confirmation?.refreshRequired??false,dialog:confirmation?.dialog??false,runtime:found?.profile&&found.profile!=='desktop'?'web':null});
       if(restartRequired)void probeRestart();
     }
     // Checks run on their own: once per DSH start, and again when the settings
     // page opens on a result that is old or missing, and on "Check for updates".
-    function checkUpdate({fresh=false}={}){
+    let checkSequence=0;
+    function checkUpdate({fresh=false,installAtStartup=false}={}){
       if(updateRun||updateStore.state.phase==='updated')return Promise.resolve();
       if(updateChecking)return updateChecking;
       updateStore.set({checking:true});
+      const sequence=++checkSequence;
       updateChecking=(async()=>{
-        let advisory=null,metadata=null;
-        const [found,latest]=await Promise.all([installedPackage({fresh}),latestNpmVersion((legacy,data)=>{advisory=legacy;metadata=data;})]);
+        let advisory=null,metadata=null,settled=false;
+        const [found,latest]=await Promise.all([installedPackage({fresh}),latestNpmVersion((legacy,data)=>{
+          if(sequence!==checkSequence)return;
+          if(!settled){advisory=legacy;metadata=data;return;}
+          // A mirror won. A late official result may only add the notice for
+          // this check, never change the version or start another operation.
+          const state=updateStore.state;
+          if(!updateRun&&['latest','available'].includes(state.phase)&&!state.notice)
+            updateStore.set(noticeState(null,data,state.installed,found));
+        })]);
         const confirmation=await recoverUpdateConfirmation(found,latest);
-        settleUpdateCheck({found,latest,confirmation,advisory,metadata,manual:fresh});
+        if(sequence!==checkSequence)return;
+        settleUpdateCheck({found,latest,confirmation,advisory,metadata,manual:fresh,installAtStartup});
+        settled=true;
       })().finally(()=>{updateChecking=undefined;updateStore.set({checking:false});});
       return updateChecking;
     }
@@ -5590,7 +5670,7 @@ window.__ModuleLoader__.load({
     async function startupUpdate(){
       const saved=await savedSettings();
       if(saved?.updateCheck===false)return;
-      await checkUpdate();
+      await checkUpdate({installAtStartup:saved?.autoUpdate===true});
       const state=updateStore.state;
       if(saved?.autoUpdate===true&&state.phase==='available'&&!state.notice&&state.source==='npm')await startUpdate({auto:true});
     }
@@ -6030,9 +6110,8 @@ window.__ModuleLoader__.load({
     }
     const ADVISORIES_KEY='dsh-computer-use-win.advisories.v1';
     const seenAdvisories=new Map();
-    function claimAdvisory({id,end}){
+    function advisorySeen(id){
       const now=Date.now();
-      if(end<=now)return false;
       try{
         const saved=JSON.parse(localStorage.getItem(ADVISORIES_KEY));
         if(Array.isArray(saved))for(const row of saved){
@@ -6040,50 +6119,68 @@ window.__ModuleLoader__.load({
         }
       }catch{}
       for(const [key,until] of seenAdvisories)if(until<=now)seenAdvisories.delete(key);
-      if(seenAdvisories.has(id))return false;
+      return seenAdvisories.has(id);
+    }
+    function claimAdvisory({id,end}){
+      if(end<=Date.now()||advisorySeen(id))return false;
       seenAdvisories.set(id,end);
       while(seenAdvisories.size>32)seenAdvisories.delete(seenAdvisories.keys().next().value);
       try{localStorage.setItem(ADVISORIES_KEY,JSON.stringify([...seenAdvisories]));}catch{}
       return true;
     }
     function ReleaseAdvisory({t,item}){
-      const ref=React.useRef(null),claimed=React.useRef(false);
-      const [hidden,hide]=React.useState(false);
-      React.useLayoutEffect(()=>{
+      const ref=React.useRef(null);
+      const dismiss=()=>{
+        claimAdvisory(item);
+        if(updateStore.state.bulletin===item)updateStore.set({bulletin:null,local:null,advisory:null});
+      };
+      React.useEffect(()=>{
+        // Pre-mounted tabs, background windows and a brief layout don't count.
+        // Keep this presentation across a shortcut recording or tab remount.
         const node=ref.current;
         if(!node)return;
-        // A host can pre-mount a hidden settings tab. Wait for its first layout.
-        const show=()=>{
-          if(claimed.current||!node.getClientRects().length)return;
-          claimed.current=claimAdvisory(item);
-          if(!claimed.current)hide(true);
+        let timer,dwell;
+        const visible=()=>{
+          if(document.hidden||!node.isConnected||!node.getClientRects().length)return false;
+          if(node.checkVisibility&&!node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return false;
+          const rect=node.getBoundingClientRect();
+          return rect.top<innerHeight&&rect.bottom>0&&rect.left<innerWidth&&rect.right>0;
         };
-        show();
-        const observer=!claimed.current&&typeof ResizeObserver==='function'?new ResizeObserver(show):null;
+        const watch=()=>{
+          clearTimeout(dwell);
+          if(visible())dwell=setTimeout(()=>{if(visible())claimAdvisory(item);},1200);
+        };
+        const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(watch):null;
         observer?.observe(node);
-        let timer;
+        document.addEventListener('visibilitychange',watch);
+        watch();
         const expire=()=>{
-          const left=item.end-Date.now();
-          if(left<=0)hide(true);
-          else timer=setTimeout(expire,Math.min(left,2147483647));
+          const left=Math.min(item.end,item.audienceSha256?(noticeAudience()?.until??0):Infinity)-Date.now();
+          if(left<=0){
+            if(updateStore.state.bulletin===item)updateStore.set({bulletin:null,local:null,advisory:null});
+          }else timer=setTimeout(expire,Math.min(left,2147483647));
         };
         expire();
-        return ()=>{clearTimeout(timer);observer?.disconnect();};
-      },[item.id,item.end,hidden]);
-      if(hidden)return null;
-      const key={support:'releaseSupport',security:'releaseSecurity',impersonation:'releaseImpersonation'}[item.kind];
+        return ()=>{
+          clearTimeout(timer);clearTimeout(dwell);observer?.disconnect();
+          document.removeEventListener('visibilitychange',watch);
+        };
+      },[item]);
+      const key={support:'releaseSupport',security:'releaseSecurity',impersonation:'releaseImpersonation',integrity:'releaseIntegrity'}[item.kind];
       const label=name=>{const value=t(name);return value&&value!==name?value:dictionaries.en[name];};
       return h('div',{ref,className:'wcu-update-note','data-wincu-advisory':true},
         h('span',{role:'status'},label(key),' ',
           h('span',null,label('releaseWebsite'),' ',h('a',{href:'https://computeruse.win/',target:'_blank',rel:'noopener noreferrer',referrerPolicy:'no-referrer'},'computeruse.win'))),
-        actionButton({compact:true,'data-wincu-dismiss-advisory':true,onClick:()=>hide(true)},label('releaseDismiss')));
+        actionButton({compact:true,'data-wincu-dismiss-advisory':true,onClick:dismiss},label('releaseDismiss')));
     }
-    function UpdateNote({t,ready,autoCheck,autoUpdate,autoUpdateGuide}){
+    function UpdateNote({t,ready,view,connected,extensionOn,autoUpdateGuide}){
+      const {updateCheck:autoCheck,autoUpdate}=view;
       const state=React.useSyncExternalStore(listener=>updateStore.subscribe(listener),()=>updateStore.state);
       if(state.phase==='updating')return h(UpdateProgress,{t,state,autoUpdateGuide});
       if(state.phase==='available'&&state.notice?.kind==='stopped')return h('p',{className:'wcu-update-note','data-wincu-update-note':'stopped',role:'status'},fill(t('updateStopped'),{version:state.notice.version??PLUGIN_VERSION}));
-      if(ready&&(autoCheck||state.manual)&&state.bulletin&&!state.notice&&
-        (state.phase==='latest'||(state.phase==='available'&&!(autoUpdate&&state.source==='npm'&&!state.manual))))
+      if(ready&&(autoCheck||state.manual)&&!state.notice&&
+        (state.phase==='latest'||(state.phase==='available'&&!(state.installAtStartup&&state.source==='npm')))&&
+        advisoryMatches(state.bulletin,state.local,view,connected,extensionOn))
         return h(ReleaseAdvisory,{key:state.bulletin.id,t,item:state.bulletin});
       if(ready&&autoCheck&&!autoUpdate&&state.phase==='available'&&!state.checking&&!state.notice&&state.advisory&&compareVersions(state.installed,state.advisory.below)<0)
         return h(UpdateReminder,{t,state});
@@ -6919,7 +7016,7 @@ window.__ModuleLoader__.load({
           // right above this card, so the card shows only its version there.
           h('div',{className:'wcu-title-row'},!onPluginPage&&h('h2',null,t('title')),h('span',{className:'wcu-version','data-wincu-version':true},onPluginPage?fill(t('updateCurrent'),{version:PLUGIN_VERSION}):'v'+PLUGIN_VERSION),
             h('div',{className:'wcu-title-end'},actionButton({compact:true,'data-wincu-open-palette':true,title:t('cmdPaletteTitle')+' (Ctrl+Shift+K)',onClick:()=>{if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function'){try{window.dispatchEvent(new CustomEvent(OPEN_PALETTE_EVENT));}catch{}}}},t('cmdPaletteTriggerBtn')),h(UpdateInline,{t,autoCheck:view.updateCheck!==false}),h(ReportButton,{t}),noteCompact&&h('div',{className:'wcu-header-actions','data-compact':true},h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win',target:'_blank',rel:'noopener noreferrer',className:'wcu-project-icon',title:t('projectTitle'),'aria-label':t('projectTitle')},linkIcon('github'),h('span',null,'GitHub')),noteToggle))),
-          h(UpdateNote,{t,ready:available&&!recording,autoCheck:view.updateCheck,autoUpdate:view.autoUpdate,autoUpdateGuide}),
+          h(UpdateNote,{t,ready:available&&!recording,view,connected:extensionLoadedKey===extensionBrowserKey?connectedBrowsers:[],extensionOn,autoUpdateGuide}),
           !writable&&h('p',{className:'wcu-notice',role:'status','data-tone':'error','data-wincu-readonly':true},t(available?'unavailable':'notLoaded')),
           Object.keys(defaults).some(key=>!supportsSetting(key))&&h('p',{className:'wcu-notice',role:'status','data-wincu-settings-restart':true},t('settingsRestartHint'))),
         h(DoctorPanel,{t,desktopEnabled:view.computerUseEnabled,connectionText,connectionState,browserApp:view.browserApp,onRecheck:recheckBrowsers,
@@ -8634,7 +8731,7 @@ window.__ModuleLoader__.load({
         const delay=Number.isFinite(globalThis.__wcuUpdateDelayMs)?globalThis.__wcuUpdateDelayMs:8000;
         // Tests set the delay; they also get a way back to a fresh, unchecked
         // state, and can run the start's steps again.
-        if(Number.isFinite(globalThis.__wcuUpdateDelayMs))globalThis.__wcuUpdateTest={check:()=>checkUpdate({fresh:true}),startup:()=>startupUpdate(),state:()=>updateStore.state,reset:({keepReceipt=false}={})=>{if(!keepReceipt)updateReceipt(null);updateChecking=undefined;npmUpdateProbeInFlight=null;const keepGuide=updateStore.state.autoUpdateGuide==='saving';updateStore.set({phase:'idle',checking:false,waiting:null,checkedAt:undefined,failure:null,percent:null,installed:undefined,latest:undefined,source:undefined,runtime:null,restartVia:undefined,restarting:false,restartFailed:false,dialog:false,restartRequired:false,refreshRequired:false,stage:null,bytes:null,stoppable:false,stopping:false,stopLate:false,stopUnsupported:false,notice:null,...(keepGuide?{}:{autoUpdateGuide:'idle',autoUpdateError:null})});}};
+        if(Number.isFinite(globalThis.__wcuUpdateDelayMs))globalThis.__wcuUpdateTest={check:(fresh=true)=>checkUpdate({fresh}),startup:()=>startupUpdate(),state:()=>updateStore.state,reset:({keepReceipt=false}={})=>{if(!keepReceipt)updateReceipt(null);checkSequence++;updateChecking=undefined;npmUpdateProbeInFlight=null;const keepGuide=updateStore.state.autoUpdateGuide==='saving';updateStore.set({phase:'idle',checking:false,bulletin:null,local:null,advisory:null,manual:false,installAtStartup:false,waiting:null,checkedAt:undefined,failure:null,percent:null,installed:undefined,latest:undefined,source:undefined,runtime:null,restartVia:undefined,restarting:false,restartFailed:false,dialog:false,restartRequired:false,refreshRequired:false,stage:null,bytes:null,stoppable:false,stopping:false,stopLate:false,stopUnsupported:false,notice:null,...(keepGuide?{}:{autoUpdateGuide:'idle',autoUpdateError:null})});}};
         if(updateStarted||delay<0||typeof setTimeout!=='function'||typeof fetch!=='function')return ()=>{};
         updateStarted=true;
         const timer=setTimeout(()=>{void startupUpdate().catch(()=>{});},delay);

@@ -1,8 +1,10 @@
 # Computer Use Win 发布流程
 
-每版用一份[发版核对单](publish/release-checklist.md)。主包、浏览器扩展和商店各有版本与状态，分别记录。**只有 npm 发布由标签自动触发**，GitHub Release、官网、Wiki、三家商店和 Issue 都需要逐项核实。
+每版用一份[发版核对单](publish/release-checklist.md)。主包、浏览器扩展和商店各有版本与状态，分别记录。**标签只触发检查和归档。** npm 上传需要对已验收的安装包单独放行。GitHub Release、官网、Wiki、三家商店和 Issue 都需要逐项核实。
 
 把核对单复制到发版 PR 正文。合并后在同一 PR 继续更新，直到最后一项有结论。未公开的复现材料和账号信息只放在私有验收记录中。每项写明负责人、证据和结果，无需改动也要写明核对依据。
+
+**收到暂停指令，立即停止后续发布。** 先取消所有相关的排队中和进行中的发布任务，包括已启动的远程任务（`gh run cancel <运行号>`）。回读每项任务和公开渠道，分别告知已停止、已生效和仍待确认的操作。取消请求送达不代表上传已停止。未经重新放行不得恢复，已上线的包不得重发、撤回或切换默认版本。旧标签使用当时的流程，重跑仍可能上传，禁止用重跑来检查状态。
 
 ## 1. 定范围与分工
 
@@ -91,11 +93,23 @@ git push origin "refs/tags/$tag"
 if ($LASTEXITCODE -ne 0) { throw 'Check remote tag and Release run before retrying' }
 ```
 
-推送 `vX.Y.Z` 会触发 [Release](.github/workflows/release.yml)，在标签提交上重新执行完整 CI，核对版本和包内容，再通过 OIDC 发布。**失败时先查下文异常处置。**
+### 核验归档，再单独放行 npm
+
+1. 推送标签只触发 [Release](.github/workflows/release.yml) 的 `verify` 和 `prepare`。核对标签运行号、完整提交、全部 CI 任务和摘要。下载该次运行的 `npm-package-<尝试次数>`，在隔离环境核实 TGZ 的 SHA-256 与已验收包相同。归档保留 14 天。产物有变化则回到验收步骤。
+2. 向仓库负责人报告版本、提交、运行链接、TGZ 摘要、首次失败与复测情况。**待负责人看过结果并明确批准该包上传 npm 后**，才可单独执行下列命令。不要把它与推标签、轮询验收或自动重试串在一起。确认目标版本仍未被占用，期间没有暂停指令。
+3. 使用已复核的标签作为手动工作流的 `--ref`，传入同一标签检查的运行号、完整提交和 TGZ 摘要。只上传这份归档，不重新构建。分支、摘要不符、检查未通过或重跑上传任务均不能发布。
+
+```powershell
+$run = '已通过的标签检查运行号'
+$digest = '已核实的 TGZ SHA-256'
+gh workflow run release.yml --ref "$tag" -f "verified_run=$run" -f "commit=$sha" -f "sha256=$digest"
+```
+
+记录新的手动运行号及结果。失败或中断时先按下文异常处置核实是否已上线，禁止直接再点一次。
 
 ## 6. 验证线上安装包并逐单通知
 
-1. **npm**。确认 `verify` 与 `release` 成功。核实 `npm config get registry` 指向 `https://registry.npmjs.org/`。在同一 PowerShell 会话中切换到新的空目录查询并下载，避免覆盖本地候选包。核实 `latest`、`dist.integrity` 与下载结果，检查文件数、解包大小和内容差异。记录 SHA-256，隔离复测实际新装、升级和多任务，确认重启后加载的是该版。
+1. **npm**。分别确认标签运行的 `verify`、`prepare` 和手动运行的 `release` 成功。核实 `npm config get registry` 指向 `https://registry.npmjs.org/`。在同一 PowerShell 会话中切换到新的空目录查询并下载，避免覆盖本地候选包。核实 `latest`、`dist.integrity` 与下载结果，检查文件数、解包大小和内容差异。记录 SHA-256，隔离复测实际新装、升级和多任务，确认重启后加载的是该版。
 
    ```powershell
    npm view dsh-computer-use-win dist-tags.latest
@@ -142,9 +156,27 @@ if ($LASTEXITCODE -ne 0) { throw 'Check remote tag and Release run before retryi
 }
 ```
 
-- 单个对象放在 `package.json` 顶层。`kind` 可选 `support`（即将停止支持）、`security`（请先在项目仓库提供安全说明）或 `impersonation`（冒充项目方收费或索取验证码）。文案和官网链接固定在客户端，远端不得提供正文、网址、命令或其他字段。提醒只说明风险，不能证明本机客户端是否经过修改。编号限 1–48 个小写英文字母、数字或连字符，以字母或数字开头，同一事项沿用同一编号。
-- 版本上下限均包含，可分别省略。填写三段数字或带预发布后缀的版本，不写 `v` 或构建元数据。两个时间均必填，使用 UTC 整秒，含开始时刻、不含结束时刻，最长 180 天。仅接受官方 npm 的直接响应，复用更新检查。没有单独的公告服务器或独立签名。只在支持该字段的设置页生效，0.7.4 及更早版本忽略新字段。
-- 在隔离 Windows 环境执行 `node test/ui-copy.mjs` 和 `node test/client-settings-contract.mjs`。前者验证包内可选字段及边界，后者以模拟响应验收显示、去重和网络请求。发版前检查正式安装包元数据。随新的 npm `latest` 版本生效，撤回时在下一正式版移除该字段，旧提示最迟按原到期时间失效。紧急事项另用公开安全通告。不要改推版本标签，也不要借用旧版弹窗重复提示。
+- 在 `package.json` 顶层最多放一个对象。只允许 `support`（停止支持）、`security`（先在仓库提供安全说明）、`impersonation`（冒充项目方投放广告或收费）、`integrity`（核对本机设置页文件）。展示文案及官网地址内置，不能附加正文、链接或命令。编号限 1–48 个小写英文字母、数字或连字符，以字母或数字开头。同一事项沿用同一编号。
+- 只有官方 npm 的直接响应能提供提醒。没有独立签名或实时推送。0.7.4 及更早的客户端不认识新字段。两个时间都必填，采用 UTC 整秒，含开始时刻、不含结束时刻，最长 180 天。上例只演示结构。
+- 以下选填条件同时满足才显示，信息不足时跳过。没有筛选条件才会覆盖所有支持该功能的版本，包括当前版本。版本均含上下限，可分别省略。写三段数字或带预发布后缀的版本，不加 `v` 和构建元数据。
+
+| 条件 | 在本机核对的内容 |
+| --- | --- |
+| `minVersion`、`maxVersion` | 已安装的插件版本 |
+| `minDsh`、`maxDsh` | 从宿主安装目录读到的 DSH 版本，不由桥接包推断 |
+| `feature` | `desktop`、`browser` 或 `extension` 已启用 |
+| `browser` | `edge`、`chrome` 或 `firefox` 已选用或已连接。指定 `extension` 时须有对应连接。不可与 `desktop` 混用 |
+| `clientSha256` | 与已核实的受影响样本 `mcp/client.js` 完全一致。不要只凭文件名或分发渠道认定风险 |
+| `officialClientSha256` | 与指定版本的官方设置页文件有差异。仅限 `integrity`，版本上下限必须相同，不得与上一项并用。先独立核对 npm 的签名和来源证明，再从该版 TGZ 提取原始文件计算摘要，不能使用工作树文件 |
+| `audienceSha256` | 用户主动输入接收码并确认，在 30 天内命中相同提醒编号和接收码摘要 |
+
+**单人和小组**。仅在双方约定时离线生成随机码。把下例的 `example-1` 换成实际提醒编号。同组共用一个码。通过已约定的渠道交给接收者，只把小写十六进制的摘要放入公开清单。不能使用姓名、账号、设备编号或可猜的短口令。清单公开，接收码仅控制显示，不能用来发送私密内容。
+
+```powershell
+node -e "const c=require('node:crypto'),code='cuwin-example-1-'+c.randomBytes(16).toString('hex'); console.log(code,c.createHash('sha256').update(code).digest('hex'))"
+```
+
+在隔离 Windows 环境执行 `node test/ui-copy.mjs`、`node test/npm-update.mjs` 和 `node test/client-settings-contract.mjs`。核对正常、命中与相邻未命中三组结果及安装包元数据。随新的 npm `latest` 版本生效，撤回时在下一正式版移除字段，已显示的提醒到期自动消失。紧急事项另用公开安全通告，定向联系优先使用约定渠道，不要为单独通知一个人发版。不要改推标签或借旧版弹窗重复提示。
 
 ### dshmarket
 
