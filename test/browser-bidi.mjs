@@ -510,8 +510,16 @@ console.log(JSON.stringify({ offline: 'passed', tests: passed }));
 if (!process.argv.includes('--live')) console.log('SKIP live Gecko: pass --live to execute real-browser checks');
 else {
   const executable = await discoverGecko(process.env);
-  if (!executable) console.log('SKIP live Gecko: no registered Firefox-family executable found');
+  if (!executable) throw new Error('No live Firefox available');
   else {
+    const send = BidiConnection.prototype.send;
+    let phase = 'owned';
+    BidiConnection.prototype.send = async function(method,...args) {
+      if (!['session.new','session.end','session.subscribe'].includes(method)) return send.call(this,method,...args);
+      const t = Date.now();
+      try { const result = await send.call(this,method,...args); console.log('BIDI',phase,method,args[0]?.events?.[0],Date.now()-t,'ok');return result; }
+      catch(error){console.log('BIDI',phase,method,args[0]?.events?.[0],Date.now()-t,'error'); throw error;}
+    };
     const root = process.env.WCU_TEST_OUTPUT || path.join(os.tmpdir(), 'wcu-bidi-live'); mkdirSync(root, { recursive: true });
     // Show the browser window stays on (HEADLESS 0): the started Firefox must
     // still run headless instead of failing every call.
@@ -552,13 +560,13 @@ else {
     const competing = new BidiBrowserLane({ env: { WCU_BROWSER_BIDI_URL: owned.endpoint } });
     let verify, client;
     try {
-      const listing = await external.annotateWindows({ windows: [] });
+      phase = "external"; const listing = await external.annotateWindows({ windows: [] });
       assert.equal(listing.browserLane.browsers[0].source, 'configured'); assert.equal(external.owned, undefined);
       const opened = await external.run('set_value', { elementId: 'new-tab', value: 'data:text/html,<h1>External fixture</h1>' });
-      await assert.rejects(competing.ensure(), /Maximum number of active sessions/);
+      phase = "competing"; await assert.rejects(competing.ensure(), /Maximum number of active sessions/);
       assert.match((await external.run('tree', { browserTab: opened.meta.opened.id })).text, /External fixture/);
       await external.shutdown(); assert.equal(owned.exited, false);
-      await competing.ensure();
+      phase = "reconnect"; await competing.ensure();
       assert.ok([...competing.tabs.values()].some(t => /External%20fixture|External fixture/.test(t.url)));
       await competing.shutdown(); assert.equal(owned.exited, false);
       const liveHttp = http.createServer((req, res) => {
