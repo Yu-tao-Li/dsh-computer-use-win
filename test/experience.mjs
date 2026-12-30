@@ -141,17 +141,30 @@ assert.equal((await learning.readApp(notepad.key)).notes.find((note) => note.id 
 await learning.saveNote(notepad, { text: '保存后标题栏的星号会消失。', source: 'auto' });
 assert.equal((await learning.readApp(notepad.key)).notes.find((note) => note.id === auto.note.id).off, false);
 
-// Twelve notes per app: an automatic note makes room, user notes do not.
+// Saving more notes does not evict earlier ones or grow the normal prompt.
 const crowded = learning.appForImage('crowded.exe');
 for (let i = 0; i < 11; i++) await learning.saveNote(crowded, { text: 'user note ' + i });
 await learning.saveNote(crowded, { text: 'automatic note', source: 'auto' });
 await learning.saveNote(crowded, { text: 'user note 11' });
-let crowdedNotes = (await learning.readApp(crowded.key)).notes;
-assert.equal(crowdedNotes.length, 12);
-assert.ok(!crowdedNotes.some((note) => note.text === 'automatic note'));
-await assert.rejects(learning.saveNote(crowded, { text: 'user note 12' }), /EXPERIENCE_FULL/);
-assert.equal(await learning.forgetNote(crowdedNotes[0].id), 'crowded');
-assert.equal((await learning.readApp(crowded.key)).notes.length, 11);
+await learning.saveNote(crowded, { text: 'user note 12' });
+await learning.saveNote(crowded, { text: 'USER NOTE 12' });
+const storedApp = await learning.readApp(crowded.key);
+assert.equal(storedApp.notes.length, 14);
+assert.ok(storedApp.notes.some((note) => note.text === 'automatic note'));
+assert.equal(learning.notesForModel(storedApp).notes.length, 3);
+assert.equal(await learning.forgetNote(storedApp.notes[0].id), 'crowded');
+assert.equal((await learning.readApp(crowded.key)).notes.length, 13);
+{
+  const notes = Array.from({ length: 80 }, (_, i) => ({
+    ...storedApp.notes[0], id: 'note' + i, text: '窗口提示'.repeat(45) + i, needsRecheck: i === 79
+  }));
+  const runs = [{ at: 10, apps: [crowded.key], outcome: 'done', steps: [{ tool: 'recent_action' }] }];
+  const review = learning.reviewInput(runs, [{ ...storedApp, notes }]);
+  assert.ok(review.length <= 14000);
+  assert.match(review, /recent_action/);
+  assert.match(review, /\[note79\]/);
+  assert.match(review, /68 additional notes omitted/);
+}
 assert.equal(await learning.forgetNote('deadbeef'), null);
 
 // A damaged file is set aside, not lost.
