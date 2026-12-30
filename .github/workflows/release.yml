@@ -1,56 +1,103 @@
 name: Release
 
-# On a version tag (v1.2.3): run CI on the tagged commit, check that the tag
-# matches package.json, check the package, then publish to npm. npm accepts the upload
-# through trusted publishing: npmjs.com trusts this workflow file in this
-# repository and checks a short-lived identity token that GitHub issues to the
-# run, so no npm token is stored anywhere. npm adds provenance on its own.
-# One-time setup on npmjs.com and the release steps: PUBLISH.md.
+# Tag pushes verify and archive only. A separate dispatch against that exact
+# tag is the only path to npm. See PUBLISH.md for the review and stop procedure.
 on:
   push:
-    tags:
-      # Plain versions only, so a prerelease never becomes npm's latest.
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      verified_run:
+        description: Successful Release tag check (run ID)
+        type: string
+        required: true
+      commit:
+        description: Reviewed full commit SHA
+        type: string
+        required: true
+      sha256:
+        description: Reviewed npm tarball SHA-256
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   verify:
+    if: github.event_name == 'push'
     uses: ./.github/workflows/ci.yml
 
-  release:
+  prepare:
     needs: verify
-    permissions:
-      contents: read
-      id-token: write # trusted publishing: the identity token npm checks
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check the tagged package
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw package.json | ConvertFrom-Json
+          if ($pkg.name -cne 'dsh-computer-use-win' -or $env:GITHUB_REF_NAME -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or $env:GITHUB_REF_NAME -cne "v$($pkg.version)") {
+            throw 'Expected the release tag to match the stable package version'
+          }
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check:pack
+      - name: Record the exact archive for review
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $file = npm pack --ignore-scripts --silent
+          $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+          "Review $file | run $env:GITHUB_RUN_ID | commit $env:GITHUB_SHA | SHA-256 $digest" |
+            Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package-${{ github.run_attempt }}
+          path: dsh-computer-use-win-*.tgz
+          if-no-files-found: error
+          retention-days: 14
 
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && github.run_attempt == '1'
+    runs-on: windows-latest
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - name: Match a successful tag check and its exact archive
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK_RUN: ${{ inputs.verified_run }}
+          REVIEWED_COMMIT: ${{ inputs.commit }}
+          REVIEWED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = $env:GITHUB_REF_NAME
+          if ($env:GITHUB_RUN_ATTEMPT -ne '1' -or $env:GITHUB_REF_TYPE -ne 'tag' -or $tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or
+              $env:CHECK_RUN -notmatch '\A[1-9][0-9]*\z' -or $env:REVIEWED_COMMIT -cne $env:GITHUB_SHA -or
+              $env:REVIEWED_SHA256 -notmatch '\A[a-f0-9]{64}\z') { throw 'Expected a reviewed tag, run, commit and archive' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:CHECK_RUN" | ConvertFrom-Json
+          if ($run.event -cne 'push' -or $run.path -cne '.github/workflows/release.yml' -or
+              $run.head_branch -cne $tag -or $run.head_sha -cne $env:GITHUB_SHA -or
+              $run.status -cne 'completed' -or $run.conclusion -cne 'success') { throw 'Tag verification does not match' }
+          gh run download $env:CHECK_RUN --repo $env:GITHUB_REPOSITORY --name "npm-package-$($run.run_attempt)" --dir reviewed
+          $file = "reviewed/dsh-computer-use-win-$($tag.Substring(1)).tgz"
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $env:REVIEWED_SHA256) { throw 'Archive digest mismatch' }
+          "REVIEWED_ARCHIVE=$file" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-
-      - name: Verify tag matches package version
+      - name: Publish only the reviewed archive
         shell: pwsh
         run: |
-          $pkg = (Get-Content -Raw package.json | ConvertFrom-Json).version
-          $tag = "${{ github.ref_name }}".TrimStart('v')
-          if ($pkg -ne $tag) { throw "Tag $tag does not match package.json version $pkg" }
-
-      - name: Check npm supports trusted publishing
-        shell: pwsh
-        run: |
-          $npm = [version](npm --version)
-          if ($npm -lt [version]'11.5.1') { throw "npm $npm cannot use trusted publishing; it needs 11.5.1 or later" }
-
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Verify build and pack hygiene
-        run: npm run check:pack
-
-      - name: Publish to npm
-        run: npm publish
+          if ($env:GITHUB_RUN_ATTEMPT -ne '1' -or !$env:REVIEWED_ARCHIVE) { throw 'A new dispatch is required' }
+          if ([version](npm --version) -lt [version]'11.5.1') { throw 'npm 11.5.1 or later is required for trusted publishing' }
+          npm publish "./$env:REVIEWED_ARCHIVE" --ignore-scripts --provenance --registry=https://registry.npmjs.org

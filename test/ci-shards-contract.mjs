@@ -1,5 +1,6 @@
 // Contract test for CI shard partitioning and host-integration matrix integrity.
 import assert from 'node:assert/strict';
+import { load } from 'js-yaml';
 import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -154,6 +155,27 @@ assert.ok(actionPinnedVersions.length > 0, 'test-host action.yml should pin exac
 for (const ver of actionPinnedVersions) {
   assert.equal(matrixHosts.includes(ver), true, `test-host action.yml references host ${ver} not present in ci.yml matrix`);
 }
+
+// 5. A green tag, including a retry, can archive but cannot publish.
+const workflow = load(await readFile(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8'));
+assert.deepEqual(Object.keys(workflow.on).sort(), ['push', 'workflow_dispatch']);
+assert.deepEqual(workflow.permissions, { contents: 'read' });
+const { verify, prepare, release } = workflow.jobs;
+assert.equal(verify.if, "github.event_name == 'push'");
+assert.equal(verify.uses, './.github/workflows/ci.yml');
+assert.equal(prepare.needs, 'verify');
+assert.ok(prepare.steps.some(step => step.uses?.startsWith('actions/upload-artifact@')));
+for (const [name, job] of Object.entries(workflow.jobs)) {
+  if (name === 'release') continue;
+  assert.ok(!job.permissions?.['id-token'], name);
+  assert.doesNotMatch(JSON.stringify(job), /npm\s+publish/);
+}
+for (const field of ['verified_run', 'commit', 'sha256']) {
+  assert.equal(workflow.on.workflow_dispatch.inputs[field].required, true, field);
+}
+assert.equal(release.if, "github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && github.run_attempt == '1'");
+assert.equal(release.permissions['id-token'], 'write');
+assert.match(release.steps.at(-1).run, /npm publish "\.\/\$env:REVIEWED_ARCHIVE" --ignore-scripts/);
 
 console.log(JSON.stringify({
   passed: true,
