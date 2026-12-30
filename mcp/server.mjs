@@ -10275,6 +10275,12 @@ async function runBrowser(action, args, request) {
       }
       downloadStarts = [];
       (downloadWatchTab.downloadStartWatchers ??= new Set()).add(downloadStarts);
+      // Arm the CDP click observer even for buttons with no link, form or download label.
+      // Keep matching, timeouts and the final verdict here in the server.
+      if (activeLiveCdpTab && activeLiveCdpTab.browser?.source !== 'extension' &&
+          ['click', 'double_click', 'invoke'].includes(action)) {
+        browserDispatchArgs.expectEffect = { kind: 'download_start' };
+      }
     }
     let result;
     if (action === 'invoke' && browserDispatchArgs.action === 'scroll_into_view') {
