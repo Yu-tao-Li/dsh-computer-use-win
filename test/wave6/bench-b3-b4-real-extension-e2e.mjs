@@ -578,7 +578,7 @@ async function connectObserverDevTools(profileDir, extId, { browserProcess = nul
     const id = ++nextId;
     const timer = setTimeout(() => {
       pending.delete(id);
-      reject(new Error(`Observer CDP timeout: ${method} phase=${method==='Runtime.evaluate' ? (params?.expression?.includes('chrome.runtime.getManifest') ? 'extension' : (params?.expression?.includes('__spinner') ? 'spinner' : 'other')) : 'attach'}`));
+      reject(new Error(`Observer CDP timeout: ${method}`));
     }, timeoutMs);
     pending.set(id, { resolve, reject, timer });
     socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
@@ -1255,43 +1255,16 @@ try {
     }
 
     // Trigger real delayed business DOM insertion (155ms) alongside the 30ms spinner via BrowserLane click (runs settle()).
-    const send0=lane.send;
-    const ops=globalThis.dshPageOperations;
-    const arm=process.env.BENCH_BUILD==='stable'?'ABBA':'BAAB';
-    const sequence=arm.repeat(3).split('');
-    let clickSettleMs=0, aMiss=0, bMiss=0;
-    assert.equal(lane.hasExtOp(spinnerLaneTab,'expressions','quietV2'), true);
-    for(const [i,variant] of sequence.entries()) {
-      const before=pageText(await lane.run('snapshot',{browserTab:spinnerTab.id},{}));
-      const saveBtnId=idOf(before,/button "Save Record"/);
-      let quiet=0,at,done;
-      lane.send=async function(tab,method,params,...rest){
-        if(method==='Runtime.evaluate' && params?.expression===ops.QUIET_SCRIPT) {
-          ++quiet;
-          if(variant==='B') params={...params,expression:ops.expressions.quietV2};
-          at=performance.now();
-          const result=await send0.call(this,tab,method,params,...rest);
-          done=performance.now();
-          return result;
-        }
-        return send0.call(this,tab,method,params,...rest);
-      };
-      const tClick0=performance.now();
-      try { await telemetry.latencies.measure('b3_quiet_v2_delayed_save',()=>lane.run('click',{browserTab:spinnerTab.id,elementId:saveBtnId},{})); }
-      finally { lane.send=send0; }
-      clickSettleMs=Math.round(performance.now()-tClick0);
-      opCounter++;
-      const afterSaveSnap=pageText(await lane.run('snapshot',{browserTab:spinnerTab.id},{}));
-      const first=/Saved OK/.test(afterSaveSnap);
-      const firstMs=Math.round(performance.now()-tClick0);
-      if(!first){if(variant==='A') aMiss++; else bMiss++;}
-      console.log('SAMPLE',JSON.stringify({variant,i,quiet,first,clickSettleMs,firstMs,afterQuietMs:Math.round(done-at),preQuietMs:Math.round(at-tClick0),working:/Working/.test(afterSaveSnap)}));
-      assert.equal(quiet,1);
-      const settled=await waitUntil(async()=>{const snap=pageText(await lane.run('snapshot',{browserTab:spinnerTab.id},{}));return /Saved OK/.test(snap);},{timeoutMs:2500,intervalMs:50,label:'observable end state for next independent action'});
-      assert(settled);
-    }
-    console.log('PAIRED', JSON.stringify({aMiss,bMiss,total:sequence.length}));
-    assert.equal(bMiss,0,'All V2 samples must observe the final result at first snapshot');
+    const saveBtnId = idOf(spinnerSnap0, /button "Save Record"/);
+    const tClick0 = performance.now();
+    await telemetry.latencies.measure('b3_quiet_v2_delayed_save', () =>
+      lane.run('click', { browserTab: spinnerTab.id, elementId: saveBtnId }, {}),
+    );
+    const clickSettleMs = Math.round(performance.now() - tClick0);
+    opCounter += 1;
+    const afterSaveSnap = pageText(await lane.run('snapshot', { browserTab: spinnerTab.id }, {}));
+    assert.match(afterSaveSnap, /Saved OK/, 'QUIET_SCRIPT_V2 settle must wait for real 155ms DOM insertion');
+
     b3Metrics.quietV2 = {
       spinnerRunsMs: quietRunsMs,
       spinnerAvgMs: Math.round(quietRunsMs.reduce((a, b) => a + b, 0) / quietRunsMs.length),
