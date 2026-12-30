@@ -1,7 +1,25 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { BrowserLane, reportDownloads } from '../mcp/browser.mjs';
 import '../extension/debug-policy.js';
 import '../extension/task-downloads.js';
+
+// A previous transfer finishes during a new download with the same name.
+// The action only reports the new one, and a tab read still gets the first.
+for (const id of [{ cdpGuid: 'g1' }, { recordId: 'r1' }, { chromeDownloadId: 11 }]) {
+  const browser = {}, tab = { key: 't', browser, extensionTabId: 9, downloads: [] };
+  const lane = { tabs: new Map([[tab.key, tab]]) };
+  const sync = fields => BrowserLane.prototype.syncDownloadLedgerToTab.call(lane, browser,
+    { tabId: 9, suggestedFilename: 'report.txt', transfer: 'completed', ...fields });
+  sync({ ...id, transfer: 'started' });
+  const before = tab.downloads.slice();
+  sync({ ...id, recordId: 'r1' });
+  assert.notEqual(tab.downloads[0], before[0]);
+  sync({ recordId: 'r2', cdpGuid: 'g2', chromeDownloadId: 12 });
+  assert.deepEqual(reportDownloads(tab, before).map(d => d.recordId), ['r2']);
+  assert.deepEqual(reportDownloads(tab).map(d => d.recordId), ['r1']);
+  assert.deepEqual(reportDownloads(tab), []);
+}
 
 const d = globalThis.dshTaskDownloads;
 const optIn = { behavior: 'default', eventsEnabled: true };

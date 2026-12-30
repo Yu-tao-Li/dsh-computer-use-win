@@ -1558,6 +1558,9 @@ if (runPart('5')) {
 if (runPart('6')) {
   const dirs = await createIsolatedDirs('wcu-w7b-download-start-');
   const dlEvents = [];
+  // Keep this transfer open until the next click has been checked.
+  const timerPrefix = 'sample '.padEnd(65536, 'x');
+  let timerResponse;
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     if (u.pathname === '/report-slow.txt') {
@@ -1579,6 +1582,11 @@ if (runPart('6')) {
         'Content-Disposition': `attachment; filename="${u.pathname.slice(1)}"`,
         'Cache-Control': 'no-store',
       });
+      if (u.pathname === '/report-timer.txt') {
+        timerResponse = res;
+        res.write(timerPrefix);
+        return;
+      }
       res.end(`sample ${u.pathname}`);
       return;
     }
@@ -1656,7 +1664,14 @@ if (runPart('6')) {
       const seenNames = (payload.downloads ?? []).map(d => d?.suggestedFilename || d?.name || '');
       if (tc.expectSeen === null) {
         assert.equal(seenNames.length, 0, `download_start ${tc.query} must not carry over stale downloads: ${JSON.stringify(seenNames)}`);
+        assert.equal(dlEvents.length, priorRequests);
+        const read = await mcp.call('windows_computer_use_accessibility_tree', { browserTab: tabKey });
+        assert.equal(read.isError, undefined, combinedResponseText(read));
+        assert.ok(parsePrimary(read).downloads?.some(d => d.suggestedFilename === 'report-timer.txt' && d.state === 'inProgress'),
+          'A tab read must still report the earlier transfer');
+        timerResponse.end('/report-timer.txt');
       } else {
+        if (tc.query === 'Other') assert.ok(!seenNames.includes('report-timer.txt'));
         assert.ok(seenNames.includes(tc.expectSeen), `download_start ${tc.query} expected ${tc.expectSeen} in downloads, got ${JSON.stringify(seenNames)}`);
       }
     }
@@ -1664,7 +1679,7 @@ if (runPart('6')) {
       const p = path.join(dirs.downloadsDir, `report-${f}.txt`);
       for (let w = 0; w < 20 && !existsSync(p); w++) await delay(50);
       const content = await readFile(p, 'utf8');
-      assert.equal(content, `sample /report-${f}.txt`);
+      assert.equal(content, `${f === 'timer' ? timerPrefix : 'sample '}/report-${f}.txt`);
     }
 
     // A second real download must not replace an edited copy of the first.
@@ -1684,6 +1699,7 @@ if (runPart('6')) {
     assert.equal(await readFile(original, 'utf8'), 'local edits');
     assert.equal(await readFile(next, 'utf8'), 'sample /report-instant.txt');
   } finally {
+    timerResponse?.destroy();
     await stopMcpClient(mcp);
     await closeServer(server);
     await cleanupDir(dirs.root);
@@ -1877,9 +1893,7 @@ if (runPart('8a')) {
   const winTitle8a = `WCU R5-01 Sink ${randomBytes(3).toString('hex')}`;
   const csvReqs = [];
   let r10WfMode = 'bg';
-  let r10WfOriginTime = 0;
   let r11WfMode = 'bg';
-  let r11WfOriginTime = 0;
   const server8a = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     if (u.pathname === '/csv/form-restore-current.csv') {
@@ -1913,14 +1927,13 @@ if (runPart('8a')) {
       return;
     }
     if (u.pathname === '/form-restore-producer') {
-      r11WfOriginTime = Date.now();
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(`<!doctype html><meta charset="utf-8"><title>R11 Restore Form Producer</title>
         <form method="get" action="/csv/form-restore-target.csv">
           <input type="hidden" name="period" value="current">
           <button type="button" id="form-restore-quiet" data-testid="form-restore-quiet" onclick="const f=this.form,old=f.action;f.action='/csv/form-restore-current.csv';try{f.requestSubmit()}finally{f.action=old}">Generate Restored</button>
         </form>
-        ${r11WfMode === 'bg' ? `<script>setTimeout(()=>{const x=document.createElement('a');x.download='form-restore-target.csv';x.href='/csv/form-restore-target.csv?period=current';document.body.append(x);x.click();x.remove();},1600);</script>` : ''}`);
+        ${r11WfMode === 'bg' ? `<script>addEventListener('submit', () => setTimeout(()=>{const x=document.createElement('a');x.download='form-restore-target.csv';x.href='/csv/form-restore-target.csv?period=current';document.body.append(x);x.click();x.remove();},100), { once: true });</script>` : ''}`);
       return;
     }
     if (u.pathname === '/csv/form-get.csv') {
@@ -1942,14 +1955,13 @@ if (runPart('8a')) {
       return;
     }
     if (u.pathname === '/form-get-producer') {
-      r10WfOriginTime = Date.now();
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(`<!doctype html><meta charset="utf-8"><title>R10 Form Producer</title>
         <form method="get" action="/csv/form-get.csv">
           <input type="hidden" name="period" value="current">
           <button type="button" id="form-get-quiet" data-testid="form-get-quiet" onclick="this.form.requestSubmit()">Generate Form</button>
         </form>
-        ${r10WfMode === 'bg' ? `<script>setTimeout(()=>{const x=document.createElement('a');x.download='form-get.csv';x.href='/csv/form-get.csv';document.body.append(x);x.click();x.remove();},1400);</script>` : ''}`);
+        ${r10WfMode === 'bg' ? `<script>addEventListener('submit', () => setTimeout(()=>{const x=document.createElement('a');x.download='form-get.csv';x.href='/csv/form-get.csv';document.body.append(x);x.click();x.remove();},100), { once: true });</script>` : ''}`);
       return;
     }
     if (u.pathname === '/csv/target-a.csv') {
@@ -2418,7 +2430,6 @@ if (runPart('8a')) {
       r10WfMode = 'bg';
       const tabR10Bg = await openTab(mcp8a, `${origin8a}/form-get-producer`);
       await win8a.sendCmd({ action: 'prepare', text: 'CLEAN', selStart: 0, selLen: 0 });
-      await delay(Math.max(0, r10WfOriginTime + 1400 - 240 - Date.now()));
       const resR10BgRaw = await mcp8a.call('windows_computer_use_batch', {
         browserTab: tabR10Bg,
         nativeWindowHandle: win8a.hwnd,
@@ -2427,6 +2438,7 @@ if (runPart('8a')) {
       const r10CurReq = csvReqs.find(([e]) => e === 'GET /csv/form-get.csv?period=current');
       const r10BgReq = csvReqs.find(([e]) => e === 'GET /csv/form-get.csv');
       assert.ok(r10CurReq && r10BgReq, `R10-01 workflow HTTP order check failed (missed window): reqs=${JSON.stringify(csvReqs)} res=${combinedResponseText(resR10BgRaw)}`);
+      assert.ok(r10BgReq[1] >= r10CurReq[1], `R10-01 workflow request must precede background CSV: ${JSON.stringify(csvReqs)}`);
       assert.match(combinedResponseText(resR10BgRaw), /WORKFLOW_ARTIFACT_AMBIGUOUS/, `R10-01 GET 204 + background CSV must fail closed: ${combinedResponseText(resR10BgRaw)}`);
       assert.equal((await win8a.sendCmd({ action: 'focus' })).text, 'CLEAN');
 
@@ -2488,7 +2500,6 @@ if (runPart('8a')) {
       r11WfMode = 'bg';
       const tabR11Bg = await openTab(mcp8a, `${origin8a}/form-restore-producer`);
       await win8a.sendCmd({ action: 'prepare', text: 'CLEAN', selStart: 0, selLen: 0 });
-      await delay(Math.max(0, r11WfOriginTime + 1600 - 300 - Date.now()));
       const resR11BgRaw = await mcp8a.call('windows_computer_use_batch', {
         browserTab: tabR11Bg,
         nativeWindowHandle: win8a.hwnd,
