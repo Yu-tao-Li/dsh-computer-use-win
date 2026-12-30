@@ -1,4 +1,5 @@
 // Treat the owned fixture as the host by PID and separately by image path.
+import { writeFixtureCommand } from './fixture-command.mjs';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {mkdtemp,writeFile} from 'node:fs/promises';
@@ -44,7 +45,11 @@ try{
  const report={passed:true,refused,busyRetries,refusedByImagePath:true,readOnlyFindAllowed:true,hostWindowStillOpen:true,noFixtureChanges:true,physicalInputSent:false,root};
  await writeFile(path.join(root,'results.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report));
 }finally{
- await writeFile(path.join(root,'native-command.json'),JSON.stringify({id:100,action:'quit'}));client?.child.stdin.end();byPath?.child.stdin.end();
- for(let i=0;i<50&&(fixture.exitCode===null||client?.child.exitCode===null||byPath?.child.exitCode===null);i++)await delay(100);
- if(fixture.exitCode===null)fixture.kill();if(client?.child.exitCode===null)client.close();if(byPath?.child.exitCode===null)byPath.close();
+ try {
+   await writeFixtureCommand(path.join(root,'native-command.json'),{id:100,action:'quit'});
+ } finally {
+   client?.child.stdin.end();byPath?.child.stdin.end();
+   for(let i=0;i<50&&(fixture.exitCode===null||client?.child.exitCode===null||byPath?.child.exitCode===null);i++)await delay(100);
+   if(fixture.exitCode===null)fixture.kill();if(client?.child.exitCode===null)client.close();if(byPath?.child.exitCode===null)byPath.close();
+ }
 }

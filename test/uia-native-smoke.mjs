@@ -1,3 +1,4 @@
+import { writeFixtureCommand } from './fixture-command.mjs';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {mkdir,rm,writeFile} from 'node:fs/promises';
@@ -14,14 +15,7 @@ fixture.stderr.on('data',b=>stderr+=b);
 fixture.stdout.on('data',b=>{buffer+=b;let end;while((end=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,end);buffer=buffer.slice(end+1);try{Object.assign(state,JSON.parse(line));}catch{}}});
 const client=new McpTestClient(process.execPath,[path.join(import.meta.dirname,'../mcp/server.mjs')],{env:{...process.env,WCU_INDICATOR:'0',WINDOWS_CU_POWERSHELL:process.env.WINDOWS_CU_POWERSHELL||'powershell.exe'}});
 const results=[];
-// The fixture polls this file every 100 ms. A write that meets its read gets a
-// sharing violation (EBUSY/EPERM) on Windows, so try again briefly.
-async function command(body){
-  for(let attempt=1;;attempt++){
-    try{await writeFile(path.join(artifacts,'native-command.json'),JSON.stringify(body));return;}
-    catch(error){if(!['EBUSY','EPERM'].includes(error.code)||attempt>=20)throw error;await delay(25);}
-  }
-}
+const command=body=>writeFixtureCommand(path.join(artifacts,'native-command.json'),body);
 async function call(action,args){const start=performance.now();const r=await client.call('windows_computer_use_'+action,args);assert.ok(!r.isError,JSON.stringify(r));const data=JSON.parse(r.content[0].text);results.push({action,args,result:data,wallMs:Math.round(performance.now()-start)});return data;}
 try{
   const started=performance.now();await client.init();

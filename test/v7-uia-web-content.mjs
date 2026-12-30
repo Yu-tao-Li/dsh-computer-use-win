@@ -1,8 +1,9 @@
 // Live end-to-end test for scripts/windows-uia.ps1 scope: 'web_content'.
 // Opens disposable Chromium (Electron) and native WinForms fixtures (no user windows touched).
+import { writeFixtureCommand } from './fixture-command.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -96,18 +97,6 @@ function createPersistentUiaClient() {
   }
 
   return { ready, call, close, getStderr: () => stderr };
-}
-
-async function writeJsonRetry(file, body) {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await writeFile(file, JSON.stringify(body));
-      return;
-    } catch (error) {
-      if (!['EBUSY', 'EPERM'].includes(error.code) || attempt >= 20) throw error;
-      await delay(25);
-    }
-  }
 }
 
 const chromiumDir = path.join(artifacts, 'chromium');
@@ -298,8 +287,8 @@ try {
     `PASS v7-uia-web-content (${powershell}): Chromium root=${chromiumWeb.tree.controlType} depth ${chromiumWeb.structuralDepth} (vs full ${chromiumFull.structuralDepth}) chrome stripped & rt id resolvable; WinForms graceful fallback webContentFallback=true (${nativeWeb.nodeCount} nodes)`,
   );
 } finally {
-  await writeJsonRetry(path.join(chromiumDir, 'command.json'), { action: 'quit', id: 100 }).catch(() => {});
-  await writeJsonRetry(path.join(nativeDir, 'native-command.json'), { action: 'quit', id: 100 }).catch(() => {});
+  await writeFixtureCommand(path.join(chromiumDir, 'command.json'), { action: 'quit', id: 100 }).catch(() => {});
+  await writeFixtureCommand(path.join(nativeDir, 'native-command.json'), { action: 'quit', id: 100 }).catch(() => {});
   try {
     chromiumFixture.stdin.end();
   } catch {}
