@@ -146,6 +146,27 @@ test('G1.2: onWaitBudgetExpired marks expired non-mutating GET entries streaming
   assert.equal(tracker.hasBlockingRequests(t0 + 2100), false, 'expired GETs marked streaming must not re-block subsequent calls');
 });
 
+test('Extension settle uses the negotiated quiet operation for each action', async () => {
+  const lane = new BrowserLane({ env: { ...process.env, WCU_BROWSER_LANE: 'on' } });
+  const browser = makeMockBrowser({ key: 'ext', source: 'extension', extCaps: { pageOpsLevel: 3 } });
+  const tab = makeMockTab(lane, browser, { loadSeq: 1, loading: false, domReady: true });
+  const ops = globalThis.dshPageOperations.expressions;
+  const observed = [];
+  lane.send = async (_tab, method, params) => {
+    if (method === 'Runtime.evaluate') observed.push(params.expression);
+    return { result: { value: true } };
+  };
+  for (const [level, action, expected] of [
+    [3, 'click', 'quietV2'], [4, 'invoke', 'quietV2'], [4, 'scroll', 'quietL1'],
+    [2, 'click', 'quiet'], [1, 'scroll', 'quiet'],
+  ]) {
+    browser.extCaps.pageOpsLevel = level;
+    await lane.settle(tab, {}, tab.loadSeq, { action });
+    assert.equal(observed.length, 1);
+    assert.ok(observed.pop() === ops[expected], `level ${level} ${action} should use ${expected}`);
+  }
+});
+
 test('G1.3: settle() exits early on broken <img> (domReady=true, loading=true) and skips duplicate second load()', async () => {
   const lane = new BrowserLane({ env: { ...process.env, WCU_BROWSER_LANE: 'on' } });
   const browser = makeMockBrowser();
