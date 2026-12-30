@@ -4,52 +4,44 @@ on:
 permissions:
   contents: read
 jobs:
-  retained-profile:
+  handshake:
+    runs-on: windows-latest
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
-        profile: [after-shard-prelude]
-    runs-on: windows-latest
-    timeout-minutes: 18
+        sample: [baseline-rejected, fixed-rejected, fixed-timeout]
     env:
-      WCU_HOST_SUITE: v7-w5-dsh-plugin-hub
-      WINDOWS_CU_POWERSHELL: pwsh.exe
-      WCU_BACKEND_TRACE: '1'
+      NODE_ENV: test
+      WCU_TEST_NO_TAKEOVER: '1'
+      WCU_BROWSER_HEADLESS: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: cb2fbae0608ee3c6a94916fbfe9ef97b2f20f120
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: node test/install-electron.mjs
-      - name: Time owned startup on the original shard and independent profiles
-        env:
-          NODE_ENV: test
-          WCU_TEST_NO_TAKEOVER: '1'
-          WCU_BROWSER_HEADLESS: '1'
-          WCU_INDICATOR: '0'
+      - name: Require the old implementation to fail the same test
+        if: matrix.sample == 'baseline-rejected'
         run: |
-          $file = 'test/browser-attach-user.mjs'
-          $source = Get-Content $file -Raw
-          $source = $source.Replace('const browser = await owner.ensureAgent({});', 'const start = Date.now(); const browser = await owner.ensureAgent({}); console.log("owned startup ms",Date.now()-start,browser.product);')
-          Set-Content $file -Value $source -Encoding utf8
-          $env:WCU_TEST_SHARD = '5/8'
-          npm test
-          $shardResult = $LASTEXITCODE
-          Get-Content "$env:GITHUB_OUTPUT" | ForEach-Object {
-            if ($_ -match '^artifactRoot=(.+)') {
-              Get-Content (Join-Path $Matches[1] 'browser-attach-user/stdout.log') | Select-String 'owned startup ms'
-            }
-          }
-          Remove-Item Env:WCU_TEST_SHARD
-          $root = $env:RUNNER_TEMP
-          $failures = 0
-          foreach ($i in 1..2) {
-            $env:TEMP = Join-Path $root "fixture-$i"
-            $env:TMP = $env:TEMP
-            New-Item -ItemType Directory $env:TEMP | Out-Null
-            node $file
-            if ($LASTEXITCODE -ne 0) { $failures++ }
-          }
-          if ($failures -or $shardResult) { throw "Shard exit $shardResult. Failed extra launches $failures" }
+          git restore --source=HEAD^ -- mcp/browser.mjs
+          if ($LASTEXITCODE) { throw 'Cannot load baseline' }
+          node test/browser-crash-recovery.mjs 2>&1 | Tee-Object -Variable proof
+          if (!$LASTEXITCODE -or !($proof -match 'host must exit by itself')) { throw 'Missing baseline failure' }
+          exit 0
+      - name: Simulate an unresponsive live child with the real startup deadline
+        if: matrix.sample == 'fixed-timeout'
+        run: |
+          $p = 'test/browser-crash-recovery.mjs'
+          $source = Get-Content $p -Raw
+          $source = $source.Replace('output.write(JSON.stringify(', "require('node:fs').writeFileSync(process.argv[1], String(process.pid)); return; output.write(JSON.stringify(")
+          $source = $source.Replace("args: ['-e', fake]", "args: ['-e', fake, path.join(profile, 'child.pid')]")
+          $source = $source.Replace('timeout: 12000','timeout: 27000').Replace('setTimeout(() => process.exit(1), 30000)','setTimeout(() => process.exit(1), 40000)')
+          $source = $source.Replace('/fixture-rejected-\d+$/', '/Timed out waiting for Browser.getVersion/').Replace("Number(error.split('-').at(-1))", "Number(await readFile(path.join(profile, 'child.pid'), 'utf8'))")
+          Set-Content $p -Value $source -Encoding utf8
+      - name: Verify cleanup and real Chromium recovery
+        if: matrix.sample != 'baseline-rejected'
+        run: node test/browser-crash-recovery.mjs
