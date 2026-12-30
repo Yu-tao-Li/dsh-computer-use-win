@@ -122,6 +122,8 @@ try {
       'file_open',
       'file_save',
       'confirm_overwrite',
+      'confirm_exit',
+      'confirm_choice',
       'external_protocol',
       'print_dialog',
     ]);

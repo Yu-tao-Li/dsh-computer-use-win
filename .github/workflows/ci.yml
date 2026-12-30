@@ -4,35 +4,6 @@ on:
 permissions:
   contents: read
 jobs:
-  baseline:
-    runs-on: windows-latest
-    timeout-minutes: 18
-    env:
-      WCU_BROWSER_HEADLESS: '1'
-      WCU_INDICATOR: '0'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - run: npm ci --no-audit --no-fund
-      - run: |
-          "WCU_DATA_DIR=$env:RUNNER_TEMP\wcu-acceptance" | Add-Content $env:GITHUB_ENV
-          "DSH_HOME=$env:RUNNER_TEMP\dsh-acceptance" | Add-Content $env:GITHUB_ENV
-      - name: Restore main production files only
-        run: |
-          git fetch --depth 1 https://github.com/Yu-tao-Li/dsh-computer-use-win.git fbc37d3c99721d1b454ec36c7670a7084fab6134
-          git restore --source=fbc37d3c99721d1b454ec36c7670a7084fab6134 -- mcp scripts
-          if (git diff --name-only fbc37d3c99721d1b454ec36c7670a7084fab6134 -- mcp scripts) { throw 'wrong baseline' }
-      - name: Control against unchanged main
-        run: |
-          foreach ($case in 'v7-w5-qa-dialog-and-ime','v7-iter5-w06-bgd-security','v7-w5-os-dialog-relay'){
-            node test/$case.mjs
-            Write-Host "CONTROL $case $LASTEXITCODE"
-          }
-          exit 0
   candidate:
     runs-on: windows-latest
     timeout-minutes: 18
@@ -67,41 +38,54 @@ jobs:
           powershell.exe -NoProfile -File scripts/build-native.ps1 -Check
           if ($LASTEXITCODE -ne 0) { throw 'native integrity failed' }
           git hash-object scripts/native/manifest.json scripts/native/wcu-native-netfx.dll
+      - name: Rebuild client and report the Git blob
+        run: |
+          npm run build:client
+          if ($LASTEXITCODE -ne 0) { throw "Client build failed" }
+          git hash-object mcp/client.js
+      - name: Download Electron test runtime
+        run: node test/install-electron.mjs
+        env:
+          WCU_ELECTRON_INSTALL_LOG: ${{ runner.temp }}/electron-install.log
       - uses: actions/upload-artifact@v4
         with:
           name: reviewed-native
           retention-days: 3
           if-no-files-found: error
           path: |
+            mcp/client.js
             scripts/native/manifest.json
             scripts/native/wcu-native-netfx.dll
+      - name: handoff-store.mjs
+        if: ${{ !cancelled() }}
+        run: node test/handoff-store.mjs
       - name: v7-w5-qa-dialog-and-ime.mjs
         if: ${{ !cancelled() }}
         run: node test/v7-w5-qa-dialog-and-ime.mjs
-      - name: v7-w5-os-dialog-relay.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-w5-os-dialog-relay.mjs
-      - name: v7-iter5-w06-bgd-security.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-iter5-w06-bgd-security.mjs
-      - name: v7-iter1-os-dialog-relay.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-iter1-os-dialog-relay.mjs
       - name: v7-iter3-w13-server-ultra.mjs
         if: ${{ !cancelled() }}
         run: node test/v7-iter3-w13-server-ultra.mjs
-      - name: v7-iter6-w04-desktop-ps1.mjs
+      - name: v7-client-workbench.mjs
         if: ${{ !cancelled() }}
-        run: node test/v7-iter6-w04-desktop-ps1.mjs
+        run: node test/v7-client-workbench.mjs
+      - name: v7-w5-os-dialog-relay.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-w5-os-dialog-relay.mjs
       - name: v7-iter4-w09-artifact-dialog.mjs
         if: ${{ !cancelled() }}
         run: node test/v7-iter4-w09-artifact-dialog.mjs
-      - name: v7-iter5-w07-snippet-dialog.mjs
+      - name: v7-iter5-w06-bgd-security.mjs
         if: ${{ !cancelled() }}
-        run: node test/v7-iter5-w07-snippet-dialog.mjs
-      - name: v7-w6-security-redteam.mjs
+        run: node test/v7-iter5-w06-bgd-security.mjs
+      - name: v7-w6-handoff-security.mjs
         if: ${{ !cancelled() }}
-        run: node test/v7-w6-security-redteam.mjs
-      - name: Package verification
+        run: node test/v7-w6-handoff-security.mjs
+      - name: ui-copy.mjs
+        if: ${{ !cancelled() }}
+        run: node test/ui-copy.mjs
+      - name: v7-iter4-w11-dsh-host.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter4-w11-dsh-host.mjs
+      - name: Verify tarball contents
         if: ${{ !cancelled() }}
         run: node scripts/check-build.mjs --pack

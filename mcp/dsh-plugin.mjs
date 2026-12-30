@@ -6914,9 +6914,11 @@ export async function apply(ctx, config) {
       }
       try { ctx.emit?.('wincu/handoff-state', snapshot); } catch {}
     },
-    onStopTurn: (record) => {
+    onStopTurn: (record, { verificationOnly } = {}) => {
       try {
         for (const agent of ctx.get?.('agents')?.list?.() ?? []) {
+          if (verificationOnly && (agent?.session?.id !== record?.sessionId || !Number.isSafeInteger(record?.turn) ||
+              agent?.phase?.kind !== 'running' || agent.phase.turn !== record.turn)) continue;
           if (!record?.sessionId || agent?.session?.id === record.sessionId || agent?.id === record.sessionId) {
             if (typeof agent?.cancel === 'function') {
               void Promise.resolve(agent.cancel({ kind: 'user' }, { keepInbox: true })).catch(() => {});

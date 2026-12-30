@@ -927,6 +927,41 @@ try {
       assert.equal(handoffLog.filter(e => e.action === 'click').length, 1, 'step 1 No button must pass cancel exemption while step 2 Yes is blocked pre-PS');
       const releaseAfterHandoff = handoffLog.find(e => e.action === 'release_input' && e.args?._wcuBatchStep === true && e.args?._wcuBatchIntermediate === false);
       assert.ok(releaseAfterHandoff, `B15 P1-4: finally MUST send release_input after handoffSuspend, log=${JSON.stringify(handoffLog.map(x => x.action))}`);
+
+      // On a wizard's nested Yes/No prompt "No" may remove saved settings.
+      // Even with a native noButton reference it is not a safe cancellation.
+      for (const hidden of [false, true]) {
+        const handle = hidden ? 405 : 403;
+        const handleId = 'uia:rt:' + handle + ':no';
+        const prompt = { className: '#32770', controlType: 'Window', name: 'Setup',
+          processId: 4100, nativeWindowHandle: handle, desktop: hidden ? 'background' : 'current',
+          children: [{ controlType: 'Text', name: 'Keep personal settings?' },
+            { id: handleId, controlType: 'Button', automationId: '7', name: 'No' }] };
+        await sbSec.setMockState({
+          tree: prompt, windows: [prompt],
+          nativeDialog: { kind: 'confirm_choice', ownerHwnd: handle - 1, controls: { noButton: { elementId: handleId } } },
+        });
+        await sbSec.call('accessibility_tree', { nativeWindowHandle: handle, _wcuTraceScope: trace });
+        await sbSec.clearLog();
+        for (const [tool, args] of [
+          ['invoke', { nativeWindowHandle: handle, elementId: handleId }],
+          ['keypress', { nativeWindowHandle: handle - 1, keys: ['ESC'] }],
+          ['batch', { nativeWindowHandle: handle, steps: [{ action: 'click', arguments: { elementId: handleId } }] }],
+        ]) {
+          const res = await sbSec.call(tool, { ...args, _wcuTraceScope: trace });
+          const data = parsePrimary(res);
+          if (hidden) {
+            const failure = tool === 'batch' ? data.steps?.[0] : data;
+            assert.equal(failure?.code, 'WCU_BACKGROUND_DESKTOP_LIMIT', JSON.stringify(data));
+            assert.equal(failure.outcomeState, 'not_dispatched');
+            assert.notEqual(data.handoffSuspend, true);
+          } else {
+            assert.equal(data.handoff?.reason, 'confirm_choice', JSON.stringify(data));
+            assert.equal(data.handoff.allowApproveOnce, false);
+          }
+        }
+        assert.equal((await sbSec.readLog()).filter(e => ['click','invoke','keypress'].includes(e.action)).length, 0);
+      }
     } finally {
       await sbSec.close();
     }

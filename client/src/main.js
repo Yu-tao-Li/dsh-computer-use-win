@@ -2411,6 +2411,8 @@ window.__ModuleLoader__.load({
       .wcu-handoff-actions button[data-danger]{color:var(--wcu-hf-err);border-color:color-mix(in srgb,var(--wcu-hf-err) 45%,transparent)}
       .wcu-handoff-actions button:focus-visible,.wcu-handoff-inline-btn:focus-visible,.wcu-handoff-dock-pill:focus-visible{outline:2px solid var(--wcu-hf-accent);outline-offset:2px}
       .wcu-handoff-inline-btn{height:24px;padding:0 9px;margin-left:6px;border-radius:7px;border:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.35));background:transparent;color:var(--dsw-alias-label-primary,CanvasText);font:500 11.5px/1 inherit;cursor:pointer}
+      .wcu-verify-stop{display:inline-flex;align-items:center;flex-wrap:wrap;gap:2px;max-width:100%;font-size:12px;color:var(--dsw-alias-label-primary,CanvasText);--wcu-hf-accent:var(--dsw-alias-state-business-primary,Highlight)}
+      .wcu-verify-stop button{white-space:nowrap}
       .wcu-handoff-inline-btn:hover:enabled{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12))}
       .wcu-handoff-note{margin-top:6px;font-size:11.5px;color:var(--dsw-alias-label-tertiary,#81858c)}
       .wcu-handoff-status{margin-top:6px;font-size:11.5px;line-height:1.45;color:var(--dsw-alias-label-secondary,#61666b)}
@@ -8574,6 +8576,36 @@ window.__ModuleLoader__.load({
         }
         return undefined;
       }
+      function VerificationStop({record,t}){
+        const [visible,show]=React.useState(false);
+        const [error,report]=React.useState('');
+        const [busy,setBusy]=React.useState(false);
+        const sending=React.useRef(false);
+        React.useEffect(()=>{
+          // Ordinary readbacks finish quickly. Avoid flashing an extra control.
+          const timer=setTimeout(()=>show(true),1500);
+          return ()=>clearTimeout(timer);
+        },[]);
+        if(!visible)return null;
+        const {handoffId,sessionId,revision,turn}=record;
+        const stop=async()=>{
+          if(sending.current)return;
+          sending.current=true;setBusy(true);report('');
+          try{
+            const {ok,data}=await requestJson(HANDOFF_ROUTE,{method:'POST',headers:{'x-wcu-request':'1'},timeoutMs:12000,
+              body:{op:'stop_verify',source:'chat_card',handoffId,sessionId,revision,turn}});
+            if(!ok||!data?.applied)report(data?.error==='STALE_REVISION'?'handoffVerifyChanged':'handoffActionFailed');
+            // A response can arrive after a new handoff. Never clear it locally.
+            await handoffClientStore.refresh({force:true});
+          }catch{report('handoffActionFailed');}
+          finally{sending.current=false;setBusy(false);}
+        };
+        return h('span',{className:'wcu-verify-stop'},
+          h('style',null,handoffCss),
+          h('span',{role:'status'},t(error||'handoffVerifyStatus')),
+          h('button',{type:'button',className:'wcu-handoff-inline-btn',disabled:busy,
+            title:t('handoffVerifyStopHint'),'aria-label':t('handoffVerifyStopHint'),onClick:stop},t('handoffVerifyStop')));
+      }
       function ChatControls(props){
         React.useEffect(()=>{
           bumpComposerInboxHostMounts(1);
@@ -8588,10 +8620,13 @@ window.__ModuleLoader__.load({
           inboxSnap.dismissedIds
         );
         const composerHidden=useComposerHidden();
-        if(globalSnap.showChatControls&&!composerHidden){
-          return h(ComposerToggle,{...props,globalSnap,pendingContextItems});
-        }
-        return pendingContextItems.length?h(ComposerInboxOnly,{...props,pendingContextItems}):null;
+        const controls=globalSnap.showChatControls&&!composerHidden
+          ?h(ComposerToggle,{...props,globalSnap,pendingContextItems})
+          :pendingContextItems.length?h(ComposerInboxOnly,{...props,pendingContextItems}):null;
+        const record=handoffSnap.state==='resuming_verify'?handoffSnap.current:null;
+        const verifying=record?.handoffId&&record.sessionId&&record.sessionId===props.sessionId;
+        return h(React.Fragment,null,controls,verifying?h(VerificationStop,{
+          key:record.handoffId+':'+record.revision,record,t:props.t||t}):null);
       }
       function ComposerInboxOnly(props){
         const tr=typeof props.t==='function'?props.t:t;

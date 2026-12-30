@@ -20322,7 +20322,12 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       if (data?.openedTabs !== undefined) summary.openedTabs = sanitizeOpenedTabs(index + 1, data.openedTabs);
       if (Array.isArray(data?.downloads) && data.downloads.length) summary.downloads = sanitizeStepDownloads(index + 1, data.downloads);
       if (data?.dialog !== undefined) summary.dialog = sanitizeDialog(index + 1, data.dialog);
-      if (result.isError) summary.error = sanitizeStepError(index + 1, result.content?.[0]?.text);
+      if (!isBrowserBatch && result.isError && data?.code === 'WCU_BACKGROUND_DESKTOP_LIMIT') {
+        summary.code = data.code;
+        summary.error = sanitizeStepError(index + 1, data.error);
+        summary.outcomeState = data.outcomeState;
+        summary.verification = 'blocked';
+      } else if (result.isError) summary.error = sanitizeStepError(index + 1, result.content?.[0]?.text);
       steps.push(summary);
       if (result.isError) return 'error';
       if (request.cancelled || userStopped()) return 'cancelled';

@@ -1102,7 +1102,9 @@ export function classifyOsDialogWindow(win, childControls = []) {
   const isChoice = isUserChoiceDialog(dialogMetaKind) || (isConfirmOverwriteSurface &&
     !hasShellDefView && !hasFileDialogInput && (hasTaskDialogYesNo || hasLegacyYesNo || hasOverwriteButtons) &&
     (ownerIsFileDialog || (is32770 && (win.ownerWindowHandle || win.ownerHwnd || win.dialogMeta?.ownerHwnd))));
-  if (isChoice && !overwriteTitleMatch && !overwriteBodyMatch &&
+  const fileExistsNotice = overwriteExistsWithYesNo && controls.some(c =>
+    c.controlType === 'text' && /^.+\.[\w-]{1,16}\s*(?:already exists|已存在)[.。]?$/i.test(c.name));
+  if (isChoice && !overwriteTitleMatch && !overwriteBodyMatch && !fileExistsNotice &&
       !/^(?:replace|overwrite|替换|覆盖)/i.test(qtOverwriteConfirmButton?.strippedName ?? '')) {
     const prompts = controls.filter(c => !isButtonControl(c) && (c.name || c.value));
     const exit = prompts.length === 1 && /^(?:(?:are you sure you want to |do you want to )?(?:exit|quit)(?: (?:the )?(?:setup|installer|installation|uninstaller|uninstall wizard))?|(?:是否|确定要|确认|真的要)?退出(?:安装程序|安装向导|卸载程序|卸载向导|安装|卸载)?(?:吗)?)[?？]$/i.test(prompts[0].name);
