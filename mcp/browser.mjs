@@ -27,7 +27,7 @@ import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUr
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { accessSync, appendFileSync, chmodSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { lstat as fsLstat, mkdir as fsMkdir, readdir as fsReaddir, readFile as fsReadFile, realpath as fsRealpath, rename as fsRename, rm as fsRm, writeFile as fsWriteFile } from 'node:fs/promises';
+import { copyFile as fsCopyFile, lstat as fsLstat, unlink as fsUnlink, mkdir as fsMkdir, readdir as fsReaddir, readFile as fsReadFile, realpath as fsRealpath, rename as fsRename, rm as fsRm, writeFile as fsWriteFile } from 'node:fs/promises';
 import net from 'node:net';
 import tls from 'node:tls';
 import os from 'node:os';
@@ -8500,6 +8500,59 @@ function hasNtfsAdsPath(filePath) {
   return remainder.includes(':');
 }
 
+// Chromium's "allow" can overwrite a file before downloadWillBegin. Keep the
+// GUID until verified, then publish an independent file with exclusive create.
+// A hard link would leave both names unusable by the artifact bridge if an
+// antivirus scanner briefly prevented removal of the original.
+async function nameAgentDownload(source, name, kept, fsOps) {
+  if (!name || name.trim() !== name || /[<>:"/\\|?*\x00-\x1f]|\.$/.test(name)) {
+    throw new Error('Invalid download name');
+  }
+  const dir = path.dirname(source);
+  const { name: stem, ext } = path.parse(name);
+  const length = process.platform === 'win32' ? s => s.length : s => Buffer.byteLength(s);
+  const limit = (process.platform === 'win32' ? Math.min(255, 258 - dir.length) : 255) - length(ext);
+  const checked = await fsOps.lstat(source);
+  if (!checked.isFile() || checked.nlink > 1) throw new Error('Invalid download file');
+  const retryBusy = async operation => {
+    for (const ms of [0, 40, 100]) {
+      if (ms) await sleep(ms);
+      try { return await operation(); }
+      catch (error) {
+        if (ms === 100 || !['EBUSY', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+      }
+    }
+  };
+  for (let i = 0; i <= 101; i++) {
+    const suffix = i === 101 ? '-' + randomUUID() : i ? ' (' + i + ')' : '';
+    const room = limit - suffix.length;
+    if (room < 1) break;
+    let short = stem.slice(0, room);
+    while (length(short) > room) short = short.slice(0, -1);
+    short = short.replace(/[\uD800-\uDBFF]$/, '').replace(/[. ]+$/, '');
+    if (!short) break;
+    const leaf = short + suffix + ext;
+    if (/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?: *\.|$)/i.test(leaf)) break;
+    const target = path.join(dir, leaf);
+    // Kept profiles broadcast events. If two watchers observe the same
+    // frame, only the winner of this rename can publish the GUID.
+    if (kept && i === 0) {
+      const claim = path.join(dir, randomUUID() + '.tmp');
+      await retryBusy(() => fsOps.rename(source, claim));
+      source = claim;
+    }
+    try {
+      await fsCopyFile(source, target, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
+    } catch (error) {
+      if (error.code === 'EEXIST') continue;
+      throw error;
+    }
+    await retryBusy(() => fsOps.unlink(source)).catch(() => {});
+    return target;
+  }
+  throw new Error('Download filenames exhausted');
+}
+
 export const DOWNLOAD_VERIFY_RETRY_BACKOFF_MS = Object.freeze([40, 80, 150, 250, 400]);
 const TRANSIENT_DOWNLOAD_VERIFY_REASONS = new Set([
   'file_missing_on_disk',
@@ -9729,6 +9782,8 @@ export class BrowserLane {
     this._downloadVerifyTasks = new Map();
     this._notifiedVerifiedDownloads = new Set();
     this.downloadFsOps = {
+      rename: fsRename,
+      unlink: fsUnlink,
       lstat: p => fsLstat(p),
       realpath: p => fsRealpath(p),
     };
@@ -11895,7 +11950,8 @@ export class BrowserLane {
       process.stderr.write(`Browser download directory setup failed (${browser.downloadDir}): ${error?.message || error}\n`);
     }
     try {
-      await browser.cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', ...(browser.contextId ? { browserContextId: browser.contextId } : {}), downloadPath: browser.downloadDir, eventsEnabled: true });
+      await browser.cdp.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', ...(browser.contextId ? { browserContextId: browser.contextId } : {}), downloadPath: browser.downloadDir, eventsEnabled: true });
+      browser.guidDownloads = true;
     } catch (error) {
       process.stderr.write(`Browser.setDownloadBehavior failed (${browser.downloadDir}): ${error?.message || error}\n`);
     }
@@ -12082,17 +12138,21 @@ export class BrowserLane {
     })));
     const nonKeptAgents = [...this.browsers.values()].filter(browser => !browser.kept && browser.source === 'agent' && browser.status === 'connected' && !browser.cdp?.closed);
     for (const browser of nonKeptAgents) browser.closingIntentionally = true;
-    await Promise.allSettled(nonKeptAgents.map(browser => browser.cdp.send('Browser.close', {}, undefined, Math.min(timeoutMs, 1500)).catch(() => { })));
     const tempDirs = [...this.browsers.values()].filter(browser => !browser.kept && browser.tempProfileDir).map(browser => ({ dir: browser.tempProfileDir, child: browser.child }));
-    this.close();
-    for (const item of tempDirs) {
-      if (item.child && item.child.exitCode === null && item.child.signalCode === null) {
-        await Promise.race([new Promise(resolve => item.child.once('exit', resolve)), sleep(1500)]);
-        if (item.child.exitCode === null && item.child.signalCode === null) {
-          try { item.child.kill('SIGKILL'); } catch { }
-          await Promise.race([new Promise(resolve => item.child.once('exit', resolve)), sleep(500)]);
+    await Promise.allSettled(nonKeptAgents.map(browser => browser.cdp.send('Browser.close', {}, undefined, Math.min(timeoutMs, 1500)).catch(() => { })));
+    // Browser.close acknowledges shutdown before the browser has drained its helpers.
+    // Wait for owned temporary children in parallel before close() force-stops them.
+    await Promise.all(tempDirs.map(async ({ child }) => {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        await Promise.race([new Promise(resolve => child.once('exit', resolve)), sleep(Math.min(timeoutMs, 1500))]);
+        if (child.exitCode === null && child.signalCode === null) {
+          try { child.kill('SIGKILL'); } catch { }
+          await Promise.race([new Promise(resolve => child.once('exit', resolve)), sleep(500)]);
         }
       }
+    }));
+    this.close();
+    for (const item of tempDirs) {
       for (let attempt = 0; attempt < 10 && existsSync(item.dir); attempt++) {
         try { rmSync(item.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { }
         if (existsSync(item.dir)) await sleep(100);
@@ -12273,6 +12333,7 @@ export class BrowserLane {
         if (opener) {
           const childTab = this.tabFor(browser, info);
           if (opener !== childTab) {
+            if (explicitOpener) childTab.downloadOpenerId = explicitOpener.targetId;
             const openerOwner = opener.ownerSessionId || opener.lastSessionId || null;
             if (openerOwner) {
               childTab.ownerSessionId ??= openerOwner;
@@ -12298,9 +12359,17 @@ export class BrowserLane {
       const knownFrameMatches = rawFrameId
         ? browserTabs.filter(item => item.knownFrameIds?.has(rawFrameId) || item.frames?.has?.(rawFrameId))
         : [];
-      const matchedFrameTab = mainFrameMatches.length === 1
+      let matchedFrameTab = mainFrameMatches.length === 1
         ? mainFrameMatches[0]
         : (knownFrameMatches.length === 1 ? knownFrameMatches[0] : null);
+      // target="_blank" can download and disappear before it ever attaches.
+      // Use only Chromium's explicit opener, never the single-acting-tab guess.
+      if (browser.guidDownloads && rawFrameId && !mainFrameMatches.length && !knownFrameMatches.length) {
+        const popup = this.getBrowserTarget(browser, rawFrameId);
+        if (popup?.downloadOpenerId && !popup.sessionId && !popup.mainFrameId) {
+          matchedFrameTab = browserTabs.find(t => t.targetId === popup.downloadOpenerId && t.sessionId && t.openedTabs.includes(popup)) ?? null;
+        }
+      }
       const matchedActiveNavTabs = browserTabs.filter(item =>
         navCtxMatchesDownload(item._activeNavDownloadCtx, {
           frameId: rawFrameId,
@@ -12309,6 +12378,11 @@ export class BrowserLane {
         })
       );
       const matchedActiveNavTab = matchedActiveNavTabs.length === 1 ? matchedActiveNavTabs[0] : null;
+      // A shared browser broadcasts downloads. A single tab or a similar
+      // URL does not establish ownership in another client's session.
+      if (browser.guidDownloads && browser.kept && !matchedFrameTab?.sessionId
+          && (browser.shared || otherClients(browser).length)
+          && (matchedFrameTab || !matchedActiveNavTab?.sessionId || !rawFrameId || matchedActiveNavTab._activeNavDownloadCtx.frameId !== rawFrameId)) return;
       const sameOriginTabs = dlOrigin
         ? browserTabs.filter(item => URL.canParse(item.url) && new URL(item.url).origin === dlOrigin)
         : [];
@@ -12473,7 +12547,7 @@ export class BrowserLane {
           const safeUrl = sanitizePublicDownloadUrl(params.url, 200);
           if (safeUrl) item.url = safeUrl;
         }
-        if (browser.downloadDir && typeof params.suggestedFilename === 'string' && params.suggestedFilename) {
+        if (!browser.guidDownloads && browser.downloadDir && typeof params.suggestedFilename === 'string' && params.suggestedFilename) {
           item.candidatePath = (this.inWsl && browser.fs === 'win32' && path.win32.isAbsolute(browser.downloadDir))
             ? linuxPath(path.win32.join(browser.downloadDir, params.suggestedFilename), this.wslOpts)
             : path.join(browser.downloadDir, params.suggestedFilename);
@@ -13556,7 +13630,11 @@ export class BrowserLane {
   verifyManagedCdpDownload(browser, tab, item, params = {}) {
     const trackerMod = globalThis.dshDownloadTracker;
     const key = String(item.recordId || `cdp-${browser.key}-${params.guid}`).trim();
-    const explicitFilePath = (typeof params.filePath === 'string' && params.filePath.trim()) ? params.filePath.trim() : '';
+    const byGuid = browser.guidDownloads && browser.source === 'agent';
+    if (byGuid && (this._downloadVerifyTasks.has(key) || item.verifiedPath || item.executableRisk)) return;
+    const reported = typeof params.filePath === 'string' ? params.filePath.trim() : '';
+    if (byGuid && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(params.guid)) return;
+    const explicitFilePath = byGuid ? path.join(browser.downloadDir, params.guid) : reported;
     const suggestedFilename = item.suggestedFilename ?? item.name ?? '';
     const candidatePath = explicitFilePath
       || ((typeof item.candidatePath === 'string' && item.candidatePath.trim()) ? item.candidatePath.trim() : '')
@@ -13608,7 +13686,10 @@ export class BrowserLane {
       item.tracking = updated.tracking;
       item.file = updated.file;
       item.uiProjection = updated.uiProjection;
-      if (updated.verifiedPath) item.verifiedPath = updated.verifiedPath;
+      if (updated.verifiedPath) {
+        item.verifiedPath = updated.verifiedPath;
+        if (byGuid) item.name = path.basename(updated.verifiedPath);
+      }
       else delete item.verifiedPath;
       if (typeof updated.sha256 === 'string' && updated.sha256) item.sha256 = updated.sha256;
       else delete item.sha256;
@@ -13643,16 +13724,24 @@ export class BrowserLane {
     const expectedDir = this.expectedDownloadDirFor(browser);
     const scanDir = browser.downloadDir || expectedDir || '';
     const task = Promise.resolve()
-      .then(() => this._verifyDownloadWithBackoff(trackerMod, base, {
-        expectedDir,
-        scanDir,
-        suggestedFilename,
-        explicitFilePath,
-        startedAt,
-        totalBytes,
-        recordKey: key,
-        isSuperseded: () => this._downloadVerifyTasks.get(key) !== task,
-      }))
+      .then(async () => {
+        if (byGuid && reported && (!path.isAbsolute(reported) || /^[\\/]{2}/.test(reported) || path.basename(reported) !== params.guid)) {
+          throw new Error('Unexpected download path');
+        }
+        const verified = await this._verifyDownloadWithBackoff(trackerMod, base, {
+          expectedDir, scanDir, suggestedFilename, explicitFilePath, startedAt, totalBytes, recordKey: key,
+          isSuperseded: () => this._downloadVerifyTasks.get(key) !== task,
+        });
+        if (!byGuid || verified?.file !== 'verified' || this._downloadVerifyTasks.get(key) !== task) return verified;
+        // Wait for the file before expanding an 8.3 alias. Never trust a
+        // reported path as the source for moving or removing anything.
+        if (reported && path.relative(explicitFilePath, reported) !== ''
+            && path.relative(await fsRealpath(reported), await fsRealpath(explicitFilePath)) !== '') {
+          throw new Error('Unexpected download path');
+        }
+        const filename = await nameAgentDownload(verified.verifiedPath, suggestedFilename, browser.kept, this.downloadFsOps);
+        return trackerMod.verifyLocalDownloadFile({ ...base, filename }, this.downloadFsOps, expectedDir);
+      })
       .then(async verified => {
         if (!verified) return null;
         const adsBlocked = verified.file === 'verified' && hasNtfsAdsPath(verified.verifiedPath);
@@ -18030,6 +18119,9 @@ export class BrowserLane {
     let mainDownAt = null;
     let holdEndedAt = null;
     let downError = null;
+    // A cancelled request must not report completion while its keys are still down.
+    let finishRelease;
+    if (request?.cancelBrowser) request.browserKeyRelease = new Promise(resolve => { finishRelease = resolve; });
     try {
       for (let i = 0; i < downPairs.length; i++) {
         const pair = downPairs[i];
@@ -18150,10 +18242,15 @@ export class BrowserLane {
           }
         }
       }
+      if (finishRelease) {
+        delete request.browserKeyRelease;
+        finishRelease();
+      }
     }
     const heldMs = mainDownAt === null ? 0 : Math.max(0, Math.round((holdEndedAt ?? performance.now()) - mainDownAt));
     if (downError) throw downError;
     if (releasedEarly === 'cancelled') {
+      if (request?.stoppedByUser && request.takeoverError) throw new Error(request.takeoverError);
       fail('COMPUTER_USE_CANCELLED', `keypress hold cancelled after ${heldMs} ms (${releaseUnconfirmed ? 'key release unconfirmed' : 'keys released'})`);
     }
     if (releasedEarly === 'deadline') {

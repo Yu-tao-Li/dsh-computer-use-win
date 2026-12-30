@@ -2,6 +2,7 @@
 // distinct BROWSER_PROCESS_EXITED errors, and clean relaunch across both direct-pipe and kept-profile modes.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -481,6 +482,23 @@ try {
     assert.equal(code, 0, 'host must exit by itself on a rejected handshake');
     assert.equal(isPidAlive(Number(error.split('-').at(-1))), false, 'failed startup left a child behind');
     assert.equal(existsSync(path.join(profile, 'DevToolsActivePort')), false);
+  }
+
+  // CDP acknowledges Browser.close before the process exits. Don't kill it mid-shutdown.
+  {
+    const lane = createLane({ WCU_BROWSER_SIGNIN: '0' });
+    let kills = 0;
+    const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill() { kills++; } });
+    const browser = makeFakeBrowser(lane, { child, tempProfileDir: path.join(tempRoot, 'graceful') });
+    browser.cdp.send = async method => {
+      assert.equal(method, 'Browser.close');
+      setImmediate(() => { child.exitCode = 0; child.emit('exit', 0); });
+    };
+    lane.browsers.set(browser.url, browser);
+    lane.agentChildren.add(child);
+    await lane.shutdown();
+    assert.equal(child.exitCode, 0);
+    assert.equal(kills, 0);
   }
 
   // --- Part B: Real headless Chromium/Edge direct-pipe crash & recovery ---

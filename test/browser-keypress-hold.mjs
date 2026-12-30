@@ -157,6 +157,18 @@ function assertExtensionCompatibleKeyEvent(params) {
     assert.deepEqual(ups.map(e => e.params.key), ['D', 'Shift'], 'Cancel mid-hold must release all pressed keys');
   }
 
+  // User-initiated stops keep their distinct status after the release barrier.
+  {
+    const { tab, sent } = makeTab();
+    const request = { cancelled: false, cancelBrowser() {} };
+    setTimeout(() => Object.assign(request, {
+      cancelled: true, stoppedByUser: true, takeoverError: 'COMPUTER_USE_STOPPED_BY_USER: stop',
+    }), 80);
+    await assert.rejects(() => lane.key(tab, ['w'], { holdMs: 4000, request }), /COMPUTER_USE_STOPPED_BY_USER/);
+    assert.equal(sent.at(-1).params.type, 'keyUp');
+    assert.equal(request.browserKeyRelease, undefined);
+  }
+
   // 1e. JS dialog appearing mid-hold releases keys directly on original session WITHOUT dismissing dialog.
   {
     const { tab, sent } = makeTab();
@@ -424,7 +436,13 @@ function assertExtensionCompatibleKeyEvent(params) {
 }
 
 // --- Part 2: Real headless Chromium/Edge end-to-end MCP tests (30fps game loop + batch + MCP schema validation) ---
+let cancelHeldChord;
 const server = http.createServer((req, res) => {
+  if (req.url === '/held') {
+    cancelHeldChord?.();
+    res.end();
+    return;
+  }
   res.setHeader('content-type', 'text/html; charset=utf-8');
   if (req.url === '/dialog-on-key') {
     res.end(`<!doctype html><title>DIALOG-HOLD</title>
@@ -464,6 +482,7 @@ const server = http.createServer((req, res) => {
         if (e.repeat) repeatCount++;
         held.add(e.code);
         if (e.code === 'KeyW') { downCount++; downAt = performance.now(); }
+        if (downCount === 6 && e.code === 'KeyW' && e.shiftKey) fetch('/held');
         update();
       });
       window.addEventListener('keyup', e => {
@@ -562,6 +581,20 @@ try {
   assert.equal(batchRes.meta.ok, true);
   assert.equal(batchRes.meta.stopReason, 'completed');
   assert.match(batchRes.page, /DOWNS=5 UPS=5/);
+
+  // Cancel from the page's keydown notification. The first observation after
+  // acknowledgement must already see both releases, with no retry or delay.
+  const requestId = client.next;
+  cancelHeldChord = () => client.child.stdin.write(JSON.stringify({
+    jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId },
+  }) + '\n');
+  try {
+    await call('keypress', { browserTab: tabId, keys: ['shift', 'w'], holdMs: 4000 }, /COMPUTER_USE_CANCELLED/);
+  } finally {
+    cancelHeldChord = null;
+  }
+  const afterCancel = await call('accessibility_tree', { browserTab: tabId });
+  assert.match(afterCancel.page, /DOWNS=6 UPS=6 .*HELD= /);
 
   // 2f. Real JS alert() triggered during a hold: releases key early, keeps dialog open so Enter accepts it.
   const dlgTab = (await call('set_value', { elementId: 'new-tab', value: `${baseUrl}/dialog-on-key` })).meta.opened.id;

@@ -1666,6 +1666,23 @@ if (runPart('6')) {
       const content = await readFile(p, 'utf8');
       assert.equal(content, `sample /report-${f}.txt`);
     }
+
+    // A second real download must not replace an edited copy of the first.
+    const original = path.join(dirs.downloadsDir, 'report-instant.txt');
+    const next = path.join(dirs.downloadsDir, 'report-instant (1).txt');
+    await writeFile(original, 'local edits');
+    const again = await mcp.call('windows_computer_use_click', {
+      browserTab: tabKey, elementId: await findBrowserId(mcp, tabKey, 'Instant'),
+      expectEffect: { kind: 'download_start', match: 'report-instant.txt', timeoutMs: 1600 },
+    });
+    const repeated = parsePrimary(again);
+    assert.equal(repeated.v7?.transitionVerified, true);
+    const saved = repeated.downloads?.find(d => d.verifiedPath);
+    assert.ok(saved?.artifactId, JSON.stringify(repeated.downloads));
+    assert.equal(path.basename(saved.verifiedPath), 'report-instant (1).txt');
+    for (let w = 0; w < 20 && !existsSync(next); w++) await delay(50);
+    assert.equal(await readFile(original, 'utf8'), 'local edits');
+    assert.equal(await readFile(next, 'utf8'), 'sample /report-instant.txt');
   } finally {
     await stopMcpClient(mcp);
     await closeServer(server);
@@ -3296,11 +3313,9 @@ if (runPart('chrome') || runPart('firefox')) {
           assert.equal(await readFile(dl.verifiedPath, 'utf8'), `dup-same-size-payload-v0${k}`);
         }
         assert.equal(dupArtifactIds.size, 3, `${eng.name} 3 equal-size same-URL downloads must each receive a distinct artifactId`);
-        if (eng.name === 'firefox') {
-          assert.equal(new Set(dupPaths.map(p => p.toLowerCase())).size, 3, `Firefox must verify 3 distinct renamed filepaths: ${JSON.stringify(dupPaths)}`);
-          for (let k = 1; k <= 3; k++) {
-            assert.equal(await readFile(dupPaths[k - 1], 'utf8'), `dup-same-size-payload-v0${k}`);
-          }
+        assert.equal(new Set(dupPaths.map(p => p.toLowerCase())).size, 3, `${eng.name} must verify 3 distinct renamed filepaths: ${JSON.stringify(dupPaths)}`);
+        for (let k = 1; k <= 3; k++) {
+          assert.equal(await readFile(dupPaths[k - 1], 'utf8'), `dup-same-size-payload-v0${k}`);
         }
         const dup4 = parsePrimary(
           await mcp.call('windows_computer_use_click', {
