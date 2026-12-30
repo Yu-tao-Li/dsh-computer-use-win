@@ -1108,12 +1108,21 @@ function electronRunner() {
       input.focus();
       const b = document.querySelector('.wcu-verify-stop button');
       b.focus();
-      b.click();
     })()`);
+    assert.equal(await evalJs("document.activeElement.matches('.wcu-verify-stop button')"),true);
+    const press=async(type)=>win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,text:type==='keyDown'?'\r':''});
+    await press('keyDown');await press('keyUp');
     await waitFor("!document.querySelector('.wcu-verify-stop')");
     assert.equal(await evalJs("window.__apiCalls.filter(x=>x.body?.op==='stop_verify').length"), 2);
     assert.equal(await evalJs("document.activeElement.id"), 'verify-origin');
     await evalJs("document.querySelector('#verify-origin').remove()");
+    await evalJs("window.__setVerification('sess-verify',51,false)");
+    await new Promise(r=>setTimeout(r,500));
+    assert.equal(await evalJs("!!document.querySelector('.wcu-verify-stop')"),false);
+    await evalJs("window.__setVerification('other',52,false)");
+    await new Promise(r=>setTimeout(r,1650));
+    assert.equal(await evalJs("!!document.querySelector('.wcu-verify-stop')"),false);
+    console.log("Keyboard Enter, focus restore and short check OK");
     win.webContents.debugger.detach();
 
     // Suite 7: SeriesRow offline HTML turn-report export button
