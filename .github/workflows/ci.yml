@@ -4,7 +4,7 @@ on:
 permissions:
   contents: read
 jobs:
-  current:
+  client:
     runs-on: windows-latest
     timeout-minutes: 18
     env:
@@ -21,38 +21,25 @@ jobs:
       - run: |
           "WCU_DATA_DIR=$env:RUNNER_TEMP\wcu-acceptance" | Add-Content $env:GITHUB_ENV
           "DSH_HOME=$env:RUNNER_TEMP\dsh-acceptance" | Add-Content $env:GITHUB_ENV
-      - name: Match unmodified main on a separate VM
+      - name: Rebuild client and report the Git blob
         run: |
-          git fetch --depth=1 origin fbc37d3c99721d1b454ec36c7670a7084fab6134
-          if ($LASTEXITCODE -ne 0) { throw 'base fetch failed' }
-          git checkout --detach FETCH_HEAD
-          if ($LASTEXITCODE -ne 0) { throw 'base checkout failed' }
-      - name: Isolated suites pwsh.exe
+          npm run build:client
+          if ($LASTEXITCODE -ne 0) { throw "Client build failed" }
+          git hash-object mcp/client.js
+      - name: Download Electron test runtime
+        run: node test/install-electron.mjs
+        env:
+          WCU_ELECTRON_INSTALL_LOG: ${{ runner.temp }}/electron-install.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewed-client
+          retention-days: 3
+          if-no-files-found: error
+          path: mcp/client.js
+      - run: node scripts/check-build.mjs --pack
+      - name: Isolated suites powershell.exe
         if: ${{ !cancelled() }}
         env:
-          WCU_TEST_SUITES: 'v7-iter6-w07-workflow-replay,visual-controls,v7-w5-vm-and-bg-desktop,background-desktop,v7-iter5-w12-client-ux'
-          WINDOWS_CU_POWERSHELL: pwsh.exe
-        run: node test/run-tests.mjs
-  candidate:
-    runs-on: windows-latest
-    timeout-minutes: 18
-    env:
-      WCU_BROWSER_HEADLESS: '1'
-      WCU_INDICATOR: '0'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - run: npm ci --no-audit --no-fund
-      - run: |
-          "WCU_DATA_DIR=$env:RUNNER_TEMP\wcu-acceptance" | Add-Content $env:GITHUB_ENV
-          "DSH_HOME=$env:RUNNER_TEMP\dsh-acceptance" | Add-Content $env:GITHUB_ENV
-      - name: Isolated suites pwsh.exe
-        if: ${{ !cancelled() }}
-        env:
-          WCU_TEST_SUITES: 'v7-iter6-w07-workflow-replay,visual-controls,v7-w5-vm-and-bg-desktop,background-desktop,v7-iter5-w12-client-ux'
-          WINDOWS_CU_POWERSHELL: pwsh.exe
+          WCU_TEST_SUITES: 'experience,v7-w5-experience-desktop,learned-recall-and-learning,v7-w6-workflow-experience-fixes,v7-w6b-backtrack-and-recovery,ui-copy,client-settings-contract,v7-client-workbench,tool-context,data-dirs-contract,v7-w5-continuous-e2e-experience'
+          WINDOWS_CU_POWERSHELL: powershell.exe
         run: node test/run-tests.mjs

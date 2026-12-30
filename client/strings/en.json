@@ -1047,6 +1047,7 @@
   "noteTextPlaceholder": "Enter a practical note (1–240 chars)…",
   "noteKindDo": "Tip",
   "noteKindAvoid": "Avoid",
+  "noteShowAll": "Show all {count} notes",
   "noteAppStats": "Shown in {shown} runs, {wins} completed",
   "noteActionError": "Could not save note. Check input and retry.",
   "turnReportExport": "Export turn report",

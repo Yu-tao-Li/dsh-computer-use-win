@@ -1047,6 +1047,7 @@
   "noteTextPlaceholder": "输入实用操作经验（1–240 字）…",
   "noteKindDo": "建议",
   "noteKindAvoid": "避免",
+  "noteShowAll": "查看全部 {count} 条",
   "noteAppStats": "提供参考 {shown} 次，其中 {wins} 次操作完成",
   "noteActionError": "保存经验失败，请检查内容后重试。",
   "turnReportExport": "导出回合报告",
