@@ -4581,7 +4581,6 @@ window.__ModuleLoader__.load({
       const [recipeDryRunForm,setRecipeDryRunForm]=React.useState(null);
       const [draftEditor,setDraftEditor]=React.useState(null);
       const [editingNote,setEditingNote]=React.useState(null);
-      const [expandedNotes,setExpandedNotes]=React.useState({});
       const [creatingNote,setCreatingNote]=React.useState(false);
       const [noteForm,setNoteForm]=React.useState({key:'',label:'',text:'',kind:'do'});
       const [noteError,setNoteError]=React.useState('');
@@ -4998,17 +4997,11 @@ window.__ModuleLoader__.load({
             noteError&&h('p',{role:'status',className:'wcu-wf-err','data-tone':'error','data-wincu-note-error':true},noteError),
             apps.length===0&&!creatingNote&&h('p',{className:'wcu-empty-state','data-wincu-notes-empty':'true'},t('notesTabEmpty')),
             apps.length>0&&apps.map(app=>{
-              const expanded=!!expandedNotes[app.key];
-              const visibleNotes=expanded?app.notes:app.notes.slice(-12);
               const appShown=(app.notes||[]).reduce((s,n)=>s+(Number(n.shown)||0),0);
               const appWins=(app.notes||[]).reduce((s,n)=>s+(Number(n.wins)||0),0);
               return h('section',{key:app.key},
                 h('h4',null,app.label,appShown>0&&h('span',{className:'wcu-app-attr','data-wincu-app-stats':app.key},fill(t('noteAppStats'),{shown:appShown,wins:appWins}))),
-                app.notes.length>12&&h('button',{type:'button',className:'wcu-small','data-wincu-note-expand':app.key,'aria-expanded':expanded,
-                  disabled:busy||editingNote?.appKey===app.key||deletingNote?.appKey===app.key,
-                  onClick:()=>setExpandedNotes(prev=>({...prev,[app.key]:!prev[app.key]}))},
-                  expanded?t('compactNote'):fill(t('noteShowAll'),{count:app.notes.length})),
-                h('ul',null,...visibleNotes.map(note=>{
+                h('ul',null,...app.notes.map(note=>{
                   const isEditing=editingNote?.id===note.id&&editingNote?.appKey===app.key;
                   const isConfirmingDelete=deletingNote?.id===note.id&&deletingNote?.appKey===app.key;
                   return h('li',{key:note.id,'data-off':note.off?true:undefined,'data-confirming':isConfirmingDelete?true:undefined,'data-wincu-note':note.id},

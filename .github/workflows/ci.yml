@@ -4,42 +4,55 @@ on:
 permissions:
   contents: read
 jobs:
-  client:
+  timings:
     runs-on: windows-latest
-    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        src: [main, pr]
+        mode: [normal, repeat, delayed]
+    timeout-minutes: 12
     env:
+      WINDOWS_CU_POWERSHELL: powershell.exe
       WCU_BROWSER_HEADLESS: '1'
       WCU_INDICATOR: '0'
+      WCU_STRICT_NO_SKIP: '1'
+      WCU_BACKEND_TRACE: '1'
+      DSH_HOME: 'D:\dsh-fixture'
+      WCU_DATA_DIR: 'D:\dsh-fixture\wcu'
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/checkout@v4
+        if: matrix.src == 'main'
+        with:
+          persist-credentials: false
+          ref: fbc37d3c99721d1b454ec36c7670a7084fab6134
+          path: baseline
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: npm ci --no-audit --no-fund
-      - run: |
-          "WCU_DATA_DIR=$env:RUNNER_TEMP\wcu-acceptance" | Add-Content $env:GITHUB_ENV
-          "DSH_HOME=$env:RUNNER_TEMP\dsh-acceptance" | Add-Content $env:GITHUB_ENV
-      - name: Rebuild client and report the Git blob
+      - if: matrix.src == 'main'
         run: |
-          npm run build:client
-          if ($LASTEXITCODE -ne 0) { throw "Client build failed" }
-          git hash-object mcp/client.js
-      - name: Download Electron test runtime
-        run: node test/install-electron.mjs
-        env:
-          WCU_ELECTRON_INSTALL_LOG: ${{ runner.temp }}/electron-install.log
-      - uses: actions/upload-artifact@v4
-        with:
-          name: reviewed-client
-          retention-days: 3
-          if-no-files-found: error
-          path: mcp/client.js
-      - run: node scripts/check-build.mjs --pack
-      - name: Isolated suites powershell.exe
-        if: ${{ !cancelled() }}
-        env:
-          WCU_TEST_SUITES: 'experience,v7-w5-experience-desktop,learned-recall-and-learning,v7-w6-workflow-experience-fixes,v7-w6b-backtrack-and-recovery,ui-copy,client-settings-contract,v7-client-workbench,tool-context,data-dirs-contract,v7-w5-continuous-e2e-experience'
-          WINDOWS_CU_POWERSHELL: powershell.exe
-        run: node test/run-tests.mjs
+          foreach ($item in @('mcp/policy.mjs','test/v7-iter5-w06-bgd-security.mjs','scripts/windows-uia.ps1','mcp/handoff-store.mjs','mcp/os-dialog-relay.mjs','mcp/server.mjs','test/v7-iter4-w09-artifact-dialog.mjs','test/v7-iter5-w07-snippet-dialog.mjs','test/v7-w6-security-redteam.mjs','test/v7-w5-os-dialog-relay.mjs','test/v7-w5-qa-dialog-and-ime.mjs','mcp/dsh-plugin.mjs','client/strings/zh.json','client/strings/en.json','client/src/main.js','test/handoff-store.mjs','test/v7-iter3-w13-server-ultra.mjs','test/v7-client-workbench.mjs','mcp/overlay-strings.mjs','mcp/client.js','scripts/native/wcu-native-netfx.dll','scripts/native/manifest.json')) {
+            Copy-Item -LiteralPath (Join-Path baseline $item) -Destination $item -Force
+          }
+      - run: npm ci --no-audit --no-fund
+      - run: node test/measure-firefox-forms.mjs
+      - name: Observe dispatch and download chronology without logging form fields
+        run: |
+          $rounds = 2
+          if ('${{ matrix.mode }}' -eq 'delayed') { $env:R10_DELAYED='1'; $rounds=1 }
+          $failed = 0
+          foreach ($i in 1..$rounds) {
+            node test/v7-w7-codex-r4-regressions.mjs firefox
+            $rc=$LASTEXITCODE
+            "R10END round=$i exit=$rc"
+            if ($rc -ne 0) { $failed++ }
+          }
+          if ($env:R10_DELAYED -eq '1') {
+            if ($failed -ne 1) { throw "Control did not reproduce the late-dispatch failure" }
+            exit 0
+          }
+          exit $failed

@@ -34,6 +34,7 @@ export const NOTE_MAX_CHARS = 200;
 export const RECOVERY_NOTE_MAX_CHARS = 180;
 export const NOTE_ERROR_CODE_MAX_CHARS = 64;
 // Kept per app, shown per app and turn, and apps kept at most.
+export const NOTES_PER_APP = 12;
 export const NOTES_SHOWN = 3;
 export const MAX_APPS = 300;
 // Failed turns in a row after which a note is flagged for recheck or turned off.
@@ -1247,8 +1248,7 @@ export function cleanNote(text) {
   if (!line || /[\x00-\x1f\x7f]/.test(line) || [...line].length > NOTE_MAX_CHARS) return '';
   return line;
 }
-const noteTextKey = (text) => cleanNote(text).toLowerCase();
-const sameText = (a, b) => noteTextKey(a) === noteTextKey(b);
+const sameText = (a, b) => cleanNote(a).toLowerCase() === cleanNote(b).toLowerCase();
 const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
 
 function charBigrams(text) {
@@ -1407,14 +1407,12 @@ function mergeAppRecords(primary, extras, canonicalKey) {
   if (!sources.length) return null;
   const base = primary ?? sources[0];
   const mergedNotes = [];
-  const byText = new Map();
   const seenIds = new Set();
   for (const src of sources) {
     for (const note of src.notes ?? []) {
       if (!note || seenIds.has(note.id)) continue;
-      const textKey = noteTextKey(note.text);
-      const dupIdx = byText.get(textKey);
-      if (dupIdx !== undefined) {
+      const dupIdx = mergedNotes.findIndex((existing) => sameText(existing.text, note.text));
+      if (dupIdx >= 0) {
         if (mergedNotes[dupIdx].source !== 'user' && note.source === 'user') {
           seenIds.add(note.id);
           mergedNotes[dupIdx] = note;
@@ -1422,7 +1420,6 @@ function mergeAppRecords(primary, extras, canonicalKey) {
         continue;
       }
       seenIds.add(note.id);
-      byText.set(textKey, mergedNotes.length);
       mergedNotes.push(note);
     }
   }
@@ -1472,12 +1469,9 @@ export async function readNotesWithParent(key, { limit = NOTES_SHOWN, env = proc
     if (merged.length >= limit) break;
     merged.push(note);
   }
-  const seen = new Set(merged.map((note) => noteTextKey(note.text)));
   for (const note of parentRanked) {
     if (merged.length >= limit) break;
-    const textKey = noteTextKey(note.text);
-    if (seen.has(textKey)) continue;
-    seen.add(textKey);
+    if (merged.some((existing) => sameText(existing.text, note.text))) continue;
     merged.push(note);
   }
   const base = primary ?? parent;
@@ -1673,6 +1667,24 @@ export async function saveNote(
       ...(explicitProvenance ? { provenance: explicitProvenance } : {})
     };
     current.notes.push(note);
+    if (current.notes.length > NOTES_PER_APP) {
+      // Only automatic notes may be auto-evicted to make room; user-authored
+      // notes are NEVER automatically deleted (even if temporarily disabled).
+      const drop = current.notes
+        .filter((other) => other !== note && other.source === 'auto')
+        .sort(
+          (a, b) =>
+            Number(Boolean(b.off)) - Number(Boolean(a.off)) ||
+            Number(Boolean(b.needsRecheck)) - Number(Boolean(a.needsRecheck)) ||
+            score(a) - score(b) ||
+            a.created.localeCompare(b.created)
+        )[0];
+      if (!drop) {
+        current.notes.pop();
+        throw Error('EXPERIENCE_FULL: this app already keeps 12 notes you asked for; forget one first.');
+      }
+      current.notes.splice(current.notes.indexOf(drop), 1);
+    }
     return { app: current.label, note };
   }, env);
 }
@@ -2141,14 +2153,14 @@ export function validateExperienceRequest(input, { hasTarget }) {
 // and notes flagged for recheck carry a [NEEDS RECHECK] warning.
 export function notesForModel(app, limit = NOTES_SHOWN) {
   const appKey = typeof app?.key === 'string' ? app.key : '';
-  const notes = [];
-  for (const note of rankNotes(app?.notes ?? [])) {
-    if (notes.length >= limit) break;
-    if (sanitizePersistentMemoryNote(note.text, {
-      appKey,
-      provenance: note.provenance ?? (note.source === 'auto' ? 'auto' : 'model_assisted')
-    }).ok) notes.push(note);
-  }
+  const notes = rankNotes(app?.notes ?? [])
+    .filter((note) =>
+      sanitizePersistentMemoryNote(note.text, {
+        appKey,
+        provenance: note.provenance ?? (note.source === 'auto' ? 'auto' : 'model_assisted')
+      }).ok
+    )
+    .slice(0, limit);
   return {
     notes,
     block: notes.length
@@ -2800,7 +2812,7 @@ export async function lookupDiagnosticHint({
   for (const key of scopeKeys) {
     const parentKey = parentAppKeyOf(key);
     for (const activeEnv of candidateEnvs) {
-      const merged = await readNotesWithParent(key, { limit: Infinity, env: activeEnv });
+      const merged = await readNotesWithParent(key, { limit: NOTES_PER_APP * 2, env: activeEnv });
       const activeNotes = (merged?.notes ?? []).filter((n) => n && !n.off);
       if (!activeNotes.length) continue;
 
@@ -3390,7 +3402,6 @@ export function reviewDue({ frequency, lastRun = 0, pending = 0, now = Date.now(
 }
 
 const REVIEW_INPUT_CHARS = 14000;
-const REVIEW_NOTES_PER_APP = 12;
 export function reviewSystemPrompt(locale = 'zh') {
   const language = locale === 'en' ? 'English' : 'Simplified Chinese';
   return [
@@ -3432,14 +3443,8 @@ export function reviewInput(traces, apps) {
     const app = apps.find((item) => canonicalDesktopAppKey(item.key) === canonKey);
     const headerLines = [`App ${key}`];
     const notes = (app?.notes ?? []).filter((note) => !note.off);
-    // Leave room for the runs under review even for apps with a long history.
-    const omitted = notes.length - REVIEW_NOTES_PER_APP;
-    const sample = omitted > 0
-      ? rankNotes(notes).sort((a, b) => Number(!!b.needsRecheck) - Number(!!a.needsRecheck)).slice(0, REVIEW_NOTES_PER_APP)
-      : notes;
     headerLines.push(notes.length ? 'Current notes:' : 'Current notes: none');
-    if (omitted > 0) headerLines.push(`(${omitted} additional notes omitted)`);
-    for (const note of sample) {
+    for (const note of notes) {
       const recheckTag = note.needsRecheck
         ? ` [NEEDS RECHECK${note.recheckReason ? ': ' + note.recheckReason : ''}]`
         : '';

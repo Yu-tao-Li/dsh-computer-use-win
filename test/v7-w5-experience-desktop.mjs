@@ -5,7 +5,7 @@
 // 2. needsRecheck lifecycle (2-failure threshold before 3-failure auto-off,
 //    major.minor version drift on failure vs silent version advance on success,
 //    UIA anchorHint drift linkage, out-of-order late-win reconciliation, clearNoteRecheck).
-// 3. Strict user-note protection (retireStaleAutoNotes, large collections, review retire
+// 3. Strict user-note protection (retireStaleAutoNotes, 12-note quota, review retire
 //    never auto-deletes or auto-disables source === 'user' notes).
 // 4. Mixed desktop+browser turn capability ('mixed') & zero-plaintext redaction
 //    (strips local user paths, passwords/tokens, and printable keystroke sequences).
@@ -156,19 +156,6 @@ try {
     assert.ok(merged.notes[0].text.startsWith('WPS 表格专属'));
     assert.ok(merged.notes[1].text.startsWith('WPS 表格专属'));
     assert.ok(merged.notes[2].text.startsWith('WPS 公共技巧'));
-    // Inherited remedies should still be searchable beyond the first 24 ranked notes.
-    const remedy = await learning.saveNote(wpsPlain, { text: '先查看工作表的保护状态。', errorCode: 'WCU_SHEET_LOCKED' });
-    for (let i = 0; i < 48; i++) await learning.saveNote(wpsEt, { text: '表格工具提示 ' + i });
-    await learning.saveNote(wpsEt, { text: 'PivotTable layout tools' });
-    assert.equal((await learning.readApp(wpsEt.key)).notes.length, 51);
-    assert.equal((await learning.readNotesWithParent(wpsEt.key)).notes.length, 3);
-    const hint = await learning.lookupDiagnosticHint({ appKey: wpsEt.key, errorCode: 'WCU_SHEET_LOCKED' });
-    assert.equal(hint?.noteId, remedy.note.id);
-    const { rebuildLearnedIndex } = await import('../mcp/learned-index.mjs');
-    const index = await rebuildLearnedIndex(process.env, { persist: false });
-    const entry = index.entries.find((item) => item.id === 'note-app:' + wpsEt.key);
-    assert.equal(entry.noteCount, 51);
-    assert.ok(entry.keywords.includes('pivottable'));
     report.desktopAttribution = true;
   }
 
@@ -322,18 +309,22 @@ try {
     assert.deepEqual(ageRetire.retiredIds, [autoNote2.id]);
     assert.equal((await learning.readApp(protApp.key)).notes.length, 2, 'Both user notes survive age-based auto retirement');
 
-    // Adding an automatic note must leave disabled user notes untouched.
+    // 12-note quota protection: even when a user note is off=true, saving a 13th note
+    // must NEVER evict any user-authored note (throws EXPERIENCE_FULL instead).
     const fullApp = learning.appForImage('QuotaProtect.exe');
     const createdUserIds = [];
     for (let i = 0; i < 12; i++) {
       createdUserIds.push((await learning.saveNote(fullApp, { text: `手写规则编号 ${i}`, source: 'user' })).note.id);
     }
     await learning.setNoteOff(fullApp.key, createdUserIds[0], true);
-    await learning.saveNote(fullApp, { text: '切换表格后重新确认行号。', source: 'auto' });
+    await assert.rejects(
+      learning.saveNote(fullApp, { text: '第 13 条自动尝试挤占手写笔记', source: 'auto' }),
+      /EXPERIENCE_FULL/,
+      'Disabled user-authored notes must NEVER be auto-evicted to make room'
+    );
     const fullNotes = (await learning.readApp(fullApp.key)).notes;
-    assert.equal(fullNotes.length, 13);
-    assert.deepEqual(fullNotes.filter(n => n.source === 'user').map(n => n.id), createdUserIds);
-    assert.equal(fullNotes.find(n => n.id === createdUserIds[0]).off, true);
+    assert.equal(fullNotes.length, 12);
+    assert.ok(fullNotes.some((n) => n.id === createdUserIds[0]), 'Disabled user note must still exist on disk');
 
     // parseReview: refuses to retire user notes and routes them to flagUserRecheck instead.
     const wechatLive = await learning.readApp(protApp.key);

@@ -781,10 +781,7 @@ function buildNoteAppEntry(app) {
   if (!activeNotes.length) return null;
   const canonKey = learning.canonicalDesktopAppKey(app.key) || app.key;
   const capability = canonKey.startsWith('web:') ? 'browser' : 'desktop';
-  const sample = activeNotes.length > MAX_INDEX_KEYWORDS
-    ? learning.rankNotes(activeNotes).slice(0, MAX_INDEX_KEYWORDS)
-    : activeNotes;
-  const keywords = extractIndexKeywords([app.label, ...sample.map((note) => note.text)], MAX_INDEX_KEYWORDS);
+  const keywords = extractIndexKeywords([app.label, ...activeNotes.map((note) => note.text)], MAX_INDEX_KEYWORDS);
   const latestCreated = activeNotes
     .map((note) => String(note.created ?? ''))
     .sort()

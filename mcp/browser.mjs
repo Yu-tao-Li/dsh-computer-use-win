@@ -16598,11 +16598,8 @@ export class BrowserLane {
       && !tab.requests?.isSoftNavActive?.()
       && (options?.actionEpoch === undefined || !tab.requests?.hasAnyRequestInEpoch?.(options.actionEpoch))
     );
-    // A form can render a pending state before the final update. Match the
-    // requested tier on capable extensions and retain the legacy boolean fallback.
-    const quietOp = tier === 'L1' ? 'quietL1' : 'quietV2';
     const quietExpr = isExt
-      ? (this.hasExtOp(tab, 'expressions', quietOp) ? globalThis.dshPageOperations.expressions[quietOp] : QUIET_SCRIPT)
+      ? (tier === 'L1' && this.hasExtOp(tab, 'expressions', 'quietL1') ? globalThis.dshPageOperations.expressions.quietL1 : QUIET_SCRIPT)
       : (stillBatchFastL1
           ? QUIET_SCRIPT_BATCH_FAST_L1_NOTICES
           : (tier === 'L1' ? QUIET_SCRIPT_L1_NOTICES : QUIET_SCRIPT_V2_NOTICES));

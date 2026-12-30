@@ -3081,6 +3081,8 @@ if (runPart('chrome') || runPart('firefox')) {
           const subId = await findBrowserId(mcp, tabR10, 'R10Submit');
           const othId = await findBrowserId(mcp, tabR10, 'Other');
           await delay(Math.max(0, formPageOriginTime + 1400 - 240 - Date.now()));
+          if (process.env.R10_DELAYED==='1') await delay(405);
+          const r10Attempt = Date.now();
           const rawR10 = await mcp.call('windows_computer_use_batch', {
             browserTab: tabR10,
             steps: [
@@ -3092,6 +3094,7 @@ if (runPart('chrome') || runPart('firefox')) {
           const bR10 = parsePrimary(rawR10);
           const formHit = formTimedEvents.find(([e]) => e.includes(`${r10SlowName}?period=current`) || e.startsWith(`POST /${r10SlowName}`));
           const bgHit = formTimedEvents.find(([e]) => e === `GET /${r10SlowName}`);
+          console.log('R10CASE', JSON.stringify({label, dispatched:r10Attempt - formPageOriginTime, t:r10Attempt, form:formHit?.[1]-r10Attempt, bg:bgHit?.[1]-r10Attempt, duration:Date.now()-r10Attempt, reason:bR10.steps?.[0]?.v7?.reason, follow:dlEvents.includes('/next-click')}));
           assert.ok(formHit && bgHit, `${eng.name} R10 ${label} HTTP event order window missed: ${JSON.stringify(formTimedEvents)}`);
           assert.equal(bR10.ok, false, `${eng.name} R10 ${label} must stay unconfirmed: ${JSON.stringify(bR10)}`);
           assert.equal(bR10.completed, 0);
@@ -3123,6 +3126,7 @@ if (runPart('chrome') || runPart('firefox')) {
             ],
           });
           const bPos = parsePrimary(rawPos);
+          console.log('R10CASE',JSON.stringify({label:btnLabel, status:bPos.steps?.[0]?.v7?.outcome, events:formTimedEvents.map(x=>x[1])}));
           assert.ok(formTimedEvents.some(([e]) => e === expectReq), `${eng.name} R10 ${btnLabel} wire URL mismatch, expected ${expectReq}, got ${JSON.stringify(formTimedEvents)}`);
           if (btnLabel === 'R10Dup') {
             assert.equal(r10DupSeqSeen, '1', `${eng.name} R10Dup formdata event must fire exactly once (seq=1), got ${r10DupSeqSeen}`);
@@ -3319,6 +3323,7 @@ if (runPart('chrome') || runPart('firefox')) {
 
       r5EngineResults[eng.name] = 'passed';
     } finally {
+      (mcp?.stderr??'').split(/\r?\n/).filter(l=>l.startsWith('R10META ')||l.startsWith('R10NET ')).forEach(l=>console.log(l));
       await stopMcpClient(mcp);
       await closeServer(server);
       await cleanupDir(dirs.root);
