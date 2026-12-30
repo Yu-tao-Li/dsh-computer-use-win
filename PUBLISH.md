@@ -1,8 +1,10 @@
 # Computer Use Win 发布流程
 
-每版用一份[发版核对单](publish/release-checklist.md)。主包、浏览器扩展和商店各有版本与状态，分别记录。**只有 npm 发布由标签自动触发**，GitHub Release、官网、Wiki、三家商店和 Issue 都需要逐项核实。
+每版用一份[发版核对单](publish/release-checklist.md)。主包、浏览器扩展和商店各有版本与状态，分别记录。**标签只触发检查和归档。** npm 上传需要对已验收的安装包单独放行。GitHub Release、官网、Wiki、三家商店和 Issue 都需要逐项核实。
 
 把核对单复制到发版 PR 正文。合并后在同一 PR 继续更新，直到最后一项有结论。未公开的复现材料和账号信息只放在私有验收记录中。每项写明负责人、证据和结果，无需改动也要写明核对依据。
+
+**收到暂停指令，立即停止后续发布。** 先取消所有相关的排队中和进行中的发布任务，包括已启动的远程任务（`gh run cancel <运行号>`）。回读每项任务和公开渠道，分别告知已停止、已生效和仍待确认的操作。取消请求送达不代表上传已停止。未经重新放行不得恢复，已上线的包不得重发、撤回或切换默认版本。旧标签使用当时的流程，重跑仍可能上传，禁止用重跑来检查状态。
 
 ## 1. 定范围与分工
 
@@ -91,11 +93,23 @@ git push origin "refs/tags/$tag"
 if ($LASTEXITCODE -ne 0) { throw 'Check remote tag and Release run before retrying' }
 ```
 
-推送 `vX.Y.Z` 会触发 [Release](.github/workflows/release.yml)，在标签提交上重新执行完整 CI，核对版本和包内容，再通过 OIDC 发布。**失败时先查下文异常处置。**
+### 核验归档，再单独放行 npm
+
+1. 推送标签只触发 [Release](.github/workflows/release.yml) 的 `verify` 和 `prepare`。核对标签运行号、完整提交、全部 CI 任务和摘要。下载该次运行的 `npm-package-<尝试次数>`，在隔离环境核实 TGZ 的 SHA-256 与已验收包相同。归档保留 14 天。产物有变化则回到验收步骤。
+2. 向仓库负责人报告版本、提交、运行链接、TGZ 摘要、首次失败与复测情况。**待负责人看过结果并明确批准该包上传 npm 后**，才可单独执行下列命令。不要把它与推标签、轮询验收或自动重试串在一起。确认目标版本仍未被占用，期间没有暂停指令。
+3. 使用已复核的标签作为手动工作流的 `--ref`，传入同一标签检查的运行号、完整提交和 TGZ 摘要。只上传这份归档，不重新构建。分支、摘要不符、检查未通过或重跑上传任务均不能发布。
+
+```powershell
+$run = '已通过的标签检查运行号'
+$digest = '已核实的 TGZ SHA-256'
+gh workflow run release.yml --ref "$tag" -f "verified_run=$run" -f "commit=$sha" -f "sha256=$digest"
+```
+
+记录新的手动运行号及结果。失败或中断时先按下文异常处置核实是否已上线，禁止直接再点一次。
 
 ## 6. 验证线上安装包并逐单通知
 
-1. **npm**。确认 `verify` 与 `release` 成功。核实 `npm config get registry` 指向 `https://registry.npmjs.org/`。在同一 PowerShell 会话中切换到新的空目录查询并下载，避免覆盖本地候选包。核实 `latest`、`dist.integrity` 与下载结果，检查文件数、解包大小和内容差异。记录 SHA-256，隔离复测实际新装、升级和多任务，确认重启后加载的是该版。
+1. **npm**。分别确认标签运行的 `verify`、`prepare` 和手动运行的 `release` 成功。核实 `npm config get registry` 指向 `https://registry.npmjs.org/`。在同一 PowerShell 会话中切换到新的空目录查询并下载，避免覆盖本地候选包。核实 `latest`、`dist.integrity` 与下载结果，检查文件数、解包大小和内容差异。记录 SHA-256，隔离复测实际新装、升级和多任务，确认重启后加载的是该版。
 
    ```powershell
    npm view dsh-computer-use-win dist-tags.latest
