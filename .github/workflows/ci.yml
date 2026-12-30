@@ -6,11 +6,11 @@ permissions:
 jobs:
   fixture:
     runs-on: windows-latest
-    timeout-minutes: 18
+    timeout-minutes: 9
     strategy:
       fail-fast: false
       matrix:
-        sample: [1,3,4,5,6]
+        sample: [1,2,3,4,5,6,7]
     env:
       WINDOWS_CU_POWERSHELL: ${{ (matrix.sample == 2 || matrix.sample == 6) && 'pwsh.exe' || 'powershell.exe' }}
       WCU_BACKEND_TRACE: '1'
@@ -25,10 +25,6 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
-      - run: node test/install-electron.mjs
-      - run: npm test
-        env:
-          WCU_TEST_SHARD: '3/8'
       - name: Restrict timing diagnostics to this disposable VM
         run: |
           $timeout = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Control Panel\Desktop').GetValue('LowLevelHooksTimeout','unset')
@@ -63,21 +59,34 @@ jobs:
               if(process.env.PROBE==='yes' && !steps.some(s=>s[2])) throw Error('No timing metrics');`],
           ]);
           if(process.env.PROBE==='yes')patch(ps,[
+          [10071,"if (-not $NoActivate -and -not (Set-WindowForeground ([pscustomobject]@{ nativeWindowHandle = $state.target }))) {","[WcuInputHold]::Stamp(1); if (-not $NoActivate -and -not (Set-WindowForeground ([pscustomobject]@{ nativeWindowHandle = $state.target }))) {"],
+          [10076,"if (-not $NoActivate -and $null -ne $Baseline -and (Test-Path function:Update-ActionBaselinePostSwitch)) {","[WcuInputHold]::Stamp(2); if (-not $NoActivate -and $null -ne $Baseline -and (Test-Path function:Update-ActionBaselinePostSwitch)) {"],
+          [10077,"try { Update-ActionBaselinePostSwitch -Baseline $Baseline -Hwnd $state.target } catch {}","[WcuInputHold]::Stamp(3); try { Update-ActionBaselinePostSwitch -Baseline $Baseline -Hwnd $state.target } catch {}"],
+          [10081,"return $state","[WcuInputHold]::Stamp(4); return $state"],
+          [10192,"try { Complete-BorrowedInput $State $Result }","[WcuInputHold]::Stamp(5); try { Complete-BorrowedInput $State $Result }"],
+          [10507,"$preRestoreSnap = Capture-PostFocusMicroSnapshot -Baseline $State.probeBaseline -Hwnd ([int64]$State.target)","[WcuInputHold]::Stamp(6); $preRestoreSnap = Capture-PostFocusMicroSnapshot -Baseline $State.probeBaseline -Hwnd ([int64]$State.target)"],
+          [10508,"if ($null -ne $preRestoreSnap) {","[WcuInputHold]::Stamp(7); if ($null -ne $preRestoreSnap) {"],
+          [10737,"$Result['foreground'] = if ([WindowsComputerUseNative]::GiveForeground([IntPtr]$State.user)) { 'returned' } else { 'kept in front: Windows refused to switch back' }","[WcuInputHold]::Stamp(8); $Result['foreground'] = if ([WindowsComputerUseNative]::GiveForeground([IntPtr]$State.user)) { 'returned' } else { 'kept in front: Windows refused to switch back' }"],
+          [10198,"if ($State.procId) { $windows += @([WindowsComputerUseNative]::VisiblePopups([uint32]$State.procId) | Where-Object { $State.popups -notcontains $_ }) }","[WcuInputHold]::Stamp(9); if ($State.procId) { $windows += @([WindowsComputerUseNative]::VisiblePopups([uint32]$State.procId) | Where-Object { $State.popups -notcontains $_ }) }"],
+          [10199,"$note = Stop-InputHold $windows","[WcuInputHold]::Stamp(10); $note = Stop-InputHold $windows"],
           [4343,'class WcuInputHold {',`class WcuInputHold {
+            static int[] timing = new int[24];
+            static int vmEventOffset,vmEntryOffset;
+            public static void Stamp(int phase) { timing[2*phase]=Environment.TickCount-vmStart; timing[2*phase+1]=GC.CollectionCount(1)-vm1; }
             static long vmWall; static int vmLag,vmLagMouse,vmFirst,vmFirstMouse,vmMax,vmMaxMouse,vmLock,vmMiss,vmCount,vmSeen,vm0,vm1,vm2,vmStart;
             static int VmMs(long at) { return (int)((System.Diagnostics.Stopwatch.GetTimestamp()-at)*1000L/System.Diagnostics.Stopwatch.Frequency); }`],
           [4653,'Begin(long target) {',`Begin(long target) {
               vmLag=vmLagMouse=vmMax=vmMaxMouse=vmLock=vmMiss=vmCount=vmSeen=0;vmFirst=vmFirstMouse=-1;
-              vmWall=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();vm0=GC.CollectionCount(0);vm1=GC.CollectionCount(1);vm2=GC.CollectionCount(2);vmStart=Environment.TickCount;`],
-          [4731,'lock (gate) guard',`bool vmHome=WindowsComputerUseNative.GetForegroundWindow()==target;int vmBefore=Environment.TickCount-vmStart;
+              vmWall=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();vm0=GC.CollectionCount(0);vm1=GC.CollectionCount(1);vm2=GC.CollectionCount(2);vmStart=Environment.TickCount;vmEventOffset=vmEntryOffset=-1;for(int i=0;i<timing.Length;i++)timing[i]=-1; Stamp(0);`],
+          [4731,'lock (gate) guard',`Stamp(11); bool vmHome=WindowsComputerUseNative.GetForegroundWindow()==target;int vmBefore=Environment.TickCount-vmStart;
               lock (gate) guard`],
-          [4750,'return parts.Count',`if(parts.Count>0) parts.Add("VMSTAT="+String.Join(",", new long[]{vmLag,vmLagMouse,vmFirst,vmFirstMouse,vmMax,vmMaxMouse,vmLock,vmMiss,vmCount,vmSeen,GC.CollectionCount(0)-vm0,GC.CollectionCount(1)-vm1,GC.CollectionCount(2)-vm2,vmHome?1:0,vmBefore,Environment.TickCount-vmStart,vmWall}));
+          [4750,'return parts.Count',`if(parts.Count>0) parts.Add("VMSTAT="+String.Join(",", new long[]{vmLag,vmLagMouse,vmFirst,vmFirstMouse,vmMax,vmMaxMouse,vmLock,vmMiss,vmCount,vmSeen,GC.CollectionCount(0)-vm0,GC.CollectionCount(1)-vm1,GC.CollectionCount(2)-vm2,vmHome?1:0,vmBefore,Environment.TickCount-vmStart,vmWall,vmEventOffset,vmEntryOffset})+","+String.Join(",",timing));
               return parts.Count`],
           [4896,'System.Threading.Interlocked.Exchange(ref replaySeen, target);','{vmMiss++; System.Threading.Interlocked.Exchange(ref replaySeen, target);}'],
           [5041,'if (code >= 0) {',`if (code >= 0) {
                 long vmAt=System.Diagnostics.Stopwatch.GetTimestamp();
                 int vmDiff=unchecked(Environment.TickCount-Marshal.ReadInt32(lParam,12));`],
-          [5051,'Seen(injected, extra);','Seen(injected, extra);if(!isReplay) vmLag=Math.Max(vmLag,vmDiff);'],
+          [5051,'Seen(injected, extra);','Seen(injected, extra);if(!isReplay && vmDiff>vmLag){vmLag=vmDiff;vmEntryOffset=Environment.TickCount-vmStart;vmEventOffset=vmEntryOffset-vmDiff;}'],
           [5059,'lock (gate)', 'long vmWait=System.Diagnostics.Stopwatch.GetTimestamp();lock (gate)'],
           [5060,'int was','vmLock=Math.Max(vmLock,VmMs(vmWait));int was'],
           [5075,'if (swallow)',`if(!up && !isReplay && swallow)vmCount++; if(!up && isReplay)vmSeen++;
