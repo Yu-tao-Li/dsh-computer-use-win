@@ -1062,7 +1062,7 @@ try {
       if (legacyPersistence) await ctx2.plugin(persistencePlugin.JsonlSessionPersistence, { root: activePersistRoot, compression: 'none' });
       ctx2.provide('profileContext', { home: root, dir: root, name: 'w5-hub-active-test' });
       // Full Access mode: policy=never + danger-full-access
-      ctx2.provide('approval', { effectivePolicy: () => 'never' });
+      let probeApproval='never'; ctx2.provide('approval', { effectivePolicy: () => probeApproval });
       ctx2.provide('sandboxPolicy', { resolve: () => ({ mode: 'danger-full-access', workspaceRoot: root }) });
 
       const fork2 = ctx2.plugin(activeAdapter, {
@@ -1151,6 +1151,36 @@ try {
         );
 
       try {
+        const pa = await makeSession2('sess-trial-count-a',1);
+        const pb = await makeSession2('sess-trial-count-b',1);
+        const trigger = {nativeWindowHandle:601,elementId:'uia:6'};
+        const probe = (a=pa.agent) => preExec2(a,'invoke',{...trigger});
+        const proof=n=>({ok:true,action:'invoke',method:'Invoke', v7:{pendingSafetyChecks:[{code:'BLAST_RADIUS_DELETE_BURST',count:n}]}});
+        try {
+          probeApproval='ask';
+          assert.equal((await probe()).trajectoryApproval, undefined);
+          await execTool2(pa.agent,'invoke',{...trigger},proof(3));
+          const gate=await probe();
+          console.log('GATE1',gate.kind,gate.trajectoryApproval?.count,gate.pendingSafetyChecks?.[0]?.count);
+          assert.equal(gate.kind,'ask');
+          assert.equal(gate.trajectoryApproval.count,3);
+          assert.equal((await probe(pb.agent)).trajectoryApproval,undefined);
+          assert.equal((await preExec2(pa.agent,'expect',{nativeWindowHandle:601})).kind,'allow');
+          probeApproval='never';
+          assert.equal((await probe()).kind,'deny');
+          probeApproval='ask';
+          await pa.sess.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+          pa.agent.phase.turn=2;
+          assert.equal((await probe()).trajectoryApproval,undefined);
+          await preStep2(pa.agent,2,[]);
+          await execTool2(pa.agent,'invoke',{...trigger},proof(4));
+          const next=await probe();assert.equal(next.trajectoryApproval.count,4);
+          await preStep2(pa.agent,1,[]);
+          assert.equal((await probe()).trajectoryApproval.count,4);
+          await pa.sess.append('turn/end', { turn: 2, reason: { kind: 'completed' } });
+          assert.equal((await probe()).trajectoryApproval,undefined);
+          console.log('VM verified host turn, siblings and deny policy');
+        } finally {probeApproval='never';await pa.cleanup();await pb.cleanup()}
         // --- 3.1 Live activeAppHint fine-grained desktop switch + Working Anchor v2 ---
         // Step 1: Browser snapshot on portal.example.test
         await execTool2(sessRecall.agent, 'snapshot', { browserTab: 't1' }, {

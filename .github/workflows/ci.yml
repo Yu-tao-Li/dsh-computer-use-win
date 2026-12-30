@@ -4,7 +4,7 @@ on:
 permissions:
   contents: read
 jobs:
-  client:
+  compare-candidate:
     runs-on: windows-latest
     timeout-minutes: 18
     env:
@@ -18,28 +18,39 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
-      - run: |
-          "WCU_DATA_DIR=$env:RUNNER_TEMP\wcu-acceptance" | Add-Content $env:GITHUB_ENV
-          "DSH_HOME=$env:RUNNER_TEMP\dsh-acceptance" | Add-Content $env:GITHUB_ENV
-      - name: Rebuild client and report the Git blob
+      - name: Install real DSH host
         run: |
-          npm run build:client
-          if ($LASTEXITCODE -ne 0) { throw "Client build failed" }
-          git hash-object mcp/client.js
-      - name: Download Electron test runtime
-        run: node test/install-electron.mjs
-        env:
-          WCU_ELECTRON_INSTALL_LOG: ${{ runner.temp }}/electron-install.log
-      - uses: actions/upload-artifact@v4
-        with:
-          name: reviewed-client
-          retention-days: 3
-          if-no-files-found: error
-          path: mcp/client.js
-      - run: node scripts/check-build.mjs --pack
+          node test/install-host-fixture.mjs '0.4.0-rc.2' "$env:RUNNER_TEMP/host"
+          if ($LASTEXITCODE -ne 0) { throw 'Host install failed' }
+          "WCU_HOST_MODULES=$env:RUNNER_TEMP/host/node_modules" | Add-Content $env:GITHUB_ENV
       - name: Isolated suites powershell.exe
         if: ${{ !cancelled() }}
         env:
-          WCU_TEST_SUITES: 'v7-iter5-w12-client-ux,v7-client-workbench,ui-copy,handoff-store,client-settings-contract'
+          WCU_TEST_SUITES: 'v7-w5-dsh-plugin-hub'
+          WINDOWS_CU_POWERSHELL: powershell.exe
+        run: node test/run-tests.mjs
+  prior-release:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      WCU_BROWSER_HEADLESS: '1'
+      WCU_INDICATOR: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - name: Install real DSH host
+        run: |
+          node test/install-host-fixture.mjs '0.3.0-rc.4' "$env:RUNNER_TEMP/host"
+          if ($LASTEXITCODE -ne 0) { throw 'Host install failed' }
+          "WCU_HOST_MODULES=$env:RUNNER_TEMP/host/node_modules" | Add-Content $env:GITHUB_ENV
+      - name: Isolated suites powershell.exe
+        if: ${{ !cancelled() }}
+        env:
+          WCU_TEST_SUITES: 'v7-w5-dsh-plugin-hub'
           WINDOWS_CU_POWERSHELL: powershell.exe
         run: node test/run-tests.mjs
