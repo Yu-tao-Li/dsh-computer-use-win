@@ -1348,7 +1348,7 @@ public static class WindowsComputerUseNative {
     } else if (hasDefView && (edit1148 != 0 || edit1152 != 0)) {
       info.Kind = "file_legacy";
       info.FileNameEditHwnd = edit1148 != 0 ? edit1148 : edit1152;
-    } else if (ownerIsDialog && !hasDefView && (hasDirectUI || (btn6 != 0 && btn7 != 0))) {
+    } else if (!hasDefView && ((ownerIsDialog && hasDirectUI) || (btn6 != 0 && btn7 != 0))) {
       // A nested Yes/No prompt can ask whether to keep user data. IDs alone
       // do not identify an overwrite or make "No" a safe cancellation.
       var caption = new System.Text.StringBuilder(128);

@@ -7501,7 +7501,7 @@ function classifyDesktopWindowDialog(win, children = []) {
   if (!win || typeof win !== 'object') return { kind: 'none', isModal: false, requiresHumanHandoff: false };
   const cls = classifyOsDialogWindow(win, children);
   const metaKind = String(win.dialogMeta?.kind ?? '').trim().toLowerCase();
-  if ((metaKind === 'external_protocol' || metaKind === 'confirm_overwrite') && cls.kind !== metaKind) {
+  if ((metaKind === 'external_protocol' || (metaKind === 'confirm_overwrite' && !isUserChoiceDialog(cls.kind))) && cls.kind !== metaKind) {
     return {
       kind: metaKind,
       isModal: true,
@@ -15221,7 +15221,8 @@ async function observationText(action, args, request, { explicitMaxWidth = false
       const mergedCls = { ...rootCls, recommendedControls: mergedRecControls };
       const localSwitchId = mergedRecControls.localSwitchControlId ?? mergedCls.localSwitchControlId ?? null;
       if (
-        mergedCls.cloudDefaultDetected
+        isUserChoiceDialog(mergedCls.kind)
+        || mergedCls.cloudDefaultDetected
         || mergedCls.virtualPdfPrinterDetected
         || mergedCls.printToPdfStageTwo
         || mergedCls.defaultExtension

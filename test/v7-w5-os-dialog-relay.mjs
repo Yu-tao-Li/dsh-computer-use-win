@@ -311,6 +311,9 @@ import {
     [['是否保留个人设置？'], 'confirm_choice'],
     [['Exit setup?', 'Your changes will be discarded.'], 'confirm_choice'],
     [['退出并删除数据？'], 'confirm_choice'],
+    [['Do you want to replace it and delete your old settings?'], 'confirm_choice'],
+    [['是否覆盖原有设置并退出？'], 'confirm_choice'],
+    [['file.txt already exists.', 'Keep personal settings?'], 'confirm_choice'],
     [['Are you sure you want to quit Setup?'], 'confirm_exit'],
     [['确定要退出安装程序吗？'], 'confirm_exit'],
   ]) {

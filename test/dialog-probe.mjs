@@ -7,6 +7,7 @@ for (const [parent,message,kind,tool] of [
  ['#32770','Keep personal settings?','confirm_choice','invoke'],
  ['#32770','Do you want to exit setup?','confirm_exit','invoke'],
  ['#32770','Exit setup and delete all data?','confirm_choice','keypress'],
+ ['#32770','是否覆盖原有设置并退出？','confirm_choice','invoke'],
  ['STATIC','Keep personal settings?','confirm_choice','invoke'],
  ['#32770','Do you want to replace it and delete your old settings?','confirm_choice','invoke'],
 ]) {
@@ -26,6 +27,7 @@ for (const [parent,message,kind,tool] of [
    const args={nativeWindowHandle:+h};
    await send('list_windows');
    const t=await send('accessibility_tree',args);
+   if(message==='Do you want to exit setup?')console.log('OBS',JSON.stringify(t.tree).slice(0,2100));
    const f=await send('find',{...args,query:'No'});
    const no=f.results?.find(r=>r.automationId==='7'||r.name==='No');
    assert(no,JSON.stringify(f).slice(0,260));

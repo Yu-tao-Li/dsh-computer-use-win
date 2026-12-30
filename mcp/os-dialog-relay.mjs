@@ -1101,19 +1101,23 @@ export function classifyOsDialogWindow(win, childControls = []) {
   // permits overwrite semantics. Exit requires one complete, unambiguous prompt.
   const isChoice = isUserChoiceDialog(dialogMetaKind) || (isConfirmOverwriteSurface &&
     !hasShellDefView && !hasFileDialogInput && (hasTaskDialogYesNo || hasLegacyYesNo || hasOverwriteButtons) &&
-    (ownerIsFileDialog || (is32770 && (win.ownerWindowHandle || win.ownerHwnd || win.dialogMeta?.ownerHwnd))));
-  const fileExistsNotice = overwriteExistsWithYesNo && controls.some(c =>
-    c.controlType === 'text' && /^.+\.[\w-]{1,16}\s*(?:already exists|已存在)[.。]?$/i.test(c.name));
-  if (isChoice && !overwriteTitleMatch && !overwriteBodyMatch && !fileExistsNotice &&
-      !/^(?:replace|overwrite|替换|覆盖)/i.test(qtOverwriteConfirmButton?.strippedName ?? '')) {
-    const prompts = controls.filter(c => !isButtonControl(c) && (c.name || c.value));
-    const exit = prompts.length === 1 && /^(?:(?:are you sure you want to |do you want to )?(?:exit|quit)(?: (?:the )?(?:setup|installer|installation|uninstaller|uninstall wizard))?|(?:是否|确定要|确认|真的要)?退出(?:安装程序|安装向导|卸载程序|卸载向导|安装|卸载)?(?:吗)?)[?？]$/i.test(prompts[0].name);
-    const kind = exit ? 'confirm_exit' : 'confirm_choice';
-    return {
-      ...emptyClassification(kind), kind, dialogKind: kind, isModal: true, isChildModal: true,
-      riskLevel: 'high', requiresHumanHandoff: true, requiresHumanConfirmation: true,
-      immediateHandoff: true, handoffReason: kind,
-    };
+    (ownerIsFileDialog || is32770));
+  if (isChoice) {
+    const prompts = controls.filter(c => !isButtonControl(c) && (c.name || c.value) &&
+      !['titlebar', 'menubar', 'menuitem'].includes(c.controlType));
+    const prompt = prompts.map(c => c.name || c.value).join(' ').trim();
+    const filePrompt = /^[^?？\r\n]+\.[\w-]{1,16}\s*(?:already exists\.?(?:\s*Do you want to replace it\?)?|已存在[。.]?(?:\s*要替换它吗[?？])?)$/i.test(prompt);
+    const emptyFilePrompt = !prompt && /^(?:confirm save as|确认另存为)$/i.test(title);
+    if (!filePrompt && !emptyFilePrompt &&
+        !/^(?:replace|overwrite|替换|覆盖)/i.test(qtOverwriteConfirmButton?.strippedName ?? '')) {
+      const exit = prompts.length === 1 && /^(?:(?:are you sure you want to |do you want to )?(?:exit|quit)(?: (?:the )?(?:setup|installer|installation|uninstaller|uninstall wizard))?|(?:是否|确定要|确认|真的要)?退出(?:安装程序|安装向导|卸载程序|卸载向导|安装|卸载)?(?:吗)?)[?？]$/i.test(prompts[0].name);
+      const kind = exit ? 'confirm_exit' : 'confirm_choice';
+      return {
+        ...emptyClassification(kind), kind, dialogKind: kind, isModal: true, isChildModal: true,
+        riskLevel: 'high', requiresHumanHandoff: true, requiresHumanConfirmation: true,
+        immediateHandoff: true, handoffReason: kind,
+      };
+    }
   }
   const isConfirmOverwrite =
     !hasShellDefView &&

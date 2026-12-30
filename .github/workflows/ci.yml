@@ -21,5 +21,37 @@ jobs:
       - run: |
           "WCU_DATA_DIR=$env:RUNNER_TEMP\wcu-acceptance" | Add-Content $env:GITHUB_ENV
           "DSH_HOME=$env:RUNNER_TEMP\dsh-acceptance" | Add-Content $env:GITHUB_ENV
-      - name: Nested Win32 dialog receipts
+      - name: Rebuild the native helper from reviewed sources only
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $root='scripts/native'
+          $old=Get-Content "$root/manifest.json" -Raw | ConvertFrom-Json
+          npm run build:native
+          if ($LASTEXITCODE -ne 0) { throw 'native compilation failed' }
+          $new=Get-Content "$root/manifest.json" -Raw | ConvertFrom-Json
+          $old.helpers.native=$new.helpers.native
+          git restore -- scripts/native/wcu-clipboard-netfx.dll scripts/native/wcu-ocr-netfx.dll scripts/native/wcu-takeover-netfx.dll
+          if ($LASTEXITCODE -ne 0) {throw 'unrelated helpers'}
+          $raw=($old | ConvertTo-Json -Depth 8).Replace([string][char]13+[char]10,[string][char]10)
+          [IO.File]::WriteAllText("$pwd/$root/manifest.json",$raw+[char]10,[Text.UTF8Encoding]::new($false))
+          powershell.exe -NoProfile -File scripts/build-native.ps1 -Check
+          if ($LASTEXITCODE -ne 0) { throw 'native integrity failed' }
+          git hash-object scripts/native/manifest.json scripts/native/wcu-native-netfx.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewed-native
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            mcp/client.js
+            scripts/native/manifest.json
+            scripts/native/wcu-native-netfx.dll
+      - name: Win32 calls
         run: node test/dialog-probe.mjs
+      - name: Isolated suites powershell.exe
+        if: ${{ !cancelled() }}
+        env:
+          WCU_TEST_SUITES: 'v7-w5-os-dialog-relay,v7-iter4-w09-artifact-dialog,v7-iter1-os-dialog-relay,v7-iter5-w07-snippet-dialog,v7-w5-qa-dialog-and-ime,v7-w6-security-redteam,v7-iter3-w13-server-ultra'
+          WINDOWS_CU_POWERSHELL: powershell.exe
+        run: node test/run-tests.mjs
