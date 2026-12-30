@@ -2919,11 +2919,18 @@ if (runPart('chrome') || runPart('firefox')) {
       assert.equal(posRes.v7?.outcome, 'confirmed', `${eng.name} positive 650ms download must confirm: ${JSON.stringify(posRes)}`);
       assert.equal(posRes.v7?.transitionVerified, true, `${eng.name} positive transitionVerified must be true`);
       const posDiskPath = path.join(customDlDir, posName);
-      for (let waitDisk = 0; waitDisk < 30 && !existsSync(posDiskPath); waitDisk++) {
-        await delay(50);
+      // download_start can precede the browser releasing the final file on Windows.
+      let posText;
+      for (let waitDisk = 0; ; waitDisk++) {
+        try {
+          posText = await readFile(posDiskPath, 'utf8');
+          break;
+        } catch (error) {
+          if (waitDisk >= 30 || !['ENOENT', 'EBUSY'].includes(error.code)) throw error;
+          await delay(50);
+        }
       }
-      assert.equal(existsSync(posDiskPath), true, `${eng.name} file must land in isolated WCU_BROWSER_DOWNLOADS`);
-      assert.equal(await readFile(posDiskPath, 'utf8'), `sample /${posName}`);
+      assert.equal(posText, `sample /${posName}`);
 
       // 8B-2: R5-02 Prior Delayed (1450ms) -> batch([click Nothing expectEffect download_start requiresTerminal:true, click Other])
       dlEvents.length = 0;

@@ -1,6 +1,8 @@
-# App Technology Matrix (`v0.7.3`)
+# App Technology Matrix (`v0.7.4`)
 
 Windows desktop apps expose accessibility through different provider stacks. The plugin uses Microsoft UI Automation (UIA) as its shared desktop observation layer, with targeted fallbacks for MSAA, Office/WPS COM, Qt, browsers, and pure-bitmap surfaces.
+
+For setup wizards, distinguish a choice about personal settings from an overwrite prompt. Wait for the user to choose. If the dialog is on a hidden desktop, check the existing installer before trying again. In a Save As dialog, verify the destination file and its document window. Closing a prompt alone does not confirm a save.
 
 ## UIA Views and Detail Levels
 
