@@ -14,6 +14,8 @@
 
 ## 2. 生成候选包
 
+发现 DSH 新稳定版或 RC 时立即安排隔离 Windows CI 实测，无需逐版请示。首次启用或重建监控时也要把最新稳定版、`latest` 和 `next` 指向的稳定版或 RC 与主干、在审 PR 逐一核对，补测遗漏项。**收到通知、版本号可安装均不代表已测通过。** 使用精确版本和真实宿主，按下列兼容项验证，保留运行链接。失败时定位并修复后重测。通过后再更新 `testedBridges`、正式 CI 矩阵和相应测试，按第 3 节核对耗时与覆盖。不得自动安装到个人环境或触发发布。
+
 1. 每次发版都运行 `npm view @deepseek-ai/dsh dist-tags --json` 和 `npm view @deepseek-ai/dsh versions --json`，核对最新稳定版、候选版及相关宿主包。对照 [已测桥接版本](mcp/host-compat.mjs) 和 [CI 矩阵](.github/workflows/ci.yml)，逐版记录本次适配、已覆盖或暂缓的理由。没有新版本也记录查询日期和结果。决定适配时，用真实宿主夹具验证 peer 依赖、加载与卸载、设置、会话工具、审批和桥接，同步更新已测版本和 CI 矩阵。
 2. 在隔离副本中用 `X.Y.Z-rc.N` 试装，每次换包递增编号。正式版用 `X.Y.Z`。同步 `package.json`、`package-lock.json`（含根包）、`mcp/harness-catalog.mjs`、`scripts/native/manifest.json`。重建客户端和工具统计，核对设置页、诊断和包内版本。浏览器扩展独立编号。
 3. 在干净的 Windows 环境中逐条运行，失败即停。原生源码变化时，先用 `npm run build:native` 重建并审查对应 DLL 和清单。将产出的 TGZ 移至本版独立的验收目录，记录源提交、文件列表与 SHA-256。

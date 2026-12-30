@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -450,6 +450,37 @@ try {
     failLane.agentStartError = { code: 'BROWSER_LANE_UNAVAILABLE', stage: 'startup', detail: 'exited during startup' };
     failLane.evictDeadBrowser(neverConnected, { provenDead: true, reason: 'exited during startup' });
     assert.equal(failLane.agentStartup().state, 'failed', 'Never-connected browser exit must preserve startup failed state');
+  }
+
+  // Rejected first RPC on a still-live inherited pipe must leave neither
+  // the kept-profile host nor its child running. The fake never exits on EOF.
+  {
+    const profile = await mkdtemp(path.join(tempRoot, 'failed-start-'));
+    const config = path.join(profile, 'config.json');
+    const readyFile = path.join(profile, 'ready.json');
+    const fake = `
+      const { Socket } = require('node:net');
+      const input = new Socket({ fd: 3, readable: true, writable: false });
+      const output = new Socket({ fd: 4, readable: false, writable: true });
+      input.once('data', () => {
+        output.write(JSON.stringify({ id: 1, error: { message: 'fixture-rejected-' + process.pid } }) + '\\0');
+      });
+      setTimeout(() => process.exit(1), 30000);
+    `;
+    await writeFile(config, JSON.stringify({
+      executablePath: process.execPath, executableName: 'fixture', args: ['-e', fake], profile, readyFile,
+    }));
+    const host = spawn(process.execPath, [path.resolve(import.meta.dirname, '../mcp/browser.mjs'), '--host-kept-profile', config],
+      { windowsHide: true, timeout: 12000, stdio: 'inherit' });
+    const code = await new Promise((resolve, reject) => {
+      host.once('error', reject);
+      host.once('exit', resolve);
+    });
+    const { error } = JSON.parse(await readFile(readyFile, 'utf8'));
+    assert.match(error, /fixture-rejected-\d+$/);
+    assert.equal(code, 0, 'host must exit by itself on a rejected handshake');
+    assert.equal(isPidAlive(Number(error.split('-').at(-1))), false, 'failed startup left a child behind');
+    assert.equal(existsSync(path.join(profile, 'DevToolsActivePort')), false);
   }
 
   // --- Part B: Real headless Chromium/Edge direct-pipe crash & recovery ---

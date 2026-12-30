@@ -107,7 +107,7 @@ for (const badEnv of [
 
 // 4. CI workflow host-integration matrix vs install-host-fixture allowlist, testedBridges, and action.yml.
 const ciYml = await readFile(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8');
-const fixtureSrc = await readFile(path.join(repoRoot, 'test', 'install-host-fixture.mjs'), 'utf8');
+const fixtureAllowlist = JSON.parse(await readFile(path.join(repoRoot, 'test', 'host-fixture-versions.json'), 'utf8'));
 const actionYml = await readFile(path.join(repoRoot, '.github', 'actions', 'test-host', 'action.yml'), 'utf8');
 
 assert.match(ciYml, /powershell:\s*\[powershell\.exe,\s*pwsh\.exe\]/, 'ci.yml must test both powershell.exe and pwsh.exe');
@@ -132,16 +132,18 @@ assert.equal(groupLines.length, 4, 'host-integration must stay within 4 concurre
 
 const matrixHosts = [];
 for (const line of groupLines) {
-  const versions = [...line.matchAll(/\b(?:first|second|third|fourth)\s*:\s*'([^']+)'/g)].map((m) => m[1]);
-  assert.ok(versions.length >= 1, `Empty host-integration matrix row: ${line}`);
-  matrixHosts.push(...versions);
+  const slots = [...line.matchAll(/\b(first|second|third|fourth)\s*:\s*'([^']+)'/g)];
+  assert.deepEqual(slots.map((m) => m[1]), ['first', 'second', 'third', ...(slots.length === 4 ? ['fourth'] : [])], line);
+  for (const [, slot, version] of slots) {
+    assert.ok(hostSection.includes('host: ${{ matrix.' + slot + ' }}'), `Missing host step for ${slot}`);
+    assert.ok(hostSection.includes('WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.' + slot + ' }}/node_modules'), `Missing isolated fixture for ${slot}`);
+    matrixHosts.push(version);
+  }
 }
 assert.equal(new Set(matrixHosts).size, matrixHosts.length, 'host-integration matrix contains duplicate DSH versions');
 
-const allowlistMatch = fixtureSrc.match(/if\(!\[([^\]]+)\]\.includes\(version\)/);
-assert.ok(allowlistMatch, 'install-host-fixture.mjs version allowlist not found');
-const fixtureAllowlist = [...allowlistMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
-assert.deepEqual([...matrixHosts].sort(), [...fixtureAllowlist].sort(), 'ci.yml host-integration versions must match install-host-fixture.mjs allowlist');
+assert.ok(Array.isArray(fixtureAllowlist), 'host fixture allowlist must be an array');
+assert.deepEqual([...matrixHosts].sort(), [...fixtureAllowlist].sort(), 'ci.yml host-integration versions must match host-fixture-versions.json');
 
 for (const ver of matrixHosts) {
   assert.equal(testedBridges.has(ver), true, `ci.yml host version ${ver} must be present in mcp/host-compat.mjs testedBridges`);
