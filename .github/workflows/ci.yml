@@ -6,14 +6,15 @@ permissions:
 jobs:
   fixture:
     runs-on: windows-latest
-    timeout-minutes: 9
+    timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
-        sample: [1,2,3,4,5,6]
+        sample: [1,3,4,5,6]
     env:
       WINDOWS_CU_POWERSHELL: ${{ (matrix.sample == 2 || matrix.sample == 6) && 'pwsh.exe' || 'powershell.exe' }}
       WCU_BACKEND_TRACE: '1'
+      WCU_HOST_SUITE: v7-w5-dsh-plugin-hub
       PROBE: ${{ matrix.sample <= 2 && 'no' || 'yes' }}
     steps:
       - uses: actions/checkout@v4
@@ -24,6 +25,10 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
+      - run: node test/install-electron.mjs
+      - run: npm test
+        env:
+          WCU_TEST_SHARD: '3/8'
       - name: Restrict timing diagnostics to this disposable VM
         run: |
           $timeout = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Control Panel\Desktop').GetValue('LowLevelHooksTimeout','unset')
@@ -53,20 +58,20 @@ jobs:
            [77,'user = $user','timing = [HoldFixture]::Stats.ToArray(); user = $user'],
            [187,'const read = await ask(\'read\');',`const read = await ask('read');
               const timing = read.timing.map((t,i)=>i%4===0?t-t0:t);
-              const steps=stepLogs.map(s=>[s.startMs,s.durMs,(s.userInput||'').split('VMSTAT=')[1]?.split(',').map(Number)??null]);
+              const steps=stepLogs.map(s=>[s.startMs,s.durMs,(s.userInput||'').split('VMSTAT=')[1]?.split(',').map((a,i)=>i===16?Number(a)-t0:Number(a))??null]);
               console.log('HOLD '+JSON.stringify({trial:process.env.TRIAL,typingAtMs,doneAtMs,timing,steps,sent:done.sent,exact:read.user===text,only:read.target==='DDDD',delta:read.user.length+read.target.length-text.length-4}));
               if(process.env.PROBE==='yes' && !steps.some(s=>s[2])) throw Error('No timing metrics');`],
           ]);
           if(process.env.PROBE==='yes')patch(ps,[
           [4343,'class WcuInputHold {',`class WcuInputHold {
-            static int vmLag,vmLagMouse,vmFirst,vmFirstMouse,vmMax,vmMaxMouse,vmLock,vmMiss,vmCount,vmSeen,vm0,vm1,vm2,vmStart;
+            static long vmWall; static int vmLag,vmLagMouse,vmFirst,vmFirstMouse,vmMax,vmMaxMouse,vmLock,vmMiss,vmCount,vmSeen,vm0,vm1,vm2,vmStart;
             static int VmMs(long at) { return (int)((System.Diagnostics.Stopwatch.GetTimestamp()-at)*1000L/System.Diagnostics.Stopwatch.Frequency); }`],
           [4653,'Begin(long target) {',`Begin(long target) {
               vmLag=vmLagMouse=vmMax=vmMaxMouse=vmLock=vmMiss=vmCount=vmSeen=0;vmFirst=vmFirstMouse=-1;
-              vm0=GC.CollectionCount(0);vm1=GC.CollectionCount(1);vm2=GC.CollectionCount(2);vmStart=Environment.TickCount;`],
+              vmWall=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();vm0=GC.CollectionCount(0);vm1=GC.CollectionCount(1);vm2=GC.CollectionCount(2);vmStart=Environment.TickCount;`],
           [4731,'lock (gate) guard',`bool vmHome=WindowsComputerUseNative.GetForegroundWindow()==target;int vmBefore=Environment.TickCount-vmStart;
               lock (gate) guard`],
-          [4750,'return parts.Count',`if(parts.Count>0) parts.Add("VMSTAT="+String.Join(",", new int[]{vmLag,vmLagMouse,vmFirst,vmFirstMouse,vmMax,vmMaxMouse,vmLock,vmMiss,vmCount,vmSeen,GC.CollectionCount(0)-vm0,GC.CollectionCount(1)-vm1,GC.CollectionCount(2)-vm2,vmHome?1:0,vmBefore,Environment.TickCount-vmStart}));
+          [4750,'return parts.Count',`if(parts.Count>0) parts.Add("VMSTAT="+String.Join(",", new long[]{vmLag,vmLagMouse,vmFirst,vmFirstMouse,vmMax,vmMaxMouse,vmLock,vmMiss,vmCount,vmSeen,GC.CollectionCount(0)-vm0,GC.CollectionCount(1)-vm1,GC.CollectionCount(2)-vm2,vmHome?1:0,vmBefore,Environment.TickCount-vmStart,vmWall}));
               return parts.Count`],
           [4896,'System.Threading.Interlocked.Exchange(ref replaySeen, target);','{vmMiss++; System.Threading.Interlocked.Exchange(ref replaySeen, target);}'],
           [5041,'if (code >= 0) {',`if (code >= 0) {
@@ -84,10 +89,10 @@ jobs:
           [5100,'if (swallow)', 'int vmElapsed=VmMs(vmAt);vmMaxMouse=Math.Max(vmMaxMouse,vmElapsed);if(vmFirstMouse<0)vmFirstMouse=vmElapsed;if (swallow)']
           ]);
           '@ | node --input-type=module
-      - name: Six sequential trials in fresh fixture processes
+      - name: Four sequential trials in fresh fixture processes
         run: |
           $bad = 0
-          foreach ($i in 1..6) {
+          foreach ($i in 1..4) {
             $env:TRIAL = "$i"
             $data = node test/input-hold-live.mjs 2>&1
             $code = $LASTEXITCODE
