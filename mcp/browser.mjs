@@ -19914,7 +19914,7 @@ export class BrowserLane {
     const actionChecks = {};
     const actionDowngraded = [];
     const actionStartedAt = Date.now();
-    const priorDownloads = tab.downloads.slice();
+    const priorDownloads = tab.downloads?.length ? tab.downloads.slice() : undefined;
     const diagErrBefore = tab._diagErrSeq ?? 0;
     let target;
     const coordinatePoint = args.x !== undefined ? await this.viewportPoint(tab, args) : null;
