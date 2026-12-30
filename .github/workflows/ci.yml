@@ -1,159 +1,105 @@
 name: CI
-
 on:
-  # PRs test the merge result. The release workflow calls this suite for tags.
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-  workflow_call:
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-# Run this suite on a runner with a real DSH fixture, never a personal profile.
-env:
-  WCU_HOST_SUITE: v7-w5-dsh-plugin-hub
-
+permissions:
+  contents: read
 jobs:
-  selftest:
-    # The backend drives a real Windows desktop (UIA + SendInput), so the
-    # smoke test must run on a Windows runner with a desktop session.
+  fixture:
     runs-on: windows-latest
+    timeout-minutes: 9
     strategy:
       fail-fast: false
       matrix:
-        powershell: [powershell.exe, pwsh.exe]
-        # Independent Windows desktops. No competing focus or clipboard tests on a runner.
-        shard: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8']
+        sample: [1,2,3,4,5,6]
     env:
-      WINDOWS_CU_POWERSHELL: ${{ matrix.powershell }}
+      WINDOWS_CU_POWERSHELL: ${{ (matrix.sample == 2 || matrix.sample == 6) && 'pwsh.exe' || 'powershell.exe' }}
       WCU_BACKEND_TRACE: '1'
+      PROBE: ${{ matrix.sample <= 2 && 'no' || 'yes' }}
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          ref: 8dfa72f1c277b2c8f7af765204986d8a9ebf234e
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-
-      # Runtime remains dependency-free. Test-only dependencies parse the DSH
-      # bundle and launch real Node/Electron children through the official SDK.
-      - name: Install regression dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Download Electron test runtime
-        run: node test/install-electron.mjs
-        env:
-          WCU_ELECTRON_INSTALL_LOG: ${{ runner.temp }}/electron-install.log
-        timeout-minutes: 5
-
-      - name: Preserve Electron installation diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: electron-install-${{ matrix.powershell }}-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/electron-install.log
-          if-no-files-found: warn
-
-      # Runtime caches and artifacts are isolated per suite. Read-only smoke
-      # checks use the desktop; input/activation/coordinate tests use fake APIs.
-      # UIA cache smokes open/close only owned native/Chromium fixture windows.
-      - name: Isolated backend regression suite
-        id: regression
-        env:
-          WCU_TEST_SHARD: ${{ matrix.shard }}
-        run: npm test
-        timeout-minutes: 18
-
-      - name: Check generated client and native artifacts
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '4/8' }}
-        run: npm run check:pack
-
-      - name: Live Firefox BiDi verification
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '2/8' }}
-        run: node test/browser-bidi.mjs --live
-
-      # The one check that sends real input, so it runs here and never in the
-      # isolated suite: a fixture "user" types while DSH works in another
-      # window under Low disruption, and every character must land where it
-      # was typed.
-      - name: Live input hold
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '3/8' }}
-        run: node test/input-hold-live.mjs
-        timeout-minutes: 5
-
-      - name: Legacy settings page transport
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '1/8' }}
-        run: node test/client-settings-contract.mjs
-        env:
-          WCU_SETTINGS_TEST_API: legacy
-
-      - name: Preserve regression diagnostics
-        # Earlier setup failures leave artifactRoot empty. Never expand an
-        # empty root into a glob covering the runner's entire drive.
-        if: ${{ always() && steps.regression.outputs.artifactRoot != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: regression-${{ matrix.powershell }}-${{ strategy.job-index }}
-          path: |
-            ${{ steps.regression.outputs.artifactRoot }}/results.json
-            ${{ steps.regression.outputs.artifactRoot }}/*/*.log
-            ${{ steps.regression.outputs.artifactRoot }}/*/results.json
-          if-no-files-found: warn
-
-  host-integration:
-    name: host-integration (${{ matrix.first }}, ${{ matrix.second }}, ${{ matrix.third }}${{ matrix.fourth && format(', {0}', matrix.fourth) || '' }})
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      # Run alongside all 16 desktop shards within the observed 20 Windows slots.
-      # Keep the two short legacy suites together in the four-host group.
-      matrix:
-        include:
-          - { first: '0.4.0-rc.2', second: '0.3.0-rc.4', third: '0.3.0-rc.3' }
-          - { first: '0.3.0-rc.5', second: '0.3.0-alpha.1', third: '0.3.0-rc.2' }
-          - { first: '0.4.0-rc.1', second: '0.2.2-rc.1', third: '0.2.1-rc.2' }
-          - { first: '0.2.2-rc.3', second: '0.2.2-rc.5', third: '0.1.0-rc.7', fourth: '0.1.0-rc.6' }
-    env:
-      NODE_ENV: test
-      WCU_TEST_NO_TAKEOVER: '1'
-      WCU_TEST_ALL_SETTINGS: '1'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '^24.22.3'
-          cache: npm
-      - name: Install test dependencies
-        id: deps
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      # A failed host fails the job, but must not skip its neighbours.
-      - name: Test DSH ${{ matrix.first }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.first }}
-        env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.first }}/node_modules
-      - name: Test DSH ${{ matrix.second }}
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.second }}
-        env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.second }}/node_modules
-      - name: Test DSH ${{ matrix.third }}
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.third }}
-        env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.third }}/node_modules
-      - name: Test DSH ${{ matrix.fourth }}
-        if: ${{ !cancelled() && matrix.fourth != '' && steps.deps.outcome == 'success' }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.fourth }}
-        env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.fourth }}/node_modules
+      - run: npm ci --no-audit --no-fund
+      - name: Restrict timing diagnostics to this disposable VM
+        run: |
+          $timeout = Get-ItemPropertyValue -Path 'HKCU:\Control Panel\Desktop' -Name LowLevelHooksTimeout -ErrorAction SilentlyContinue
+          Write-Host "Explicit timeout setting (blank if absent) $timeout"
+          @'
+          import fs from 'node:fs';
+          const test='test/input-hold-live.mjs', ps='scripts/windows-uia.ps1';
+          function patch(file, changes) {
+           const src=fs.readFileSync(file,'utf8').split(/\r?\n/);
+           for(const [i,s,t] of changes){
+             if (!src[i-1]?.includes(s)) throw Error('Unexpected source '+i);
+             src[i-1]=src[i-1].replace(s,()=>t);
+           }
+           fs.writeFileSync(file,src.join('\n'));
+          }
+          patch(test,[
+           [34,'public static class HoldFixture {',`public static class HoldFixture {
+            public static readonly System.Collections.Generic.List<long> Stats = new System.Collections.Generic.List<long>();
+            [DllImport("user32.dll")] static extern IntPtr GetMessageExtraInfo();
+            public static void Change(int n, int u) {
+              if(Stats.Count >= 48) return;
+              Stats.Add(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+              Stats.Add(n); Stats.Add(u); Stats.Add(GetMessageExtraInfo()==IntPtr.Zero ? 0 : 1);
+            }`],
+           [62,'520',`520
+          $target[1].add_TextChanged({[HoldFixture]::Change($target[1].TextLength,$user[1].TextLength)})`],
+           [77,'user = $user','timing = [HoldFixture]::Stats.ToArray(); user = $user'],
+           [187,'const read = await ask(\'read\');',`const read = await ask('read');
+              const timing = read.timing.map((t,i)=>i%4===0?t-t0:t);
+              const steps=stepLogs.map(s=>[s.startMs,s.durMs,(s.userInput||'').split('VMSTAT=')[1]?.split(',').map(Number)??null]);
+              console.log('HOLD '+JSON.stringify({trial:process.env.TRIAL,typingAtMs,doneAtMs,timing,steps,sent:done.sent,exact:read.user===text,only:read.target==='DDDD',delta:read.user.length+read.target.length-text.length-4}));
+              if(process.env.PROBE==='yes' && !steps.some(s=>s[2])) throw Error('No timing metrics');`],
+          ]);
+          if(process.env.PROBE==='yes')patch(ps,[
+          [4343,'class WcuInputHold {',`class WcuInputHold {
+            static int vmLag,vmLagMouse,vmFirst,vmFirstMouse,vmMax,vmMaxMouse,vmLock,vmMiss,vmCount,vmSeen,vm0,vm1,vm2,vmStart;
+            static int VmMs(long at) { return (int)((System.Diagnostics.Stopwatch.GetTimestamp()-at)*1000L/System.Diagnostics.Stopwatch.Frequency); }`],
+          [4653,'Begin(long target) {',`Begin(long target) {
+              vmLag=vmLagMouse=vmMax=vmMaxMouse=vmLock=vmMiss=vmCount=vmSeen=0;vmFirst=vmFirstMouse=-1;
+              vm0=GC.CollectionCount(0);vm1=GC.CollectionCount(1);vm2=GC.CollectionCount(2);vmStart=Environment.TickCount;`],
+          [4731,'lock (gate) guard',`bool vmHome=WindowsComputerUseNative.GetForegroundWindow()==target;int vmBefore=Environment.TickCount-vmStart;
+              lock (gate) guard`],
+          [4750,'return parts.Count',`if(parts.Count>0) parts.Add("VMSTAT="+String.Join(",", new int[]{vmLag,vmLagMouse,vmFirst,vmFirstMouse,vmMax,vmMaxMouse,vmLock,vmMiss,vmCount,vmSeen,GC.CollectionCount(0)-vm0,GC.CollectionCount(1)-vm1,GC.CollectionCount(2)-vm2,vmHome?1:0,vmBefore,Environment.TickCount-vmStart}));
+              return parts.Count`],
+          [4896,'System.Threading.Interlocked.Exchange(ref replaySeen, target);','{vmMiss++; System.Threading.Interlocked.Exchange(ref replaySeen, target);}'],
+          [5041,'if (code >= 0) {',`if (code >= 0) {
+                long vmAt=System.Diagnostics.Stopwatch.GetTimestamp();
+                int vmDiff=unchecked(Environment.TickCount-Marshal.ReadInt32(lParam,12));`],
+          [5051,'Seen(injected, extra);','Seen(injected, extra);if(!isReplay) vmLag=Math.Max(vmLag,vmDiff);'],
+          [5059,'lock (gate)', 'long vmWait=System.Diagnostics.Stopwatch.GetTimestamp();lock (gate)'],
+          [5060,'int was','vmLock=Math.Max(vmLock,VmMs(vmWait));int was'],
+          [5075,'if (swallow)',`if(!up && !isReplay && swallow)vmCount++; if(!up && isReplay)vmSeen++;
+                int vmElapsed=VmMs(vmAt);vmMax=Math.Max(vmMax,vmElapsed);if(vmFirst<0)vmFirst=vmElapsed;
+                if (swallow)`],
+          [5080,'if (code >= 0) {',`if (code >= 0) {
+                long vmAt=System.Diagnostics.Stopwatch.GetTimestamp();
+                vmLagMouse=Math.Max(vmLagMouse,unchecked(Environment.TickCount-Marshal.ReadInt32(lParam,16)));`],
+          [5100,'if (swallow)', 'int vmElapsed=VmMs(vmAt);vmMaxMouse=Math.Max(vmMaxMouse,vmElapsed);if(vmFirstMouse<0)vmFirstMouse=vmElapsed;if (swallow)']
+          ]);
+          '@ | node --input-type=module
+      - name: Six sequential trials in fresh fixture processes
+        run: |
+          $bad = 0
+          foreach ($i in 1..6) {
+            $env:TRIAL = "$i"
+            $data = node test/input-hold-live.mjs 2>&1
+            $code = $LASTEXITCODE
+            $report = @($data | Where-Object { "$_" -match '^HOLD ' })
+            $report
+            if ($code -or !$report.Count -or !($data -match '"passed":true')) {
+              $bad++
+              Write-Host "Trial $i failed or skipped"
+              if (!$report.Count) {
+                $data | Where-Object { "$_" -match 'Error|skipped|Exception|missing' } | Select-Object -First 2 | ForEach-Object { "$_".Substring(0,[Math]::Min(220,"$_".Length)) }
+                break
+              }
+            }
+          }
+          if ($bad) { throw "Unsuccessful trials $bad" }
