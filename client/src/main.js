@@ -8633,8 +8633,9 @@ window.__ModuleLoader__.load({
           :pendingContextItems.length?h(ComposerInboxOnly,{...props,pendingContextItems}):null;
         const record=handoffSnap.state==='resuming_verify'?handoffSnap.current:null;
         const verifying=record?.handoffId&&Number.isSafeInteger(record.turn)&&record.sessionId&&record.sessionId===props.sessionId;
-        return h(React.Fragment,null,controls,verifying?h(VerificationStop,{
-          key:record.handoffId+':'+record.revision,record,t:props.t||t}):null);
+        if(!verifying)return controls;
+        return h(React.Fragment,null,controls,h(VerificationStop,{
+          key:record.handoffId+':'+record.revision,record,t:props.t||t}));
       }
       function ComposerInboxOnly(props){
         const tr=typeof props.t==='function'?props.t:t;
