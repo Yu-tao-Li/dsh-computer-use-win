@@ -10,9 +10,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        load: [cold, prefix]
-        sample: [1, 2, 3, 4]
+        variant: [split, shared]
+        sample: [1, 2]
     env:
+      VARIANT: ${{ matrix.variant }}
+      NODE_ENV: test
+      WCU_INDICATOR: '0'
+      WCU_TEST_NO_TAKEOVER: '1'
+      WCU_BROWSER_HEADLESS: '1'
       WCU_HOST_SUITE: v7-w5-dsh-plugin-hub
       WINDOWS_CU_POWERSHELL: powershell.exe
       WCU_BACKEND_TRACE: '1'
@@ -29,75 +34,52 @@ jobs:
         run: |
           @'
           import fs from 'node:fs';
-          const patch=(f,edits)=>{
-           let src=fs.readFileSync(f,'utf8');
-           for (let [from,to] of edits) {
-              if(src.split(from).length!==2)throw Error('source changed '+from);
-              src=src.replace(from,()=>to);
-           }
-           fs.writeFileSync(f,src);
-          };
-          patch('test/browser-reconnect.mjs',[
-           ['const clients = [];', `const clients = [];
-          const begin = performance.now(), elapsed = ()=>Math.round(performance.now()-begin);
-          const r={variant:process.env.RC_MODE,trial:process.env.TRIAL,events:[]};
-          let portSeen, current, ok=false;
-          const mark=name=>{current=name; r.events.push([name,elapsed()]);};`],
-           ["  const response = await client.call(", "  mark(clients.length+'-'+tool); const response = await client.call("],
-           ["    browser = spawn(executable,", "    mark('spawn');r.exe=path.basename(executable);browser = spawn(executable,"],
-           ["'--disable-sync', 'about:blank'", "'--disable-sync', ...(process.env.RC_MODE==='B'?['--no-default-browser-check','--disable-search-engine-choice-screen','--disable-extensions','--disable-features=CalculateNativeWinOcclusion']:[]), 'about:blank'"],
-           ["    let port;", "    browser.on('exit',(code)=>{if(!ok)r.exited=[elapsed(),code]});let port;"],
-           ["    const candidate =", "    mark('version');portSeen=port; const candidate ="],
-           ["      endpoint = candidate;", "      mark('ready');endpoint = candidate;"],
-           ["    const client = new McpTestClient", "    mark('connect'+(clients.length+1));const client = new McpTestClient"],
-           ["  first.close();","  mark('close1');first.close();"],
-           ["  const refused = ", "  mark('stale');const refused = "],
-           ["  console.log(JSON.stringify({ passed: true,", "  mark('pass');ok=true;console.log(JSON.stringify({ passed: true,"],
-           ["} finally {\n  for (const client", `} catch(e) {
-            r.failure=[current,elapsed(),e.name,String(e.message).includes('getFrameTree')?'frame':String(e.message).includes('BROWSER_TIMEOUT')?'cdp':'other'];
-            const end=elapsed()+6500;
-            while(!portSeen&&browser?.exitCode===null&&elapsed()<end){
-              portSeen=await readFile(path.join(profile,'DevToolsActivePort'),'utf8').then(t=>t.split('\\n')[0].trim(),()=>null);
-              if(!portSeen) await delay(100);
-            }
-            if(portSeen && /^\\d+$/.test(portSeen)) {
-              r.postPort=elapsed();
-              try { const a=await fetch('http://127.0.0.1:'+portSeen+'/json/version',{signal:AbortSignal.timeout(Math.max(100,end-elapsed()))});
-                r.postVersion=[elapsed(),a.status]; } catch{r.postVersion=[elapsed(),0]}
-            }
+          const f='test/browser-reconnect.mjs';
+          const baseline=fs.readFileSync(f,'utf8');
+          const alt=process.env.VARIANT==='shared';
+          const edits = [["    browser = spawn(","    // One readiness deadline covers both the port file and the version response.\n    const deadline = performance.now() + 13_000;\n    browser = spawn("],["    for (let i = 0; i < 100 && !port; i++) {\n      await delay(100);","    while (!port && performance.now() < deadline) {\n      assert.ok(browser.exitCode === null && browser.signalCode === null, 'Disposable browser exited before exposing CDP');\n      await delay(Math.min(100, Math.max(1, deadline - performance.now())));"],["      const version = await fetch(candidate + '/json/version', { signal: AbortSignal.timeout(3000) });","      const remaining = Math.floor(deadline - performance.now());\n      assert.ok(remaining > 0, 'Disposable browser did not expose CDP in time');\n      const version = await fetch(candidate + '/json/version', { signal: AbortSignal.timeout(remaining) });"]];
+          const change=(s,a,b)=>{if(s.split(a).length!==2)throw Error('anchor '+a);return s.replace(a,()=>b)};
+          let s=baseline;
+          if(alt)for(const [a,b] of edits)s=change(s,a,b);
+          s=change(s,'let browser;',`let browser;
+          let at,stage='launch',elapsed=()=>Math.round(performance.now()-at);
+          const mode=process.env.CASE;
+          const timedVersion=async (u,opts)=>{
+            stage='version';
+            const lag=mode==='lateVersion'?3400:mode==='overBudget'?15000:0;
+            if(lag)try{await delay(lag,null,{signal:opts.signal})}catch(e){throw opts.signal.reason??e}
+            const res=await fetch(u,opts);
+            console.log('READY '+mode+' '+elapsed());stage='mcp';return res;
+          };`);
+          s=change(s,'    browser = spawn(', "    at=performance.now();stage='port';browser = spawn(");
+          s=change(s,'    port = await readFile(', "    if(mode==='latePort' && elapsed()<10700)continue; port = await readFile(");
+          s=change(s,"await fetch(candidate + '/json/version'", "await timedVersion(candidate + '/json/version'");
+          s=change(s,"} finally {\n  for (const client",`} catch(e) {
+            console.log('REJECT '+mode+' '+stage+' '+elapsed()+' '+e.name);
             throw e;
           } finally {
-            console.log('RECONNECT '+JSON.stringify(r));
-            for (const client`]
-          ]);
-          patch('test/run-tests.mjs',[
-           ["const attempts = process.env.CI ? 2 : 1;",`if (process.env.WCU_TEST_SHARD) {
-             const n=tasks.findIndex(t=>t.name==='browser-reconnect');
-             if(n!==12)throw Error('Unexpected position '+n);
-             console.log('PREFIX '+tasks.slice(0,n).map(t=>t.name).join(','));
-             tasks=tasks.slice(0,n);
-           }
-           const attempts = process.env.WCU_TEST_SHARD ? 2 : 1;`],
-           ["    const passed = result.status", "    if(name==='browser-reconnect')console.log((result.stdout||'').split('\\n').find(s=>s.startsWith('RECONNECT '))||'NO_REPORT');const passed = result.status"]
-          ]);
+            for (const client`);
+          fs.writeFileSync(f,s);
           '@ | node --input-type=module
-      - if: matrix.load == 'prefix'
-        run: node test/install-electron.mjs
-      - name: Run original tests preceding reconnect
-        if: matrix.load == 'prefix'
-        run: node test/run-tests.mjs
-        env:
-          WCU_TEST_SHARD: '5/8'
-      - name: Paired fresh profiles
+      - name: Exercise delayed readiness and deadline rejection
         run: |
-          $cases = if (${{ matrix.sample }} % 2 -eq 1) { 'ABBA' } else { 'BAAB' }
           $bad = 0
-          foreach ($i in 1..4) {
-            $env:TRIAL = "$i"
-            $env:RC_MODE = $cases[$i - 1]
-            node test/run-tests.mjs
-            if ($LASTEXITCODE) { $bad++ }
+          $cases = if (${{ matrix.sample }} -eq 1) { 'normal','latePort','lateVersion','overBudget' } else { 'normal','lateVersion','latePort','overBudget' }
+          foreach ($case in $cases) {
+            $env:CASE = $case
+            $out = node test/browser-reconnect.mjs 2>&1
+            $code = $LASTEXITCODE
+            $out | Where-Object { "$_" -match '^(READY|REJECT)' }
+            $expected = 'success'
+            if ($case -eq 'overBudget' -or ($case -eq 'lateVersion' -and $env:VARIANT -eq 'split')) { $expected = 'version' }
+            if ($case -eq 'latePort' -and $env:VARIANT -eq 'split') { $expected = 'port' }
+            if ($expected -eq 'success') {
+              $ok = $code -eq 0 -and [bool]($out -match '"passed":true')
+            } else {
+              $ok = $code -ne 0 -and [bool]($out -match "^REJECT $case $expected [0-9]+ (TimeoutError|AssertionError)")
+            }
+            Write-Host "BUDGET $case $expected $ok"
+            if (!$ok) { $bad++; $out | Select-Object -First 6 }
+            $global:LASTEXITCODE = 0
           }
-          if ($bad) { throw "Failed $bad of 4" }
-        env:
-          WCU_TEST_SUITES: browser-reconnect
+          if ($bad) { throw "Unexpected outcomes $bad" }
