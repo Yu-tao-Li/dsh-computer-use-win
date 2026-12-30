@@ -487,6 +487,10 @@ try {
   };
   const stopVerify = body => invokeDirect({ method: 'POST', body,
     headers: { host: '127.0.0.1:9999', 'x-wcu-request': '1' }, socket: { remoteAddress: '127.0.0.1' } });
+  const unknown = verification(null);
+  assert.equal((await stopVerify(unknown)).status, 409);
+  assert.equal(store4.getSnapshot().state, 'resuming_verify');
+  assert.equal(store4.completeVerification(unknown.handoffId, { sessionId: 'verify' }).applied, true);
   const previous = verification(4);
   assert.equal(store4.completeVerification(previous.handoffId, { sessionId: 'verify' }).applied, true);
   assert.equal((await stopVerify(previous)).status, 409);

@@ -1095,6 +1095,9 @@ function electronRunner() {
     assert.deepEqual(posted, [{ op: 'stop_verify', source: 'chat_card', handoffId: 'hf-verify', sessionId: 'sess-verify', revision: 41, turn: 9 }]);
     await evalJs("window.__setVerification('other',42,false)");
     await waitFor("!document.querySelector('.wcu-verify-stop')");
+    // The offscreen BrowserWindow needs focus emulation to deliver focusin.
+    win.webContents.debugger.attach();
+    await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
     await evalJs("window.__verifyFailure=false;window.__setVerification('sess-verify',43,true)");
     await waitFor("document.querySelector('.wcu-verify-stop button')?.textContent === 'Stop'");
     assert.match(await evalJs("document.querySelector('.wcu-verify-stop button').title"), /undo/i);
@@ -1111,6 +1114,7 @@ function electronRunner() {
     assert.equal(await evalJs("window.__apiCalls.filter(x=>x.body?.op==='stop_verify').length"), 2);
     assert.equal(await evalJs("document.activeElement.id"), 'verify-origin');
     await evalJs("document.querySelector('#verify-origin').remove()");
+    win.webContents.debugger.detach();
 
     // Suite 7: SeriesRow offline HTML turn-report export button
     // =========================================================================

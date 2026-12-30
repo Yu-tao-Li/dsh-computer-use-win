@@ -39,6 +39,10 @@ jobs:
           path: |
             mcp/client.js
 
+      - name: Use the same long temporary paths as the isolated suite
+        run: |
+          "TMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
+          "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
       - name: handoff-store.mjs
         if: ${{ !cancelled() }}
         run: node test/handoff-store.mjs
@@ -69,6 +73,12 @@ jobs:
       - name: v7-iter4-w11-dsh-host.mjs
         if: ${{ !cancelled() }}
         run: node test/v7-iter4-w11-dsh-host.mjs
+      - name: Install real DSH host
+        if: ${{ !cancelled() }}
+        run: |
+          node test/install-host-fixture.mjs '0.4.0-rc.2' "$env:RUNNER_TEMP/host"
+          if ($LASTEXITCODE -ne 0) { throw 'Host install failed' }
+          "WCU_HOST_MODULES=$env:RUNNER_TEMP/host/node_modules" | Add-Content $env:GITHUB_ENV
       - name: v7-w5-dsh-plugin-hub.mjs
         if: ${{ !cancelled() }}
         run: node test/v7-w5-dsh-plugin-hub.mjs

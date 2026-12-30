@@ -6223,14 +6223,15 @@ export function createHostTaintBridge({
       ? exec.agent.phase.turn
       : sessionTurns.get(sid);
     const parsed = parseToolResultJson(result);
-    if (Number.isSafeInteger(turnId) && startedTurn === turnId && sessionTurns.get(sid) === turnId) {
+    if (Number.isSafeInteger(turnId) && startedTurn === turnId && (sessionTurns.get(sid) ?? turnId) === turnId) {
       // On approval errors the explanation precedes the structured MCP payload.
       const content = result.content ?? result.value?.content;
       const receipt = parsed ?? (Array.isArray(content) && content[0]?.text?.startsWith?.('WCU_APPROVAL_REQUIRED:')
         ? parseToolResultJson(content[1]?.text) : null);
       const checks = receipt?.v7?.pendingSafetyChecks ?? receipt?.pendingSafetyChecks;
       const count = Array.isArray(checks) && checks.find(c => c?.code === 'BLAST_RADIUS_DELETE_BURST')?.count;
-      if (Number.isSafeInteger(count) && count >= 3 && count > (bursts.get(sid)?.count ?? 0)) {
+      const previous = bursts.get(sid);
+      if (Number.isSafeInteger(count) && count >= 3 && (turnId !== previous?.turnId || count > previous.count)) {
         rememberBounded(bursts, sid, { turnId, count }, 64);
       }
     }

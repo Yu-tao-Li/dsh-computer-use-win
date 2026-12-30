@@ -8632,7 +8632,7 @@ window.__ModuleLoader__.load({
           ?h(ComposerToggle,{...props,globalSnap,pendingContextItems})
           :pendingContextItems.length?h(ComposerInboxOnly,{...props,pendingContextItems}):null;
         const record=handoffSnap.state==='resuming_verify'?handoffSnap.current:null;
-        const verifying=record?.handoffId&&record.sessionId&&record.sessionId===props.sessionId;
+        const verifying=record?.handoffId&&Number.isSafeInteger(record.turn)&&record.sessionId&&record.sessionId===props.sessionId;
         return h(React.Fragment,null,controls,verifying?h(VerificationStop,{
           key:record.handoffId+':'+record.revision,record,t:props.t||t}):null);
       }

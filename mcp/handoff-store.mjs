@@ -1829,7 +1829,7 @@ export function createHandoffStore({
       if (context.channel !== 'http') return { ok: false, applied: false, error: 'UNTRUSTED_SOURCE' };
       if (!current || state !== 'resuming_verify' || handoffId !== current.handoffId ||
           input.revision !== current.revision || !current.sessionId || input.sessionId !== current.sessionId ||
-          input.turn !== current.turn) {
+          !Number.isSafeInteger(current.turn) || input.turn !== current.turn) {
         return { ok: false, applied: false, error: 'STALE_REVISION' };
       }
       return applyStop({ handoffId, source, input, context });
