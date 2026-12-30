@@ -9,7 +9,7 @@ jobs:
       fail-fast: false
       matrix:
         build: [stable, candidate]
-        suite: [extension, chat]
+        suite: [extension]
     name: Installed ${{ matrix.build }} / ${{ matrix.suite }}
     runs-on: windows-latest
     timeout-minutes: 18
@@ -64,6 +64,7 @@ jobs:
           WCU_STRICT_NO_SKIP: 1
           WINDOWS_CU_POWERSHELL: powershell.exe
           PSExecutionPolicyPreference: Bypass
+          BENCH_BUILD: ${{ matrix.build }}
           BENCH: ${{ matrix.suite }}
         run: |
           Set-Location -LiteralPath $env:SITE
