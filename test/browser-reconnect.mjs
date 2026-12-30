@@ -37,17 +37,22 @@ try {
   // installations whose dynamic range starts low (e.g. 6665 for IRC).
   for (let attempt = 0; attempt < 4 && !endpoint; attempt++) {
     profile = await mkdtemp(path.join(os.tmpdir(), 'wcu-browser-reconnect-'));
+    // One readiness deadline covers both the port file and the version response.
+    const deadline = performance.now() + 13_000;
     browser = spawn(executable, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-sync', 'about:blank'], { stdio: 'ignore', windowsHide: true });
     let port;
-    for (let i = 0; i < 100 && !port; i++) {
-      await delay(100);
+    while (!port && performance.now() < deadline) {
+      assert.ok(browser.exitCode === null && browser.signalCode === null, 'Disposable browser exited before exposing CDP');
+      await delay(Math.min(100, Math.max(1, deadline - performance.now())));
       port = await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')
         .then(text => text.split(/\r?\n/)[0], () => null);
     }
     assert.ok(port, 'Disposable browser did not start');
     const candidate = `http://127.0.0.1:${port}`;
     try {
-      const version = await fetch(candidate + '/json/version', { signal: AbortSignal.timeout(3000) });
+      const remaining = Math.floor(deadline - performance.now());
+      assert.ok(remaining > 0, 'Disposable browser did not expose CDP in time');
+      const version = await fetch(candidate + '/json/version', { signal: AbortSignal.timeout(remaining) });
       assert.equal(version.status, 200, 'The disposable browser did not expose CDP');
       endpoint = candidate;
     } catch (error) {
