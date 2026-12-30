@@ -8,7 +8,8 @@
 // 6. Real headless Chromium E2E against local loopback HTTP server (zero external network, zero third-party deps)
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { BrowserLane } from '../mcp/browser.mjs';
@@ -318,6 +319,95 @@ try {
     assert.equal(verifiedCallbacks[1].sourceLane, 'browser_extension');
     assert.equal(verifiedCallbacks[1].origin, 'https://portal.example.test');
     assert.equal(registeredArtifacts.length, 2);
+
+    // Agent downloads arrive under Chromium GUIDs. Concurrent collisions, including
+    // duplicates of the completion event, must preserve every existing file.
+    let behavior;
+    agentBrowser.cdp.send = async (method, args) => { if (method === 'Browser.setDownloadBehavior') behavior = args.behavior; };
+    await lane.prepareAgent(agentBrowser);
+    assert.equal(behavior, 'allowAndName');
+    agentBrowser.kept = 'synthetic-profile';
+    agentBrowser.shared = true;
+    tab.sessionId = 'attached';
+    lane.onEvent(agentBrowser, {
+      method: 'Browser.downloadWillBegin',
+      params: { frameId: 'another-client', guid: randomUUID(), suggestedFilename: 'other.csv', url: tab.url },
+    });
+    assert.equal(tab.downloads.some(d => d.suggestedFilename === 'other.csv'), false);
+    tab.acting = 1;
+    for (const openerId of ['another-client', tab.targetId]) {
+      const targetId = 'popup-' + openerId;
+      lane.onEvent(agentBrowser, {
+        method: 'Target.targetCreated', params: { targetInfo: { type: 'page', targetId, openerId, url: 'about:blank' } },
+      });
+      lane.onEvent(agentBrowser, {
+        method: 'Browser.downloadWillBegin',
+        params: { frameId: targetId, guid: randomUUID(), suggestedFilename: targetId + '.csv', url: tab.url },
+      });
+      assert.equal(tab.downloads.some(d => d.suggestedFilename === targetId + '.csv'), openerId === tab.targetId);
+    }
+    tab.acting = 0;
+    const stage = async (name, data) => {
+      const guid = randomUUID();
+      const filePath = path.join(dlDir, guid);
+      await writeFile(filePath, data);
+      lane.onEvent(agentBrowser, {
+        method: 'Browser.downloadWillBegin',
+        params: { frameId: 'frame-main', guid, suggestedFilename: name, url: tab.url },
+      });
+      return { guid, state: 'completed', filePath, totalBytes: Buffer.byteLength(data) };
+    };
+    const finish = params => lane.onEvent(agentBrowser, { method: 'Browser.downloadProgress', params });
+    const filename = '报表.csv';
+    const previous = path.join(dlDir, filename);
+    await writeFile(previous, 'old');
+    const [first, second] = await Promise.all([stage(filename, 'one'), stage(filename, 'two')]);
+    finish(first);
+    finish({ ...second, filePath: undefined });
+    finish(first);
+    await lane.flushDownloadVerifications();
+    finish(first);
+    await lane.flushDownloadVerifications();
+    assert.equal(await readFile(previous, 'utf8'), 'old');
+    assert.equal(registeredArtifacts.length, 4);
+    const names = [];
+    for (const [entry, data] of [[first, 'one'], [second, 'two']]) {
+      const record = verifiedCallbacks.find(rec => rec.cdpGuid === entry.guid);
+      assert.equal(record.filePath, record.verifiedPath);
+      assert.equal(await readFile(record.filePath, 'utf8'), data);
+      assert.equal((await lstat(record.filePath)).nlink, 1);
+      await assert.rejects(lstat(entry.filePath), { code: 'ENOENT' });
+      names.push(path.basename(record.filePath));
+    }
+    assert.deepEqual(names.sort(), ['报表 (1).csv', '报表 (2).csv']);
+    // A temporary sharing violation must not expose the published file as a hard link.
+    let busy = 0, locks = 0;
+    lane.downloadFsOps = { ...realFsOps, rename: (from, to) => {
+      if (++locks === 1) throw Object.assign(new Error('scan'), { code: 'EACCES' });
+      return realFsOps.rename(from, to);
+    }, unlink: p => {
+      if (++busy === 1) throw Object.assign(new Error('scan'), { code: 'EBUSY' });
+      return realFsOps.unlink(p);
+    } };
+    const long = await stage('a'.repeat(249) + '.csv', 'third');
+    finish(long);
+    await lane.flushDownloadVerifications();
+    lane.downloadFsOps = realFsOps;
+    assert.equal(locks, 2);
+    assert.equal(busy, 2);
+    const third = verifiedCallbacks.find(rec => rec.cdpGuid === long.guid);
+    assert.equal(path.extname(third.verifiedPath), '.csv');
+    assert.equal(await readFile(third.verifiedPath, 'utf8'), 'third');
+    assert.equal((await lstat(third.verifiedPath)).nlink, 1);
+    assert.equal(registeredArtifacts.length, 5);
+    for (const unsafe of ['../outside.csv', 'bad:ads.csv', 'CON.txt', 'name.exe.', 'test.exe']) {
+      finish(await stage(unsafe, 'untrusted'));
+    }
+    finish({ ...await stage('forged.csv', 'old'), filePath: previous });
+    await lane.flushDownloadVerifications();
+    assert.equal(verifiedCallbacks.length, 5);
+    assert.equal(tab.downloads.find(d => d.suggestedFilename === 'test.exe')?.executableRisk, true);
+    assert.equal(await readFile(previous, 'utf8'), 'old');
 
     results.managedCdpDownloadVerification = 'passed';
   }

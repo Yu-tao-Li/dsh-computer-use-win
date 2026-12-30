@@ -18,7 +18,7 @@
 //       concurrent in-flight write + read -> fail-closed EXTENSION_BROKER_FAILOVER with
 //       retried: false & zero duplicate execution -> clean Secondary promotion (mttrMs < 3000).
 //   C4: Live non-activating WinForms fixture (ShowWithoutActivation => true, zero focus
-//       theft) enters 2.5s UI thread block -> desktop action trips targetUnresponsive fast
+//       theft) enters 4s UI thread block -> desktop action trips targetUnresponsive fast
 //       without hanging UIA backend; sudden HWND destruction -> structured not-found/stale
 //       error and immediate recovery on a fresh WinForms window.
 //   C5: Truncated `{corrupt` in handoff.json & artifacts.json + 150ms real child-process
@@ -76,7 +76,8 @@ const POWERSHELL = process.env.WINDOWS_CU_POWERSHELL || 'powershell.exe';
 const C1_MTTR_BUDGET_MS = scaleTimeout(6000);
 const C2_MTTR_BUDGET_MS = scaleTimeout(20000);
 const C3_MTTR_BUDGET_MS = scaleTimeout(3000);
-const C4_HANG_PROBE_BUDGET_MS = scaleTimeout(2000);
+// ProbeWindowStatus waits 500 ms then 1500 ms before confirming a hang. Allow IPC overhead.
+const C4_HANG_PROBE_BUDGET_MS = scaleTimeout(500 + 1500 + 500);
 const C4_MTTR_BUDGET_MS = scaleTimeout(8000);
 const C5_MTTR_BUDGET_MS = scaleTimeout(6000);
 
@@ -1439,11 +1440,11 @@ async function runScenarioC4({ root, sharedBackendTemp, telemetry }) {
     assert.ok(staleBtnId, 'C4: expected steady-state c4-ping-btn element id on WinForms #1');
     await telemetry.sampleGroup('C4_mcp', [mcpPid], { ops: 1 });
 
-    // Phase 2A: Inject Real Fault — command WinForms #1 into a real 2.5s UI thread block!
-    const hangDurationMs = 2500;
+    // Phase 2A: Inject Real Fault — command WinForms #1 into a real 4s UI thread block!
+    const hangDurationMs = scaleTimeout(4000);
     const hangStartEvt = await winForms1.sendCommand('hang', { durationMs: hangDurationMs });
     assert.equal(hangStartEvt.event, 'hang_starting');
-    // Allow 80ms so the WinForms STA thread is solidly inside Thread.Sleep(2500).
+    // Allow 80ms so the WinForms STA thread is solidly inside Thread.Sleep.
     await delay(80);
 
     // Phase 3A: Assert desktop action trips `targetUnresponsive` quickly without hanging UIA backend.
@@ -1461,7 +1462,7 @@ async function runScenarioC4({ root, sharedBackendTemp, telemetry }) {
     assert.equal(
       hungTree.truncationReason,
       'targetUnresponsive',
-      `C4: expected truncationReason='targetUnresponsive' during 2.5s hang, got: ${JSON.stringify(hungTree)}`,
+      `C4: expected truncationReason='targetUnresponsive' during 4s hang, got: ${JSON.stringify(hungTree)}`,
     );
     assert.equal(hungTree.targetResponsive, false, 'C4: hung target must report targetResponsive=false');
     assert.equal(hungTree.truncated, true);
@@ -1471,7 +1472,7 @@ async function runScenarioC4({ root, sharedBackendTemp, telemetry }) {
       `C4: targetUnresponsive detection took ${hangProbeMs}ms (budget=${C4_HANG_PROBE_BUDGET_MS}ms); UIA backend must not stall`,
     );
 
-    // While WinForms #1 is STILL blocked inside its 2.5s sleep, prove UIA backend stays completely responsive!
+    // While WinForms #1 is STILL blocked inside its 4s sleep, prove UIA backend stays completely responsive!
     const duringHangHealthT0 = performance.now();
     const duringHangHealthRes = await callMcp(client, 'health', {}, telemetry, 'c4_health_during_hang');
     const duringHangHealthMs = Math.round(performance.now() - duringHangHealthT0);
@@ -1480,7 +1481,10 @@ async function runScenarioC4({ root, sharedBackendTemp, telemetry }) {
     assert.ok(duringHangHealthMs < scaleTimeout(1200), `C4: backend health stalled during target hang (${duringHangHealthMs}ms)`);
     assert.equal(isProcessAlive(backendPid), true, 'C4: same persistent UIA backend must survive target hang without restart');
 
-    // Wait for 2.5s hang to conclude and verify WinForms #1 recovers responsiveness cleanly.
+    assert.ok(!winForms1.events.some(e => e.cmdId === hangStartEvt.cmdId && e.event === 'hang_ended'),
+      'C4: backend health must return before the target wakes up');
+
+    // Wait for 4s hang to conclude and verify WinForms #1 recovers responsiveness cleanly.
     await winForms1.waitEvent(
       e => e.cmdId === hangStartEvt.cmdId && e.event === 'hang_ended',
       'C4 hang_ended',

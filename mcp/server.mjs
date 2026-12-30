@@ -10410,7 +10410,9 @@ async function runBrowser(action, args, request) {
       if (request) {
         request.cancelBrowser = () => {
           try { prevCancelBrowser?.(); } catch {}
-          cancelBrowserReject?.();
+          // A hold polls cancellation directly and bounds its own keyUp cleanup.
+          if (request.browserKeyRelease) request.browserKeyRelease.then(cancelBrowserReject);
+          else cancelBrowserReject?.();
         };
       }
       try {
