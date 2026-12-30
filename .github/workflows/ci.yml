@@ -6,12 +6,13 @@ permissions:
 jobs:
   first-download:
     runs-on: windows-latest
-    timeout-minutes: 17
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        sample: [1,2,3,4,5,6]
+        sample: [1,2]
     env:
+      SAMPLE: ${{ matrix.sample }}
       WINDOWS_CU_POWERSHELL: ${{ matrix.sample <= 3 && 'powershell.exe' || 'pwsh.exe' }}
       WCU_BACKEND_TRACE: '1'
       WCU_TEST_NO_TAKEOVER: '1'
@@ -26,27 +27,10 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
-      - name: Restore preceding shard workload on one VM per shell
-        if: matrix.sample == 1 || matrix.sample == 4
-        env:
-          WCU_HOST_SUITE: v7-w5-dsh-plugin-hub
-          WCU_TEST_SHARD: ${{ matrix.sample == 1 && '8/8' || '5/8' }}
-        run: |
-          node test/install-electron.mjs
-          if ($LASTEXITCODE) {throw 'Electron unavailable'}
-          $p = 'test/run-tests.mjs'
-          $src = Get-Content $p -Raw
-          $src = $src.Replace("tasks = bin.tasks;", "const pos = bin.tasks.findIndex(t=>t.name==='v7-w7-codex-r4-regressions-6'); if(pos<0) throw Error('position'); tasks = bin.tasks.slice(0,pos);")
-          Set-Content $p -Value $src -Encoding utf8
-          node test/run-tests.mjs
       - name: Instrument this hosted checkout
-        if: ${{ !cancelled() }}
         run: |
           @'
           import fs from 'node:fs';
-          import {execFileSync} from 'node:child_process';
-          const runner=execFileSync('git',['show','HEAD:test/run-tests.mjs'],{encoding:'utf8'}).replace('tasks = bin.tasks;', "tasks = bin.tasks.filter(t=>t.name==='v7-w7-codex-r4-regressions-6'); if(tasks.length!==1) throw Error('missing case')").replace("const attempts = process.env.CI ? 2 : 1;", 'const attempts = 1;').replace('if (result.stderr) console.error(result.stderr);','').replace('const passed = result.status', "console.log((result.stdout||'').split(/\\r?\\n/).filter(s=>s.startsWith('R4@')).join('\\n'));const passed = result.status");
-          fs.writeFileSync('test/run-tests.mjs',runner);
           function inject(path, edits) {
             const lines = fs.readFileSync(path,'utf8').split(/\r?\n/);
             for(const [i, expected, insert] of edits) {
@@ -90,19 +74,32 @@ jobs:
            [1666,'finally',"for(const line of (mcp?.stderr||'').split(/\\r?\\n/))if(line.startsWith('R4@'))console.log(line);mark('stop',/download directory setup failed/i.test(mcp?.stderr),/setDownloadBehavior failed/i.test(mcp?.stderr));"],
            [1667,'stopMcpClient',"mark('stopped');"],
           ]);
+          const spec='test/v7-w7-codex-r4-regressions.mjs';
+          const src=fs.readFileSync(spec,'utf8');
+          const server=fs.readFileSync('mcp/server.mjs','utf8');
+          const signal=server.replace('const runPromise = lane.run(action, effectiveBrowserDispatchArgs, request);', "if(action==='click' && expectEffectSpec?.kind==='download_start' && activeLiveCdpTab) effectiveBrowserDispatchArgs = {...effectiveBrowserDispatchArgs, expectEffect:{kind:'download_start'}}; const runPromise = lane.run(action, effectiveBrowserDispatchArgs, request);");
+          const neutral=src.replace('<button id="b-instant2"', '<button type="button" id="b-instant2"');
+          const late=src.replace("dlEvents.push(u.pathname);\n      res.writeHead(200, {", "dlEvents.push(u.pathname); if(u.pathname==='/report-instant2.txt'){setTimeout(()=>{res.writeHead(200,{'Content-Type':'text/plain','Content-Disposition':'attachment; filename=report-instant2.txt'});res.end('sample /report-instant2.txt')},2400);return;}\n      res.writeHead(200, {");
+          const bounded=late.replace("match: tc.match, timeoutMs: 1600","match: tc.match, timeoutMs: tc.query==='InstantTwo'?5000:1600");
+          if (signal===server || neutral===src || late===src || bounded===late) throw Error('control setup');
+          fs.writeFileSync('test/control-old.mjs',process.env.SAMPLE==='1'?neutral:late);
+          fs.writeFileSync('test/control-pair.mjs',process.env.SAMPLE==='1'?neutral:bounded);
+          if(process.env.SAMPLE==='1')fs.writeFileSync('mcp/server-pair.txt',signal);
           '@ | node --input-type=module
-      - name: Measure fresh private test roots after baseline or preceding suites
-        if: ${{ !cancelled() }}
-        env:
-          WCU_HOST_SUITE: v7-w5-dsh-plugin-hub
-          WCU_TEST_SHARD: ${{ matrix.sample <= 3 && '8/8' || '5/8' }}
-          SAMPLE: ${{ matrix.sample }}
+      - name: Controlled comparisons on the second button
         run: |
           $failed = 0
-          foreach ($i in 1..6) {
-            $env:R4_REVERSE = [string](($i + [int]$env:SAMPLE) % 2)
-            Write-Host "R4 sample=$env:SAMPLE trial=$i reverse=$env:R4_REVERSE"
-            node test/run-tests.mjs
-            if ($LASTEXITCODE) { $failed++ }
+          foreach ($i in 1..2) {
+            $case = if ($i -eq 1) { 'old' } else { 'pair' }
+            Write-Host "R4 sample=$env:SAMPLE trial=$i reverse=0"
+            if ($i -eq 2 -and $env:SAMPLE -eq '1') { Copy-Item mcp/server-pair.txt mcp/server.mjs }
+            $report = node "test/control-$case.mjs" 6 2>&1
+            $code = $LASTEXITCODE
+            $report | Where-Object { "$_" -match '^R4@' }
+            if ($i -eq 1) {
+              $reason = if ($env:SAMPLE -eq '1') { 'download_attribution_ambiguous' } else { 'transition_mismatch' }
+              if (!$code -or !($report -match "InstantTwo.*false.*$reason")) { throw "Expected negative control missing" }
+            } elseif ($code) { $failed++ }
           }
-          if ($failed) { throw "$failed failed trial(s)" }
+          if ($failed) { throw 'Paired trial failed' }
+          exit 0
