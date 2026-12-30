@@ -1,6 +1,7 @@
 // Optional real input acceptance. Clicks exactly once on this test's own
 // WinForms button; the shipped backend returns the pointer and foreground.
 // Not part of the ordinary no-physical-input regression runner.
+import { writeFixtureCommand } from './fixture-command.mjs';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {mkdtemp,writeFile} from 'node:fs/promises';
@@ -33,7 +34,11 @@ try{
 }catch(error){report={passed:false,error:error.message,clickResult,foundControls,physicalInputSent:clickResult?true:false,state,root};throw error;}
 finally{
  await writeFile(path.join(root,'results.json'),JSON.stringify(report,null,2));
- await writeFile(path.join(root,'native-command.json'),JSON.stringify({id:100,action:'quit'}));client.child.stdin.end();
- for(let i=0;i<50&&(fixture.exitCode===null||client.child.exitCode===null);i++)await delay(100);
- if(fixture.exitCode===null)fixture.kill();if(client.child.exitCode===null)client.close();
+ try {
+   await writeFixtureCommand(path.join(root,'native-command.json'),{id:100,action:'quit'});
+ } finally {
+   client.child.stdin.end();
+   for(let i=0;i<50&&(fixture.exitCode===null||client.child.exitCode===null);i++)await delay(100);
+   if(fixture.exitCode===null)fixture.kill();if(client.child.exitCode===null)client.close();
+ }
 }

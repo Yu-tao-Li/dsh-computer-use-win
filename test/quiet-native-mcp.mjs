@@ -1,4 +1,5 @@
 // Real WinForms controls and production cancellation wiring. No physical input.
+import { writeFixtureCommand } from './fixture-command.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
 import {spawn,execFileSync} from 'node:child_process';
@@ -19,7 +20,7 @@ try{
  const edit=await find('native needle');assert.equal((await call('set_value',{...target,elementId:edit.id,value:'quiet production'})).method,'EM_REPLACESEL');
  for(let i=0;i<40&&(state.clicks!==1||state.checked!==true||state.text!=='quiet production');i++)await delay(50);
  assert.equal(state.clicks,1);assert.equal(state.checked,true);assert.equal(state.text,'quiet production');
- fs.writeFileSync(path.join(root,'native-command.json'),JSON.stringify({id:2,action:'focus-edit'}));
+ await writeFixtureCommand(path.join(root,'native-command.json'),{id:2,action:'focus-edit'});
  for(let i=0;i<40&&!state.focused;i++)await delay(50);assert.equal(state.focused,true);
  // The fixture focuses its own edit. On a desktop without recent user input
  // Windows lets that call activate the fixture (see uia-native-smoke), which
@@ -36,6 +37,10 @@ try{
  console.log(JSON.stringify({passed:true,productionStopWiring:true,backgroundEffects:4,whitespaceObserved:true,stopListenerProcesses:helpers,cancellationPreserved:true,root}));
 }finally{
  fs.writeFileSync(path.join(root,'results.json'),JSON.stringify({state,results,stderr},null,2));
- fs.writeFileSync(path.join(root,'native-command.json'),JSON.stringify({id:100,action:'quit'}));c.child.stdin.end();
- for(let i=0;i<100&&(fixture.exitCode===null||c.child.exitCode===null);i++)await delay(50);if(fixture.exitCode===null)fixture.kill();if(c.child.exitCode===null)c.close();
+ try {
+   await writeFixtureCommand(path.join(root,'native-command.json'),{id:100,action:'quit'});
+ } finally {
+   c.child.stdin.end();
+   for(let i=0;i<100&&(fixture.exitCode===null||c.child.exitCode===null);i++)await delay(50);if(fixture.exitCode===null)fixture.kill();if(c.child.exitCode===null)c.close();
+ }
 }
