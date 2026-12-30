@@ -1263,6 +1263,15 @@ try {
     const clickSettleMs = Math.round(performance.now() - tClick0);
     opCounter += 1;
     const afterSaveSnap = pageText(await lane.run('snapshot', { browserTab: spinnerTab.id }, {}));
+    console.log('SPINNER first', JSON.stringify({clickSettleMs, first: /Saved OK/.test(afterSaveSnap), at: Math.round(performance.now() - tClick0)}));
+    if (!/Saved OK/.test(afterSaveSnap)) {
+      for (let i = 1; i <= 6; i++) {
+        await sleep(120);
+        const probe = pageText(await lane.run('snapshot', { browserTab: spinnerTab.id }, {}));
+        console.log('SPINNER later', JSON.stringify({i, ok: /Saved OK/.test(probe), at: Math.round(performance.now() - tClick0)}));
+        if (/Saved OK/.test(probe)) break;
+      }
+    }
     assert.match(afterSaveSnap, /Saved OK/, 'QUIET_SCRIPT_V2 settle must wait for real 155ms DOM insertion');
 
     b3Metrics.quietV2 = {
