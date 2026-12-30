@@ -696,6 +696,8 @@ try {
       assert.equal(vetoStandalone.modalDialogDetected, true);
       assert.deepEqual(vetoStandalone.modalButtons, ['Save', "Don't Save", 'Cancel']);
       assert.equal(vetoStandalone.v7?.outcome, 'confirmed');
+      // Even a confirmed WM_CLOSE receipt does not certify a complete UIA button scan.
+      assert.match(vetoStandalone.verificationNote, /modalButtons list may be incomplete.*find in the current dialog.*Do not repeat close_window/);
       await sb.setMockState({ returnModalButtons: true });
       const vetoBatch = parsePrimary(await sb.call('batch', {
         nativeWindowHandle: 101,

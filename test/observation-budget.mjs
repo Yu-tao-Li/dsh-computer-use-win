@@ -85,6 +85,15 @@ assert.deepEqual(noBoxes.budget.steps, ['noWordBoxes']);
 assert.equal(noBoxes.lines.length, 120);
 assert.equal(noBoxes.lines[0].words, undefined);
 assert.ok(typeof noBoxes.text === 'string');
+// Without word boxes the joined text fits exactly, but not with the budget metadata.
+const metadataLimit = bytesOf({ ...noBoxes, budget: undefined });
+const savesBefore = saved.length;
+const allLines = await budgetOcr(ocr, metadataLimit, { save });
+assert.equal(saved.length, savesBefore, 'dropping joined text should avoid a spill');
+assert.deepEqual(allLines.budget.steps, ['noWordBoxes', 'noJoinedText']);
+assert.equal(allLines.text, undefined);
+assert.deepEqual(allLines.lines, noBoxes.lines);
+assert.ok(bytesOf(allLines) <= metadataLimit);
 const noText = await budgetOcr(ocr, 18_000, { save });
 assert.deepEqual(noText.budget.steps, ['noWordBoxes', 'noJoinedText']);
 assert.equal(noText.text, undefined);

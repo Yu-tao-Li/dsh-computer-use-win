@@ -2,7 +2,7 @@
 import z from '@deepseek-ai/schemastery';
 import { fileURLToPath } from 'node:url';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { spawn, execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
@@ -14,7 +14,7 @@ import {createSettingsFields} from './settings-schema.mjs';
 import { chromiumApplication, chromePlusUserDataDir, isGeckoExecutable } from './browser-detection.mjs';
 import { STORAGE_CHECK_ERROR_CODES, classifyStorageSecurityError, formatAclRuleHintText, parseSanitizedAclRuleHint, sanitizeAclRuleHint } from './acl-hint.mjs';
 import { atomicJson, IN_WSL } from './platform-env.mjs';
-import { PLAN_NUDGE_TEXT, buildDirtyEditReminder, buildWorkingAnchor, installActivity } from './activity.mjs';
+import { PLAN_NUDGE_TEXT, REDUNDANT_PLAN_ANCHOR_TAG, WORKING_ANCHOR_HANDOFF_STATES, buildDirtyEditReminder, buildWorkingAnchor, installActivity } from './activity.mjs';
 import { systemLocale } from './overlay-strings.mjs';
 import { DESKTOP_ONLY_TOOLS, TOOL_NAMES } from './catalog.mjs';
 import { defaultExtensionPipeName, pluginDataRoot, sharedExtensionDataPath, sharedExtensionDataRoot } from './data-paths.mjs';
@@ -1911,6 +1911,8 @@ export function createHostHandoffRoute(
     trustedRequest: trust = defaultTrustedRequest,
     resolveSessionId = resolveHostRequestSessionId,
     requireSessionBinding = false,
+    onDisablePrivacyCurtain,
+    onRollbackPrivacyCurtain,
   } = {},
 ) {
   const boundHandler = createLazyRouteHandler(async () => {
@@ -1918,12 +1920,16 @@ export function createHostHandoffRoute(
     return createHandoffHttpHandler(handoffStore, {
       trustedRequest: trust,
       resolveSessionId,
+      onDisablePrivacyCurtain,
+      onRollbackPrivacyCurtain,
     });
   });
   const compatHandler = createLazyRouteHandler(async () => {
     const { createHandoffHttpHandler } = await loadHandoffStoreModule();
     return createHandoffHttpHandler(handoffStore, {
       trustedRequest: trust,
+      onDisablePrivacyCurtain,
+      onRollbackPrivacyCurtain,
     });
   });
   return async (request, response) => {
@@ -2563,20 +2569,8 @@ export function createHostDoctorProbes({
 //   handoffStore or awaiting forever.
 // - On resume: ALWAYS return buildHandoffResumePayload() and NEVER re-invoke
 //   next(), guaranteeing the prior write action is never replayed.
-// A missing UIA result alone can mean a hidden, filtered or slow window. For
-// completed exit handoffs only, verify both HWNDs directly on the local OS.
-export function exitWindowsGone(handles) {
-  if (process.platform !== 'win32' || !Array.isArray(handles) || handles.length !== 2 ||
-      !handles.every(h => typeof h === 'string' && /^[1-9]\d{0,9}$/.test(h) && Number(h) <= 0xffffffff)) return false;
-  const exe = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const script = `$ErrorActionPreference='Stop'; Add-Type -Namespace CUWin -Name Probe -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);'; if ([CUWin.Probe]::IsWindow([IntPtr]${handles[0]}) -or [CUWin.Probe]::IsWindow([IntPtr]${handles[1]})) {exit 1}; 'both-absent'`;
-  return new Promise(resolve => execFile(exe, ['-NoProfile','-NonInteractive','-Command',script],
-    { windowsHide:true, timeout:5000, maxBuffer:4096 }, (err,out) => resolve(!err && out.trim() === 'both-absent')));
-}
-
 export function createHandoffExecuteMiddleware({
   handoffStore,
-  localExitProbe,
   isTargetTool = isWincuTool,
   canSuspendForHuman = () => true,
 } = {}) {
@@ -2736,27 +2730,6 @@ export function createHandoffExecuteMiddleware({
         sameOwnerSession
           ? matchHandoffVerifyTarget(current, short, args, result)
           : { matched: false, verifiedVia: null };
-      // Never treat another window as the old target or replay a pending action.
-      if (short === 'list_windows' && obsSucceeded && sameOwnerSession && sessionId && current.sessionId === sessionId &&
-          current.reason === 'confirm_exit' && current.resolvedOp === 'complete' && current.outcomeState === 'not_dispatched' &&
-          current.handoffId && localExitProbe && !exec.signal?.aborted) {
-        const { targets } = resolveHandoffVerifyTargetEntriesLocal(current);
-        const list = parseToolResultJson(result);
-        const ids = targets.map(t => String(t.nativeWindowHandle ?? ''));
-        if (targets.length === 2 && targets.every(t => t.surface === 'desktop' && !t.browserTab && !t.url && !t.origin) &&
-            ids[0] !== ids[1] && ids[1] === String(targets[0].ownerWindowHandle) &&
-            list?.ok === true && Array.isArray(list.windows) && !list.truncated &&
-            !list.windows.some(w => ids.includes(String(w?.nativeWindowHandle ?? w?.hwnd)))) {
-          try {
-            const gone = await localExitProbe(ids);
-            const latest = handoffStore.getSnapshot();
-            if (gone === true && !exec.signal?.aborted && latest.state === 'resuming_verify' &&
-                latest.current?.handoffId === current.handoffId && latest.current.revision === current.revision && latest.current.sessionId === sessionId) {
-              handoffStore.completeVerification(current.handoffId, { sessionId, verifiedByTool:'list_windows+IsWindow', verifiedVia:'target_gone_fallback' });
-            }
-          } catch { /* Unavailable native evidence: leave manual stop available. */ }
-        }
-      }
       if (verifyMatch.matched) {
         try {
           handoffStore.completeVerification(current.handoffId, {
@@ -2800,8 +2773,8 @@ export function createHandoffExecuteMiddleware({
     if (!record) {
       record = handoffStore.requestHandoff({
         ...suspendPayload,
-        sessionId: suspendPayload.sessionId || sessionId || undefined,
-        turn: suspendPayload.turn ?? turn,
+        sessionId: sessionId || suspendPayload.sessionId || undefined,
+        turn: turn ?? suspendPayload.turn,
       });
     }
     const resolution = await handoffStore.awaitResolution(record.handoffId, exec.signal);
@@ -2811,9 +2784,164 @@ export function createHandoffExecuteMiddleware({
   };
 }
 
+const WORKING_ANCHOR_SOURCE_KIND = 'plugin:windows-computer-use';
+const WORKING_ANCHOR_SOURCE_FORM = 'working-anchor';
+
+function stripQuotedAnchorValues(summary) {
+  return String(summary ?? '').replace(/"(?:\\.|[^"\\])*"/g, '""');
+}
+
+function hasExactHandoffTag(summary, handoffState) {
+  if (!summary || !handoffState) return false;
+  const unquoted = stripQuotedAnchorValues(summary);
+  const escaped = String(handoffState).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|\\s)handoff=${escaped}(?=$|\\s|\\|)`).test(unquoted);
+}
+
+function isWcuWorkingAnchorMessage(msg) {
+  return Boolean(
+    msg &&
+    typeof msg === 'object' &&
+    msg.role === 'user' &&
+    msg.source &&
+    typeof msg.source === 'object' &&
+    msg.source.kind === WORKING_ANCHOR_SOURCE_KIND &&
+    msg.source.form === WORKING_ANCHOR_SOURCE_FORM,
+  );
+}
+
+function parseVisibleWorkingAnchorMessage(msg) {
+  if (!isWcuWorkingAnchorMessage(msg)) return null;
+  let rawText = '';
+  if (typeof msg.content === 'string') {
+    rawText = msg.content.trim();
+  } else if (
+    Array.isArray(msg.content) &&
+    msg.content.length > 0 &&
+    msg.content.every((block) => block && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string')
+  ) {
+    rawText = msg.content.map((block) => block.text).join('\n').trim();
+  } else {
+    // Reject non-text or heterogeneous content blocks as non-equivalent.
+    return null;
+  }
+  if (!rawText) return null;
+  const lines = rawText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  let summary = '';
+  let dirty = '';
+  let planNudge = '';
+  let canonical = true;
+  for (const line of lines) {
+    if (line.startsWith('[Working Anchor]')) {
+      if (summary) canonical = false;
+      else summary = line;
+    } else if (/^\[(?:UNSAVED|UNCOMMITTED):/.test(line)) {
+      if (dirty) canonical = false;
+      else dirty = line;
+    } else if (line === PLAN_NUDGE_TEXT) {
+      if (planNudge) canonical = false;
+      else planNudge = line;
+    } else {
+      canonical = false;
+    }
+  }
+  return { rawText, summary, dirty, planNudge, canonical };
+}
+
+function foldSurfaceMessagesFromEvents(events) {
+  if (!Array.isArray(events) || events.length === 0) return [];
+  const nodes = [];
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (!ev || typeof ev !== 'object') continue;
+    const type = ev.type;
+    if (type !== 'user/message' && type !== 'assistant/message' && type !== 'tool/result') continue;
+    const msg = type === 'user/message' ? ev.data : (ev.data?.message ?? ev.data);
+    const seq = Number.isSafeInteger(ev.seq) ? ev.seq : i;
+    const op = ev.surfaceOp;
+    if (op && typeof op === 'object' && op.op === 'replace' && Number.isSafeInteger(op.start) && Number.isSafeInteger(op.end)) {
+      const startIdx = nodes.findIndex((n) => n.seq === op.start);
+      const endIdx = nodes.findIndex((n) => n.seq === op.end);
+      if (startIdx >= 0 && endIdx >= startIdx) {
+        nodes.splice(startIdx, endIdx - startIdx + 1, { seq, msg });
+      }
+    } else if (op === undefined || op === 'append') {
+      nodes.push({ seq, msg });
+    }
+  }
+  return nodes.map((n) => n.msg);
+}
+
+function findLatestVisibleWorkingAnchor({ session = null, pendingMessages = [], existingMessages = null } = {}) {
+  if (Array.isArray(pendingMessages)) {
+    for (let i = pendingMessages.length - 1; i >= 0; i--) {
+      if (isWcuWorkingAnchorMessage(pendingMessages[i])) {
+        return { msg: pendingMessages[i], fromPending: true };
+      }
+    }
+  }
+  if (Array.isArray(existingMessages)) {
+    for (let i = existingMessages.length - 1; i >= 0; i--) {
+      if (isWcuWorkingAnchorMessage(existingMessages[i])) {
+        return { msg: existingMessages[i], fromPending: false };
+      }
+    }
+    return null;
+  }
+  if (!session || typeof session !== 'object') return null;
+  try {
+    const surfaceNodes = session?.surface?.nodes;
+    if (
+      Array.isArray(surfaceNodes) &&
+      typeof session.eventAt === 'function' &&
+      typeof session.deriveEventMessage === 'function'
+    ) {
+      for (let i = surfaceNodes.length - 1; i >= 0; i--) {
+        const ev = session.eventAt(surfaceNodes[i]);
+        if (!ev || ev.type !== 'user/message') continue;
+        const msg = session.deriveEventMessage(ev);
+        if (isWcuWorkingAnchorMessage(msg)) {
+          return { msg, fromPending: false };
+        }
+      }
+      return null;
+    }
+  } catch {}
+  try {
+    if (typeof session.deriveMessages === 'function') {
+      const derived = session.deriveMessages();
+      if (Array.isArray(derived)) {
+        for (let i = derived.length - 1; i >= 0; i--) {
+          if (isWcuWorkingAnchorMessage(derived[i])) {
+            return { msg: derived[i], fromPending: false };
+          }
+        }
+        return null;
+      }
+    }
+  } catch {}
+  try {
+    const rawEvents = typeof session.snapshotEvents === 'function'
+      ? session.snapshotEvents()
+      : (Array.isArray(session.events) ? session.events : null);
+    if (Array.isArray(rawEvents)) {
+      const folded = foldSurfaceMessagesFromEvents(rawEvents);
+      for (let i = folded.length - 1; i >= 0; i--) {
+        if (isWcuWorkingAnchorMessage(folded[i])) {
+          return { msg: folded[i], fromPending: false };
+        }
+      }
+    }
+  } catch {}
+  return null;
+}
+
 export function attachWorkingAnchorToDecision(decision, timeline, options = {}) {
   if (!decision || decision.kind !== 'enter') return decision;
-  const anchor = buildWorkingAnchor(timeline, options);
+  const activeHandoffState = WORKING_ANCHOR_HANDOFF_STATES.has(options?.activeHandoffState)
+    ? options.activeHandoffState
+    : '';
+  const anchor = buildWorkingAnchor(timeline, { ...options, activeHandoffState });
   const dirtyReminder = options?.dirtyReminder !== undefined
     ? String(options.dirtyReminder || '').trim().slice(0, 60)
     : buildDirtyEditReminder(timeline, {
@@ -2839,15 +2967,42 @@ export function attachWorkingAnchorToDecision(decision, timeline, options = {}) 
   }
   const combinedText = [mergedAnchor, dirtyReminder, planNudgeText].filter(Boolean).join('\n');
   if (!combinedText) return decision;
+  const baseMessages = Array.isArray(decision.messages) ? decision.messages : [];
+  let prevHit = findLatestVisibleWorkingAnchor({ pendingMessages: baseMessages });
+  if (!prevHit) {
+    prevHit = typeof options?.getCommittedSurfaceAnchor === 'function'
+      ? options.getCommittedSurfaceAnchor()
+      : findLatestVisibleWorkingAnchor({
+          session: options?.session ?? null,
+          existingMessages: Array.isArray(options?.existingMessages) ? options.existingMessages : null,
+        });
+  }
+  if (prevHit) {
+    const prev = parseVisibleWorkingAnchorMessage(prevHit.msg);
+    const forceHandoff = Boolean(options?.handoffEventUnseen && activeHandoffState);
+    const forceDirty = Boolean(options?.dirtyEventUnseen && dirtyReminder);
+    if (prev && !forceHandoff && !forceDirty) {
+      const planCovered = !planNudgeText || (prevHit.fromPending && prev.rawText.split(/\r?\n/).some((l) => l.trim() === planNudgeText));
+      if (prev.rawText === combinedText && planCovered) {
+        return decision;
+      }
+      if (prev.canonical && planCovered) {
+        const summaryCovered = !mergedAnchor || prev.summary === mergedAnchor;
+        const dirtyCovered = !dirtyReminder || prev.dirty === dirtyReminder;
+        if (summaryCovered && dirtyCovered) {
+          return decision;
+        }
+      }
+    }
+  }
   // Append strictly at the tail with deterministically sorted object keys so the
   // preceding prompt prefix remains 100% pure for KV-cache reuse.
   const anchorMessage = sortObjectKeysDeep({
     content: [{ text: combinedText, type: 'text' }],
     id: randomUUID(),
     role: 'user',
-    source: { form: 'working-anchor', kind: 'plugin:windows-computer-use' },
+    source: { form: WORKING_ANCHOR_SOURCE_FORM, kind: WORKING_ANCHOR_SOURCE_KIND },
   });
-  const baseMessages = Array.isArray(decision.messages) ? decision.messages : [];
   return { ...decision, messages: [...baseMessages, anchorMessage] };
 }
 
@@ -4573,7 +4728,23 @@ export function recordDirtyLedgerToolResult(
       (typeof stepParsed?.focusedId === 'string' && stepParsed.focusedId.trim() ? stepParsed.focusedId.trim() : undefined) ??
       (typeof stepParsed?.afterState?.focusedId === 'string' && stepParsed.afterState.focusedId.trim() ? stepParsed.afterState.focusedId.trim() : undefined);
     const commit = stepArgs?.commit ?? stepParsed?.commit;
-    const closed = act === 'close_window' || stepParsed?.closed === true || stepParsed?.windowClosed === true;
+    const closed = Boolean(
+      lane === 'desktop' &&
+      stepParsed?.closed !== false &&
+      stepParsed?.windowClosed !== false &&
+      stepParsed?.modalDialogDetected !== true &&
+      (
+        (act === 'close_window' && (stepParsed?.closed === true || stepParsed?.meta?.closed === true)) ||
+        stepParsed?.windowClosed === true ||
+        stepParsed?.meta?.windowClosed === true ||
+        stepParsed?.afterState?.windowClosed === true ||
+        stepParsed?.transitionDiff?.windowClosed === true ||
+        stepParsed?.v7?.windowClosed === true
+      ),
+    );
+    const effectiveWindowHandle = (closed && act === 'close_window')
+      ? (extractAnyWindowHandle(stepArgs) ?? windowHandle)
+      : windowHandle;
     const artifactSaved = Boolean(
       stepParsed?.artifactSaved === true ||
       stepParsed?.saved === true ||
@@ -4595,7 +4766,7 @@ export function recordDirtyLedgerToolResult(
       ...(targetKey ? { targetKey } : {}),
       ...(elementId ? { elementId } : {}),
       ...(tabKey ? { tabKey } : {}),
-      ...(windowHandle ? { windowHandle } : {}),
+      ...(effectiveWindowHandle ? { windowHandle: effectiveWindowHandle } : {}),
       ...(windowTitle ? { windowTitle } : {}),
       ...(processName ? { processName } : {}),
       ...(fieldLabel ? { fieldLabel } : {}),
@@ -5956,6 +6127,14 @@ export function createHostTaintBridge({
 } = {}) {
   const ledger = taintLedger;
   const sessionTurns = new Map();
+  // Only a prompt hint. The MCP process rechecks the signed step against its own live count.
+  const bursts = new Map();
+  const trajectoryLedger = {
+    getPendingSafetyChecks(sid, turnId) {
+      const seen = bursts.get(sid);
+      return seen && seen.turnId === turnId ? [{ code: 'BLAST_RADIUS_DELETE_BURST', count: seen.count }] : [];
+    },
+  };
   const tabOrigins = new Map();
   const sessionLastOrigin = new Map();
   const persistedScopes = new Map();
@@ -5991,6 +6170,7 @@ export function createHostTaintBridge({
       return null;
     }
     if (turnId !== undefined && prevTurn !== undefined && turnId > prevTurn) {
+      bursts.delete(sid);
       if (typeof ledger.clearTurn === 'function') ledger.clearTurn(sid, prevTurn);
       else ledger.clearTaint?.(sid, { clearScope: false, turnId: prevTurn });
     }
@@ -6027,14 +6207,15 @@ export function createHostTaintBridge({
     const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
     if (!sid) return false;
     const turnId = Number.isInteger(turn) && turn >= 1 ? turn : sessionTurns.get(sid);
+    if (bursts.get(sid)?.turnId === turnId) bursts.delete(sid);
     if (typeof ledger.clearTurn === 'function') {
       return ledger.clearTurn(sid, turnId);
     }
     return Boolean(ledger.clearTaint?.(sid, { clearScope: false, turnId }));
   };
 
-  const recordToolResult = (exec, args, result) => {
-    if (!isWincuTool(exec?.name) || !result || result.isError) return;
+  const recordToolResult = (exec, args, result, startedTurn = exec?.agent?.phase?.turn) => {
+    if (!isWincuTool(exec?.name) || !result) return;
     const sidRaw = exec?.agent?.session?.id ?? exec?.agent?.id ?? '';
     const sid = typeof sidRaw === 'string' ? sidRaw.trim() : '';
     if (!sid) return;
@@ -6042,7 +6223,19 @@ export function createHostTaintBridge({
       ? exec.agent.phase.turn
       : sessionTurns.get(sid);
     const parsed = parseToolResultJson(result);
-    if (!parsed) return;
+    if (Number.isSafeInteger(turnId) && startedTurn === turnId && (sessionTurns.get(sid) ?? turnId) === turnId) {
+      // On approval errors the explanation precedes the structured MCP payload.
+      const content = result.content ?? result.value?.content;
+      const receipt = parsed ?? (Array.isArray(content) && content[0]?.text?.startsWith?.('WCU_APPROVAL_REQUIRED:')
+        ? parseToolResultJson(content[1]?.text) : null);
+      const checks = receipt?.v7?.pendingSafetyChecks ?? receipt?.pendingSafetyChecks;
+      const count = Array.isArray(checks) && checks.find(c => c?.code === 'BLAST_RADIUS_DELETE_BURST')?.count;
+      const previous = bursts.get(sid);
+      if (Number.isSafeInteger(count) && count >= 3 && (turnId !== previous?.turnId || count > previous.count)) {
+        rememberBounded(bursts, sid, { turnId, count }, 64);
+      }
+    }
+    if (result.isError || !parsed) return;
     const short = shortWincuName(exec.name);
 
     // 1. Track tab -> origin mappings without prematurely tainting on list_windows.
@@ -6170,6 +6363,7 @@ export function createHostTaintBridge({
 
   const clear = () => {
     sessionTurns.clear();
+    bursts.clear();
     tabOrigins.clear();
     sessionLastOrigin.clear();
     persistedScopes.clear();
@@ -6181,6 +6375,7 @@ export function createHostTaintBridge({
     onTurnEnd,
     recordToolResult,
     taintContextFor,
+    trajectoryLedger,
     getScopeSnapshot: () => (persistedScopes.size > 0 ? buildScopeFileBody() : null),
     clear,
   };
@@ -6509,7 +6704,7 @@ export function bridgeConfig(config = {}, runtime = {}) {
   const toolMode = settings.toolPreset === 'lazy' ? 'lazy' : settings.mode === 'lite' ? 'lite' : 'full';
   return {
     serverName: 'wincu', transport: 'stdio', command: process.execPath, args: [entry],
-    env: { ELECTRON_RUN_AS_NODE: '1', WCU_DSH_HOST: '1', ...(runtime.controlDir ? { WCU_CONTROL_DIR: runtime.controlDir } : {}), WCU_IMAGE_MODE: 'file', WCU_COMPUTER_USE_ENABLED: settings.computerUseEnabled?'1':'0', WCU_BROWSER_ENABLED: settings.browserEnabled?'1':'0', WCU_BROWSER_ATTACH_USER: settings.browserAttachUser?'1':'0', WCU_BROWSER_ATTACH_APP: settings.browserAttachApp, WCU_BROWSER_HEADLESS: settings.browserVisible?'0':'1', WCU_BROWSER_APP: settings.browserApp, ...(settings.browserApp === 'custom' && settings.browserPath ? { WCU_BROWSER_EXE: settings.browserPath } : {}), WCU_BROWSER_SIGNIN: settings.browserSignIn?'1':'0', WCU_BROWSER_SIGNIN_MODE: settings.browserSignInMode, WCU_BROWSER_SIGNIN_MATCH: settings.browserSignInMatch, WCU_BROWSER_SIGNIN_ISOLATION: settings.browserSignInIsolation, WCU_BROWSER_SIGNIN_SITES: JSON.stringify(settings.browserSignInSites), WCU_TOOL_MODE: toolMode, WCU_ENABLED_TOOLS: JSON.stringify(enabledToolsForSettings(settings)), WCU_SETTINGS_JSON: JSON.stringify(settings),
+    env: { ELECTRON_RUN_AS_NODE: '1', WCU_DSH_HOST: '1', ...(runtime.controlDir ? { WCU_CONTROL_DIR: runtime.controlDir } : {}), WCU_IMAGE_MODE: 'file', WCU_COMPUTER_USE_ENABLED: settings.computerUseEnabled?'1':'0', WCU_BROWSER_ENABLED: settings.browserEnabled?'1':'0', WCU_PRIVACY_CURTAIN_ENABLED: settings.privacyCurtainEnabled===false?'0':'1', WCU_ALLOW_DSH_HOST_CONTROL: settings.allowDshHostControl===true?'1':'0', WCU_BROWSER_ATTACH_USER: settings.browserAttachUser?'1':'0', WCU_BROWSER_ATTACH_APP: settings.browserAttachApp, WCU_BROWSER_HEADLESS: settings.browserVisible?'0':'1', WCU_BROWSER_APP: settings.browserApp, ...(settings.browserApp === 'custom' && settings.browserPath ? { WCU_BROWSER_EXE: settings.browserPath } : {}), WCU_BROWSER_SIGNIN: settings.browserSignIn?'1':'0', WCU_BROWSER_SIGNIN_MODE: settings.browserSignInMode, WCU_BROWSER_SIGNIN_MATCH: settings.browserSignInMatch, WCU_BROWSER_SIGNIN_ISOLATION: settings.browserSignInIsolation, WCU_BROWSER_SIGNIN_SITES: JSON.stringify(settings.browserSignInSites), WCU_TOOL_MODE: toolMode, WCU_ENABLED_TOOLS: JSON.stringify(enabledToolsForSettings(settings)), WCU_SETTINGS_JSON: JSON.stringify(settings),
       ...(runtime.backgroundFile && !isolated ? {WCU_BACKGROUND_FILE:runtime.backgroundFile} : {}),
       ...(process.env.DSH_HOME ? { DSH_HOME: process.env.DSH_HOME } : {}),
       ...(runtime.approvalSecret ? {WCU_APPROVAL_SECRET: runtime.approvalSecret,WCU_APPROVAL_LEDGER:runtime.approvalLedger, WCU_HOST_PID: String(process.pid),WCU_HOST_EXECUTABLE:process.execPath, WCU_HOST_PORTS: (runtime.hostPorts ?? []).join('|'), WCU_HOST_PORT_FILE:runtime.hostPortFile, WCU_USER_TABS_FILE:runtime.userTabsFile} : {}),
@@ -6610,8 +6805,8 @@ export async function apply(ctx, config) {
       ?? null,
   });
   runtime.taintLedger = taintBridge.ledger;
+  runtime.trajectoryLedger = taintBridge.trajectoryLedger;
   runtime.getTaintLedger = () => taintBridge.ledger;
-  runtime.trajectoryLedger = policyMod.desktopBurstReader(runtime.controlDir, runtime.approvalSecret);
   runtime.taintContextFor = (exec, args) => taintBridge.taintContextFor(exec, args);
   runtime.setUserScope = (sessionId, promptText, opts) => taintBridge.ledger.setUserScope(sessionId, promptText, opts);
   runtime.clearTaintTurn = (sessionId, turnId) => taintBridge.onTurnEnd(sessionId, turnId);
@@ -6639,9 +6834,76 @@ export async function apply(ctx, config) {
     createSessionToolsHandler,
   } = sessionToolsMod;
   const dirtyLedger = typeof crossLaneGuardMod.createDirtyEditLedger === 'function'
-    ? crossLaneGuardMod.createDirtyEditLedger()
-    : (typeof crossLaneGuardMod.DirtyEditLedger === 'function' ? new crossLaneGuardMod.DirtyEditLedger() : null);
+    ? crossLaneGuardMod.createDirtyEditLedger({ sessionTtlMs: 30 * 60 * 1000, windowTtlMs: 30 * 60 * 1000 })
+    : (typeof crossLaneGuardMod.DirtyEditLedger === 'function'
+      ? new crossLaneGuardMod.DirtyEditLedger({ sessionTtlMs: 30 * 60 * 1000, windowTtlMs: 30 * 60 * 1000 })
+      : null);
   if (dirtyLedger) runtime.dirtyLedger = dirtyLedger;
+  const sessionAnchorDelivery = new WeakMap();
+  const getSessionAnchorDelivery = (sessionObj) => {
+    if (!sessionObj || typeof sessionObj !== 'object') return null;
+    let entry = sessionAnchorDelivery.get(sessionObj);
+    if (!entry) {
+      entry = { pendingProposals: new Map(), deliveredHandoffIds: new Set(), deliveredDirtyRev: null };
+      sessionAnchorDelivery.set(sessionObj, entry);
+    }
+    return entry;
+  };
+  const rememberDeliveredHandoffId = (delivery, handoffId) => {
+    if (!delivery || !handoffId) return;
+    delivery.deliveredHandoffIds.add(handoffId);
+    while (delivery.deliveredHandoffIds.size > 64) {
+      const oldest = delivery.deliveredHandoffIds.values().next().value;
+      if (oldest === undefined) break;
+      delivery.deliveredHandoffIds.delete(oldest);
+    }
+  };
+  const confirmCommittedAnchor = (sessionObj, msg) => {
+    if (!sessionObj || !isWcuWorkingAnchorMessage(msg)) return;
+    const delivery = getSessionAnchorDelivery(sessionObj);
+    const msgId = typeof msg.id === 'string' ? msg.id : '';
+    const proposal = delivery && msgId ? delivery.pendingProposals.get(msgId) : null;
+    if (!proposal) return;
+    // Drop this proposal and any older superseded/aborted proposals in insertion order.
+    for (const staleId of [...delivery.pendingProposals.keys()]) {
+      delivery.pendingProposals.delete(staleId);
+      if (staleId === msgId) break;
+    }
+    const parsed = parseVisibleWorkingAnchorMessage(msg);
+    if (!parsed) return;
+    const deliveredPlanNudge = Boolean(
+      proposal.expectedPlanNudge &&
+      parsed.planNudge === proposal.expectedPlanNudge,
+    );
+    const deliveredRedundantPlan = Boolean(
+      proposal.expectsRedundantPlan &&
+      parsed.summary &&
+      parsed.summary.includes(REDUNDANT_PLAN_ANCHOR_TAG),
+    );
+    if (sessionObj?.id && (deliveredPlanNudge || deliveredRedundantPlan)) {
+      try {
+        activity?.confirmPlanStepDelivered?.(sessionObj.id, proposal.turn, {
+          planNudge: deliveredPlanNudge,
+          redundantPlan: deliveredRedundantPlan,
+        });
+      } catch {}
+    }
+    if (
+      proposal.handoffId &&
+      proposal.expectedHandoffState &&
+      hasExactHandoffTag(parsed.summary, proposal.expectedHandoffState)
+    ) {
+      rememberDeliveredHandoffId(delivery, proposal.handoffId);
+    }
+    if (
+      proposal.dirtyRev !== null &&
+      proposal.dirtyRev !== undefined &&
+      proposal.expectedDirty &&
+      parsed.dirty === proposal.expectedDirty
+    ) {
+      delivery.deliveredDirtyRev = proposal.dirtyRev;
+    }
+  };
   ctx.effect(() => () => {
     taintBridge.clear();
     try { dirtyLedger?.clear?.(); } catch {}
@@ -6677,9 +6939,11 @@ export async function apply(ctx, config) {
       }
       try { ctx.emit?.('wincu/handoff-state', snapshot); } catch {}
     },
-    onStopTurn: (record) => {
+    onStopTurn: (record, { verificationOnly } = {}) => {
       try {
         for (const agent of ctx.get?.('agents')?.list?.() ?? []) {
+          if (verificationOnly && (agent?.session?.id !== record?.sessionId || !Number.isSafeInteger(record?.turn) ||
+              agent?.phase?.kind !== 'running' || agent.phase.turn !== record.turn)) continue;
           if (!record?.sessionId || agent?.session?.id === record.sessionId || agent?.id === record.sessionId) {
             if (typeof agent?.cancel === 'function') {
               void Promise.resolve(agent.cancel({ kind: 'user' }, { keepInbox: true })).catch(() => {});
@@ -6812,6 +7076,7 @@ export async function apply(ctx, config) {
       activeToolCalls += 1;
       idleController.noteActivity();
       const phase = exec.agent?.phase;
+      const startedTurn = phase?.kind === 'running' ? phase.turn : null;
       const listing = /^(?:mcp__wincu__)?windows_computer_use_list_windows$/.test(exec.name)
         && phase?.kind === 'running' && Number.isInteger(phase.turn) && !runtime.usesGuestLoopback?.()
         ? {sid:exec.agent.session?.id ?? exec.agent.id, turn:phase.turn, connection, at:Date.now(), name:exec.name}
@@ -6821,7 +7086,7 @@ export async function apply(ctx, config) {
         const result = await next();
         try {
           const parsedArgs = parseExecArguments(exec?.arguments);
-          taintBridge.recordToolResult(exec, parsedArgs, result);
+          taintBridge.recordToolResult(exec, parsedArgs, result, startedTurn);
           if (listing && listing === lastWindowList && !result?.isError && !exec.signal?.aborted) {
             listing.windows = listedFormWindows(result);
           }
@@ -6846,22 +7111,51 @@ export async function apply(ctx, config) {
     }, { global: true });
     ctx.on?.('tools/execute', createHandoffExecuteMiddleware({
       handoffStore,
-      localExitProbe: async ids => {
-        const local = () => runtime.usesGuestLoopback?.() === false && runtime.desktopRoutePending?.() === false;
-        return local() && await exitWindowsGone(ids) && local();
-      },
       isTargetTool: isWincuTool,
       canSuspendForHuman: hasInteractiveHandoffSurface,
     }), { global: true });
     ctx.on?.('session/event', (session, event) => {
+      if (
+        event?.type === 'user/message' &&
+        (event.surfaceOp === undefined || event.surfaceOp === 'append') &&
+        isWcuWorkingAnchorMessage(event.data)
+      ) {
+        confirmCommittedAnchor(session, event.data);
+        return;
+      }
       if (event?.type !== 'turn/end') return;
+      try {
+        const endedDelivery = session ? sessionAnchorDelivery.get(session) : null;
+        if (endedDelivery && endedDelivery.pendingProposals.size > 0) {
+          const endedTurnNum = Number.isInteger(event?.data?.turn) ? event.data.turn : undefined;
+          if (endedTurnNum === undefined) {
+            endedDelivery.pendingProposals.clear();
+          } else {
+            for (const [propId, prop] of endedDelivery.pendingProposals.entries()) {
+              if (prop.turn === undefined || prop.turn <= endedTurnNum) {
+                endedDelivery.pendingProposals.delete(propId);
+              }
+            }
+          }
+        }
+      } catch {}
       if (lastWindowList?.sid === session?.id) lastWindowList = undefined;
       try { taintBridge.onTurnEnd(session?.id, event?.data?.turn); } catch {}
       try { if (session?.id) compactionAnchors.delete(session.id); } catch {}
       try {
         if (session?.id && dirtyLedger) {
-          if (typeof dirtyLedger.clearTurn === 'function') dirtyLedger.clearTurn(session.id, event?.data?.turn);
-          else if (typeof dirtyLedger.clearSession === 'function') dirtyLedger.clearSession(session.id);
+          const endedTurn = Number.isInteger(event?.data?.turn) ? event.data.turn : undefined;
+          const endedTl = endedTurn !== undefined ? (activity?.getTurnTimeline?.(session.id, endedTurn) ?? null) : null;
+          if (typeof dirtyLedger.clearTurn === 'function') {
+            dirtyLedger.clearTurn(session.id, endedTurn);
+          } else if (endedTurn !== undefined && (!endedTl || !Array.isArray(endedTl.steps) || endedTl.steps.length === 0)) {
+            // Unresolved dirty edits survive the immediate WCU turn so a compacted follow-up
+            // turn or return to the same document can still recover the reminder once; once
+            // a full non-WCU turn finishes without touching desktop/browser, drop stale debt.
+            dirtyLedger.clearSession?.(session.id);
+          } else {
+            dirtyLedger.pruneExpired?.();
+          }
         }
       } catch {}
       const currentHandoff = handoffStore.getSnapshot()?.current;
@@ -8024,6 +8318,47 @@ export async function apply(ctx, config) {
       const handoffHandler = createHostHandoffRoute(handoffStore, {
         trustedRequest: trustReq,
         resolveSessionId,
+        onDisablePrivacyCurtain: async () => {
+          if (typeof saveOverlayPatch !== 'function') throw Error('SETTINGS_UNAVAILABLE');
+          const previousEnabled = desired.privacyCurtainEnabled !== false;
+          const prev = desired;
+          const next = normalizeSettings({ ...desired, privacyCurtainEnabled: false });
+          suppressingCurtainAutoLift = true;
+          let overlaySaved = false;
+          try {
+            await saveOverlayPatch({ privacyCurtainEnabled: false });
+            overlaySaved = true;
+            await applySettings(next);
+            return { previousEnabled };
+          } catch (error) {
+            if (overlaySaved) {
+              try {
+                await saveOverlayPatch({ privacyCurtainEnabled: previousEnabled });
+                await applySettings(normalizeSettings({ ...prev, privacyCurtainEnabled: previousEnabled }));
+              } catch (rollbackError) {
+                owner.logger?.warn?.('dsh-computer-use-win: privacyCurtainEnabled rollback after applySettings failure failed: %s', rollbackError?.message ?? rollbackError);
+              }
+            }
+            throw error;
+          } finally {
+            suppressingCurtainAutoLift = false;
+          }
+        },
+        onRollbackPrivacyCurtain: async (_handoff, token) => {
+          if (typeof saveOverlayPatch !== 'function') return;
+          const restoreVal = token && typeof token.previousEnabled === 'boolean' ? token.previousEnabled : true;
+          // Compare-and-restore: only restore when our disable write is still the active state.
+          if (desired.privacyCurtainEnabled !== false || restoreVal === false) return;
+          suppressingCurtainAutoLift = true;
+          try {
+            await saveOverlayPatch({ privacyCurtainEnabled: restoreVal });
+            await applySettings(normalizeSettings({ ...desired, privacyCurtainEnabled: restoreVal }));
+          } catch (rollbackError) {
+            owner.logger?.warn?.('dsh-computer-use-win: privacyCurtainEnabled rollback failed: %s', rollbackError?.message ?? rollbackError);
+          } finally {
+            suppressingCurtainAutoLift = false;
+          }
+        },
       });
       registerRoute(HANDOFF_ROUTE, handoffHandler);
       registerRoute(HANDOFF_STREAM_ROUTE, handoffHandler);
@@ -8536,12 +8871,12 @@ export async function apply(ctx, config) {
           learningIntents.delete(sessionId);
         }
       }
+      let currentTurnTl = null;
       let latestTl = null;
       let activeAppHint = '';
       try {
-        latestTl = (Number.isInteger(stepTurn) ? activity?.getTurnTimeline?.(sessionId, stepTurn) : null)
-          ?? activity?.getTurnTimeline?.(sessionId)
-          ?? null;
+        currentTurnTl = Number.isInteger(stepTurn) ? (activity?.getTurnTimeline?.(sessionId, stepTurn) ?? null) : null;
+        latestTl = currentTurnTl ?? activity?.getTurnTimeline?.(sessionId) ?? null;
         const appHint = extractActiveAppHint(latestTl);
         if (appHint.key && tracker.noteActiveApp(sessionId, appHint.key)) {
           activeAppHint = appHint.queryHint || appHint.key;
@@ -8559,14 +8894,51 @@ export async function apply(ctx, config) {
         activeAppHint,
       });
       if (!sessionState.wincuDesktop && !sessionState.browser) return withRecall;
-      const handoffState = handoffStore.getSnapshot(sessionId)?.state;
-      const anchorTimeline = latestTl
-        ? { ...latestTl, ...(handoffState && handoffState !== 'idle' ? { handoffState } : {}) }
-        : null;
-      const planStepCtx = activity?.consumePlanStepContext?.(sessionId, stepTurn) ?? {
-        redundantPlanSeen: false,
-        needsPlanNudge: false,
+      const handoffSnap = handoffStore.getSnapshot(sessionId);
+      const ownedHandoffState = handoffSnap?.state && handoffSnap.state !== 'idle' ? handoffSnap.state : 'idle';
+      // Only treat the current turn's WCU timeline (or an explicitly running timeline on hosts
+      // without turn ids) as active for routine Working Anchor emission; completed/stopped/failed
+      // prior turns must never re-inject or resurrect on unrelated non-WCU turns (cross-turn WCU
+      // continuity is already carried via activity.mjs priorContext on the next WCU tool call).
+      const activeTl = currentTurnTl ?? (stepTurn === undefined && latestTl?.status === 'running' ? latestTl : null);
+      // Only surface another session's privacyCurtain on an already-active WCU turn; never inject
+      // another session's handoff/pause state into an unrelated non-WCU session.
+      const activeHandoffState = ownedHandoffState !== 'idle'
+        ? ownedHandoffState
+        : (activeTl && handoffSnap?.privacyCurtain ? 'privacy_curtain' : 'idle');
+      const activeHandoffId = ownedHandoffState !== 'idle'
+        ? (handoffSnap?.handoffId ?? null)
+        : (activeHandoffState === 'privacy_curtain' ? `privacy_curtain:${handoffSnap?.revision ?? 0}` : null);
+      const anchorTimeline = activeTl ? { ...activeTl, handoffState: activeHandoffState } : null;
+      const hasSessionProjection = Boolean(
+        session && (
+          typeof session.deriveMessages === 'function' ||
+          (Array.isArray(session.surface?.nodes) && typeof session.eventAt === 'function') ||
+          typeof session.snapshotEvents === 'function' ||
+          Array.isArray(session.events)
+        ),
+      );
+      const delivery = hasSessionProjection ? getSessionAnchorDelivery(session) : null;
+      let committedSurfaceAnchorLoaded = false;
+      let committedSurfaceAnchorHit = null;
+      const getCommittedSurfaceAnchor = () => {
+        if (!committedSurfaceAnchorLoaded) {
+          committedSurfaceAnchorLoaded = true;
+          committedSurfaceAnchorHit = findLatestVisibleWorkingAnchor({ session });
+        }
+        return committedSurfaceAnchorHit;
       };
+      // Fallback reconciliation for sessions that append without emitting session/event:
+      // only confirm a pending proposal if its exact message id actually landed on the live surface.
+      if (delivery && delivery.pendingProposals.size > 0) {
+        const latestVisible = getCommittedSurfaceAnchor();
+        if (latestVisible?.msg && typeof latestVisible.msg.id === 'string' && delivery.pendingProposals.has(latestVisible.msg.id)) {
+          confirmCommittedAnchor(session, latestVisible.msg);
+        }
+      }
+      const planStepCtx = hasSessionProjection
+        ? (activity?.getPlanState?.(sessionId, stepTurn) ?? { redundantPlanSeen: false, needsPlanNudge: false })
+        : (activity?.consumePlanStepContext?.(sessionId, stepTurn) ?? { redundantPlanSeen: false, needsPlanNudge: false });
       let compactedDecision = withRecall;
       let compactionAnchor = null;
       if (withRecall?.kind === 'enter' && Array.isArray(withRecall.messages) && withRecall.messages.length > 0) {
@@ -8581,13 +8953,93 @@ export async function apply(ctx, config) {
           await compactionEpochStore.flush();
         }
       }
-      return attachWorkingAnchorToDecision(compactedDecision, anchorTimeline, {
+      try { dirtyLedger?.pruneExpired?.(); } catch {}
+      const currentDirtyRev = typeof dirtyLedger?.getSessionRevision === 'function'
+        ? dirtyLedger.getSessionRevision(sessionId)
+        : null;
+      const currentDirtyReminder = buildDirtyEditReminder(anchorTimeline, {
         dirtyLedger,
         sessionId,
+        maxChars: 60,
+      });
+      const handoffEventUnseen = Boolean(
+        delivery &&
+        activeHandoffId &&
+        delivery.deliveredHandoffIds.size > 0 &&
+        !delivery.deliveredHandoffIds.has(activeHandoffId),
+      );
+      const dirtyEventUnseen = Boolean(
+        delivery &&
+        currentDirtyRev !== null &&
+        delivery.deliveredDirtyRev !== null &&
+        delivery.deliveredDirtyRev !== currentDirtyRev,
+      );
+      const attached = attachWorkingAnchorToDecision(compactedDecision, anchorTimeline, {
+        dirtyLedger,
+        dirtyReminder: currentDirtyReminder,
+        sessionId,
+        session,
+        getCommittedSurfaceAnchor,
+        activeHandoffState: activeHandoffState !== 'idle' ? activeHandoffState : '',
+        handoffEventUnseen,
+        dirtyEventUnseen,
         redundantPlanSeen: planStepCtx.redundantPlanSeen,
         planNudge: planStepCtx.needsPlanNudge,
         compactionAnchor,
       });
+      const needsSurfaceConfirm = Boolean(
+        delivery &&
+        compactedDecision?.kind === 'enter' &&
+        (
+          (activeHandoffId && activeHandoffState !== 'idle') ||
+          (currentDirtyRev !== null && currentDirtyReminder) ||
+          planStepCtx.redundantPlanSeen
+        ),
+      );
+      if (needsSurfaceConfirm && attached === compactedDecision) {
+        // Confirm only components visibly covered on the committed session surface
+        // (never uncommitted pendingMessages) and reuse the single memoized scan.
+        const coveredHit = getCommittedSurfaceAnchor();
+        const covered = coveredHit ? parseVisibleWorkingAnchorMessage(coveredHit.msg) : null;
+        if (covered) {
+          if (activeHandoffId && activeHandoffState !== 'idle' && hasExactHandoffTag(covered.summary, activeHandoffState)) {
+            rememberDeliveredHandoffId(delivery, activeHandoffId);
+          }
+          if (currentDirtyRev !== null && currentDirtyReminder && covered.dirty === currentDirtyReminder) {
+            delivery.deliveredDirtyRev = currentDirtyRev;
+          }
+          if (planStepCtx.redundantPlanSeen && covered.summary && covered.summary.includes(REDUNDANT_PLAN_ANCHOR_TAG)) {
+            try {
+              activity?.confirmPlanStepDelivered?.(sessionId, stepTurn, { redundantPlan: true });
+            } catch {}
+          }
+        }
+      }
+      if (delivery && attached !== compactedDecision && Array.isArray(attached?.messages)) {
+        const proposedMsg = attached.messages.at(-1);
+        if (proposedMsg && typeof proposedMsg.id === 'string' && isWcuWorkingAnchorMessage(proposedMsg)) {
+          const proposedParsed = parseVisibleWorkingAnchorMessage(proposedMsg);
+          delivery.pendingProposals.set(proposedMsg.id, {
+            turn: stepTurn,
+            handoffId: activeHandoffId,
+            expectedHandoffState: activeHandoffState !== 'idle' ? activeHandoffState : '',
+            dirtyRev: proposedParsed?.dirty ? currentDirtyRev : null,
+            expectedDirty: proposedParsed?.dirty ?? '',
+            expectedPlanNudge: planStepCtx.needsPlanNudge ? PLAN_NUDGE_TEXT : '',
+            expectsRedundantPlan: Boolean(
+              planStepCtx.redundantPlanSeen &&
+              proposedParsed?.summary &&
+              proposedParsed.summary.includes(REDUNDANT_PLAN_ANCHOR_TAG),
+            ),
+          });
+          while (delivery.pendingProposals.size > 16) {
+            const oldest = delivery.pendingProposals.keys().next().value;
+            if (oldest === undefined) break;
+            delivery.pendingProposals.delete(oldest);
+          }
+        }
+      }
+      return attached;
     }, { global: true });
   } catch {}
   runtime.targetWindowFor = (exec, args) => {
@@ -8616,6 +9068,7 @@ export async function apply(ctx, config) {
       return undefined;
     }
   };
+  runtime.getSettings = () => desired;
   installHostPolicy(ctx, runtime);
   // The MCP server polls these files until DSH has closed its connection, which
   // runs alongside this adapter's disposal, and its next write would recreate a
@@ -8776,6 +9229,7 @@ export async function apply(ctx, config) {
   atomicJson(runtime.configFile, desired);
   ctx.effect(() => () => { stopped = true; extensionHost.invalidate(); void closeBackground().catch(logError); });
   const isSelectedVm = ({ target, backend }) => desired.computerUseEnabled && desired.desktopTarget === 'hyperv' && desired.vmBackend === backend && vmTargetOf(desired) === target;
+  let suppressingCurtainAutoLift = false;
   const applySettings = (next, nextJson, reconnectOptions) => {
     const forceRestart = Boolean(reconnectOptions && typeof reconnectOptions === 'object' && reconnectOptions.forceRestart === true);
     const reconnectVm = reconnectOptions && typeof reconnectOptions === 'object' && ('target' in reconnectOptions || 'backend' in reconnectOptions)
@@ -8796,6 +9250,18 @@ export async function apply(ctx, config) {
         || prevDesired.desktopEngine !== nextSettings.desktopEngine;
       if (chatModeChanged) pinLiveTopLevelSessions();
       desired = nextSettings;
+      if (!suppressingCurtainAutoLift && prevDesired.privacyCurtainEnabled !== false && nextSettings.privacyCurtainEnabled === false) {
+        try {
+          const snap = handoffStore.getSnapshot();
+          const cur = snap?.current;
+          if (cur && snap?.privacyCurtain && handoffStoreMod.isPasswordCurtainHandoff(cur)) {
+            handoffStore.handleAction(
+              { op: 'complete', handoffId: cur.handoffId, revision: cur.revision, source: 'settings_ui', ...(cur.sessionId ? { sessionId: cur.sessionId } : {}) },
+              { channel: 'internal', ...(cur.sessionId ? { trustedSessionId: cur.sessionId, requireTrustedSession: true } : {}) },
+            );
+          }
+        } catch {}
+      }
       if (!desired.computerUseEnabled || desired.desktopTarget === 'hyperv') runtime.buildTrust?.clear();
       desiredJson = json;
       desiredKey = toolSelectionKey(desired);

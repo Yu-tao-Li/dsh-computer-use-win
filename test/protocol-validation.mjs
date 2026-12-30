@@ -12,6 +12,11 @@ try{
  const supported=new Set(['type','properties','additionalProperties','required','items','minItems','maxItems','enum','minLength','maxLength','pattern','minimum','maximum','description','default','title']);
  const visit=schema=>{for(const key of Object.keys(schema))assert(supported.has(key),'Unsupported schema keyword '+key);for(const child of Object.values(schema.properties??{}))visit(child);if(schema.items)visit(schema.items);};
  for(const tool of schemas)visit(tool.inputSchema);
+ for(const region of [{x:0,y:0,width:1,height:1},[0,0,1],[0,0,600,400],[0,0,1,'1']]){
+  const result=await client.call('windows_computer_use_ocr',{region});
+  assert.equal(result.isError,true);
+  assert.match(text(result),/INVALID_ARGUMENTS: arguments\.region.*normalized \[left,top,right,bottom\].*0 to 1/);
+ }
  const keySchema=schemas.find(tool=>tool.name==='windows_computer_use_keypress').inputSchema;
  assert.equal(keySchema.properties.thenKeys.maxItems,40);
  assert.equal(keySchema.properties.intervalMs.default,60);

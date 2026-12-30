@@ -10,6 +10,8 @@ import {
   NATIVE_DIALOG_EXECUTABLE_EXTENSIONS,
   DEFAULT_BLOCKED_SYSTEM_DIRS,
   classifyOsDialogWindow,
+  classifySaveDialogButton,
+  classifySaveDialogAction,
   createActiveModalRelay,
   validateNativeDialogPath,
 } from '../mcp/os-dialog-relay.mjs';
@@ -23,6 +25,7 @@ import {
     'file_save',
     'confirm_overwrite',
     'confirm_exit',
+    'confirm_choice',
     'external_protocol',
     'print_dialog',
   ]);
@@ -256,17 +259,6 @@ import {
   assert.equal(printToPdfSave.kind, 'file_save');
   assert.equal(printToPdfSave.recommendedControls.filenameInputId, '1001');
 
-  for (const name of ['Do you want to exit?', '确定要退出吗？']) {
-    const exit = classifyOsDialogWindow({ className: '#32770', title: 'Setup', ownerWindowHandle: 20010 }, [
-      { controlType: 'Text', name },
-      { controlType: 'Button', automationId: 'CommandButton_6', name: 'Yes' },
-      { controlType: 'Button', automationId: 'CommandButton_7', name: 'No' },
-    ]);
-    assert.equal(exit.kind, 'confirm_exit');
-    assert.equal(exit.requiresHumanHandoff, true);
-    assert.equal(exit.recommendedControls.confirmButtonId, null);
-  }
-
   // 1j. confirm_overwrite: English "Confirm Save As" with CommandButton_6/7 -> MUST require human handoff, confirmButtonId null
   const overwriteEn = classifyOsDialogWindow(
     { className: '#32770', title: 'Confirm Save As', ownerWindowHandle: 20010, ownerClassName: '#32770' },
@@ -301,17 +293,49 @@ import {
   assert.equal(overwriteZh.recommendedControls.confirmButtonId, null);
   assert.equal(overwriteZh.recommendedControls.cancelButtonId, 'CommandButton_7');
 
-  // 1l. confirm_overwrite: zero-locale structural match (ownerClassName #32770 + CommandButton_6/7)
-  const overwriteStructural = classifyOsDialogWindow(
+  // 1l. A nested Yes/No pair does not prove that No cancels a file operation.
+  const choiceStructural = classifyOsDialogWindow(
     { className: '#32770', title: '', ownerClassName: '#32770', ownerWindowHandle: 20010 },
     [
       { controlType: 'Button', automationId: 'CommandButton_6', name: 'はい' },
       { controlType: 'Button', automationId: 'CommandButton_7', name: 'いいえ' },
     ]
   );
-  assert.equal(overwriteStructural.kind, 'confirm_overwrite');
-  assert.equal(overwriteStructural.requiresHumanHandoff, true);
-  assert.equal(overwriteStructural.recommendedControls.confirmButtonId, null);
+  assert.equal(choiceStructural.kind, 'confirm_choice');
+  assert.equal(choiceStructural.requiresHumanHandoff, true);
+  assert.equal(choiceStructural.recommendedControls.confirmButtonId, null);
+  assert.equal(choiceStructural.recommendedControls.cancelButtonId, null);
+  for (const [body, kind] of [
+    [[], 'confirm_choice'],
+    [['Keep personal settings?'], 'confirm_choice'],
+    [['是否保留个人设置？'], 'confirm_choice'],
+    [['Exit setup?', 'Your changes will be discarded.'], 'confirm_choice'],
+    [['退出并删除数据？'], 'confirm_choice'],
+    [['Do you want to replace it and delete your old settings?'], 'confirm_choice'],
+    [['是否覆盖原有设置并退出？'], 'confirm_choice'],
+    [['file.txt already exists.', 'Keep personal settings?'], 'confirm_choice'],
+    [['Are you sure you want to quit Setup?'], 'confirm_exit'],
+    [['确定要退出安装程序吗？'], 'confirm_exit'],
+  ]) {
+    const win = { className: '#32770', title: 'Setup', dialogMeta: { kind: 'confirm_choice', ownerHwnd: 21 } };
+    const yes = { controlType: 'Button', automationId: '6', name: 'Yes' };
+    const no = { controlType: 'Button', automationId: '7', name: 'No' };
+    const cls = classifyOsDialogWindow(win, [...body.map(name => ({ controlType: 'Text', name })), yes, no]);
+    assert.equal(cls.kind, kind, body.join(' '));
+    assert.equal(cls.recommendedControls.cancelButtonId, null);
+    for (const btn of [yes, no]) {
+      const verdict = classifySaveDialogButton(btn, cls);
+      assert.equal(verdict.requiresHumanHandoff, true);
+      assert.equal(verdict.shouldRegisterArtifact, false);
+    }
+    for (const key of ['Escape', 'Enter']) {
+      const result = classifySaveDialogAction({ action: 'keypress', args: { keys: [key] }, dialogClassification: cls });
+      assert.equal(result.requiresHumanHandoff, true);
+    }
+    const relay = createActiveModalRelay();
+    relay.registerModal({ dialogHandle: 22, dialogKind: kind, ownerWindowHandle: 21, sessionId: 'choice' });
+    assert.equal(relay.getImmediateHandoffModal({ parentDialogHandle: 21, sessionId: 'choice' })?.canonicalKind, kind);
+  }
 
   // 1m. external_protocol: Chinese Chrome/Edge prompts (WeChat / Feishu / DingTalk / Zoom / VS Code)
   for (const title of [

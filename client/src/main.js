@@ -13,6 +13,17 @@ window.__ModuleLoader__.load({
       const primitives = require('@deepseek-ai/dsh-client-ui-primitives/client');
       if (primitives && typeof primitives.__wcuStubProbe === 'undefined') ui = primitives;
     } catch {}
+    function composerTrigger({title, ...props}, status, ...children) {
+      // Keep the trigger mounted when the status changes, including during keyboard navigation.
+      if (status) {
+        props['aria-label'] += ' · ' + status;
+        title += ' · ' + status;
+      }
+      if (typeof ui.Tooltip !== 'function') return h('button', {...props, title}, ...children);
+      // Disabled buttons cannot reliably trigger the host tooltip. Keep their native hint.
+      return h(ui.Tooltip, {label:title, side:'bottom', delayMs:500, portal:true, disabled:Boolean(props['aria-expanded'] || props.disabled)},
+        h('button', props.disabled ? {...props, title} : props, ...children));
+    }
     const NS = 'windowsComputerUse.settings';
     const PLUGIN_VERSION = __WCU_BUILD_PLUGIN_VERSION__;
     const allToolNames = __WCU_BUILD_allToolNames__;
@@ -1212,11 +1223,6 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] dialog.wcu-update-dialog p.wcu-dialog-title{margin:0;font-size:15px;font-weight:600;line-height:1.4;color:var(--wcu-fg)}
       [data-wincu-settings] dialog.wcu-update-dialog p.wcu-dialog-body{margin-top:8px;font-size:13px;line-height:1.6;color:var(--wcu-muted)}
       [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-dialog-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:16px;padding-top:12px;border-top:1px solid var(--wcu-soft-line)}
-      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check{display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:0 2px;font-size:13px;line-height:1.2;color:var(--wcu-fg);cursor:pointer;user-select:none}
-      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check input{width:16px;height:16px;margin:0;accent-color:var(--wcu-accent);cursor:inherit}
-      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check:hover{color:var(--wcu-fg)}
-      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check[data-checked=true]{color:var(--wcu-fg)}
-      [data-wincu-settings] dialog.wcu-update-dialog .wcu-update-auto-check[data-disabled=true]{cursor:not-allowed;opacity:.65}
       [data-wincu-settings] dialog.wcu-update-dialog .wcu-dialog-actions{margin-top:0;margin-left:auto;align-items:center}
       [data-wincu-settings] dialog.wcu-update-dialog .wcu-dialog-actions button{height:32px;min-width:80px;padding:0 13px;font-size:13px;line-height:1;font-weight:500;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--wcu-line-strong)}
       [data-wincu-settings] dialog.wcu-update-dialog p.wcu-update-dialog-error{margin-top:8px;font-size:12px;line-height:1.45;color:var(--wcu-err)}
@@ -2405,6 +2411,9 @@ window.__ModuleLoader__.load({
       .wcu-handoff-actions button[data-danger]{color:var(--wcu-hf-err);border-color:color-mix(in srgb,var(--wcu-hf-err) 45%,transparent)}
       .wcu-handoff-actions button:focus-visible,.wcu-handoff-inline-btn:focus-visible,.wcu-handoff-dock-pill:focus-visible{outline:2px solid var(--wcu-hf-accent);outline-offset:2px}
       .wcu-handoff-inline-btn{height:24px;padding:0 9px;margin-left:6px;border-radius:7px;border:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.35));background:transparent;color:var(--dsw-alias-label-primary,CanvasText);font:500 11.5px/1 inherit;cursor:pointer}
+      .wcu-verify-stop{display:inline-flex;align-items:center;flex-wrap:wrap;gap:2px;max-width:100%;font-size:12px;color:var(--dsw-alias-label-primary,CanvasText);--wcu-hf-accent:var(--dsw-alias-state-business-primary,Highlight)}
+      .wcu-verify-stop button{white-space:nowrap}
+      .wcu-verify-stop button[aria-busy=true]{cursor:progress;opacity:.7}
       .wcu-handoff-inline-btn:hover:enabled{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12))}
       .wcu-handoff-note{margin-top:6px;font-size:11.5px;color:var(--dsw-alias-label-tertiary,#81858c)}
       .wcu-handoff-status{margin-top:6px;font-size:11.5px;line-height:1.45;color:var(--dsw-alias-label-secondary,#61666b)}
@@ -3030,6 +3039,7 @@ window.__ModuleLoader__.load({
       const [copied,setCopied]=React.useState(false);
       const [sendingResume,setSendingResume]=React.useState(false);
       const [localResumeKind,setLocalResumeKind]=React.useState('');
+      const [confirmDisableCurtain,setConfirmDisableCurtain]=React.useState(false);
       const cardRef=React.useRef(null);
       const snap=React.useSyncExternalStore(store.subscribe,store.getSnapshot,store.getSnapshot);
       const active=record??null;
@@ -3038,7 +3048,7 @@ window.__ModuleLoader__.load({
       const inlineTrackId=isInlineSource
         ?(active?.handoffId?String(active.handoffId):(manual?'__manual_resume__'+String(manual.handoffId||''):''))
         :'';
-      React.useEffect(()=>{setLocalResumeKind('');},[active?.handoffId,manual?.handoffId]);
+      React.useEffect(()=>{setLocalResumeKind('');setConfirmDisableCurtain(false);},[active?.handoffId,manual?.handoffId]);
       React.useEffect(()=>{
         if(!inlineTrackId)return undefined;
         const el=cardRef.current;
@@ -3150,11 +3160,12 @@ window.__ModuleLoader__.load({
       const dirtyCount=Array.isArray(active.dirtyEdits)?active.dirtyEdits.length:Number(active.dirtyWindowCount??active.dirtyEditCount??0);
       const run=async op=>{
         const res=await store.submitAction({op,handoffId:active.handoffId,revision:active.revision,source,sessionId:active.sessionId||undefined});
-        if(res?.ok&&(op==='complete'||op==='approve_once')&&res.data?.manualResumeRequired){
+        if(res?.ok&&(op==='complete'||op==='approve_once'||op==='disable_privacy_curtain')&&res.data?.manualResumeRequired){
           const resumePrompt=String(res.data.manualResumePrompt||'').trim()||t('handoffResumePromptText');
           await sendResumeToChat(resumePrompt,res.data.handoff?.handoffId??active.handoffId);
         }
       };
+      const canDisablePrivacyCurtain=active.privacyCurtain!==false&&['desktop_password_field','high_risk_credential_field','password_manager','credential_ui'].includes(String(active.reason||'').trim().toLowerCase());
       const kvSep=t('kvSep');
       const nonFocusBusy=snap.busy&&snap.busyOp!=='focus';
       const activeManualPrompt=String(active.manualResumePrompt||'').trim()||t('handoffResumePromptText');
@@ -3188,7 +3199,12 @@ window.__ModuleLoader__.load({
           h('button',{type:'button',disabled:snap.busy,'data-wincu-handoff-action':'focus',onClick:()=>{void run('focus');}},t(snap.busyOp==='focus'?'handoffBusyFocusing':'handoffBtnFocus')),
           h('button',{type:'button',disabled:nonFocusBusy||sendingResume,'data-primary':true,'data-wincu-handoff-action':'complete',onClick:()=>{void run('complete');}},t(snap.busyOp==='complete'?'handoffBusyCompleting':'handoffBtnComplete')),
           active.allowApproveOnce===true&&h('button',{type:'button',disabled:nonFocusBusy||sendingResume,'data-wincu-handoff-action':'approve_once',onClick:()=>{void run('approve_once');}},t('handoffBtnApproveOnce')),
+          canDisablePrivacyCurtain&&!confirmDisableCurtain&&h('button',{type:'button',disabled:nonFocusBusy||sendingResume,'data-wincu-handoff-action':'disable_privacy_curtain',onClick:()=>{setConfirmDisableCurtain(true);}},t(snap.busyOp==='disable_privacy_curtain'?'handoffBusyDisablingCurtain':'handoffBtnDisablePrivacyCurtain')),
           h('button',{type:'button',disabled:snap.busyOp==='stop','data-danger':true,'data-wincu-handoff-action':'stop',onClick:()=>{void run('stop');}},t(snap.busyOp==='stop'?'handoffBusyStopping':'handoffBtnStop'))),
+        canDisablePrivacyCurtain&&confirmDisableCurtain&&h('div',{className:'wcu-handoff-row','data-wincu-handoff-disable-confirm':true,...inlineConfirmContainerProps(()=>setConfirmDisableCurtain(false))},
+          h('span',null,t('handoffDisableCurtainConfirm')),' ',
+          h('button',{type:'button',className:'wcu-handoff-inline-btn','data-primary':true,'data-wincu-handoff-disable-confirm-yes':true,disabled:nonFocusBusy||sendingResume,onClick:()=>{setConfirmDisableCurtain(false);void run('disable_privacy_curtain');}},t('handoffDisableCurtainYes')),' ',
+          h('button',{type:'button',className:'wcu-handoff-inline-btn','data-wincu-handoff-disable-confirm-no':true,autoFocus:true,onClick:()=>setConfirmDisableCurtain(false)},t('handoffDisableCurtainCancel'))),
         h('div',{className:'wcu-handoff-note'},t(active.allowApproveOnce===true?'handoffApproveOnceNote':'handoffNoReplayNote')),
         snap.error&&snap.error!=='STALE_REVISION'&&(friendlyError
           ?h('div',{className:'wcu-handoff-error-box',role:'status','data-wincu-handoff-error':friendlyError.code,title:friendlyError.code},
@@ -5733,7 +5749,7 @@ window.__ModuleLoader__.load({
     async function restartNow(){
       const {restartVia,restarting}=updateStore.state;
       if(!restartVia||restarting)return;
-      updateStore.set({restarting:true,restartFailed:false});
+      updateStore.set({restarting:true,restartFailed:false,autoUpdateError:null});
       let ok=true;
       try{
         ({ok}=await requestJson(RESTART_ROUTE,{method:'POST',body:{},headers:{'x-wcu-request':'1'},timeoutMs:15000}));
@@ -5745,9 +5761,8 @@ window.__ModuleLoader__.load({
     const quoteActivity=(t,value)=>{const tpl=typeof t==='function'?t('activityQuotedValue'):'';return typeof tpl==='string'&&tpl.includes('{value}')?fill(tpl,{value}):'\u300c'+value+'\u300d';};
     const UPDATE_STALE_MS=6*60*60*1000;
     const updateResultMs=()=>Number.isFinite(globalThis.__wcuUpdateResultMs)?globalThis.__wcuUpdateResultMs:4000;
-    // Shown inside the update progress card and completion dialog when auto-update
-    // is off (or being saved / confirmed by this CTA), so Update stays 1 click.
-    function AutoUpdateGuideRow({t,state,guide,busy=false}){
+    // Offer auto-update only during installation. Completion is for restart or refresh.
+    function AutoUpdateGuideRow({t,state,guide}){
       const canEdit=Boolean(guide?.canEdit&&guide?.onEnable);
       const savedOn=Boolean(guide?.saved);
       const guideState=state.autoUpdateGuide||'idle';
@@ -5761,13 +5776,13 @@ window.__ModuleLoader__.load({
         error&&!saving&&!showConfirmed
           ?h('span',{role:'alert','data-tone':'error','data-wincu-auto-update-error':true},error)
           :h('span',null,t('updateAutoGuide')),
-        h('button',{type:'button',className:'wcu-small wcu-update-auto-btn',disabled:saving||showConfirmed||busy,
+        h('button',{type:'button',className:'wcu-small wcu-update-auto-btn',disabled:saving||showConfirmed,
           'data-wincu-auto-update-saving':saving||undefined,
           'data-wincu-auto-update-enabled':showConfirmed||undefined,
           'data-wincu-enable-auto-update':(!saving&&!showConfirmed)||undefined,
-          onClick:()=>{if(!saving&&!showConfirmed&&!busy)void guide.onEnable();}},label));
+          onClick:()=>{if(!saving&&!showConfirmed)void guide.onEnable();}},label));
     }
-    function UpdateInline({t,autoCheck=true,autoUpdateGuide}){
+    function UpdateInline({t,autoCheck=true}){
       const state=React.useSyncExternalStore(listener=>updateStore.subscribe(listener),()=>updateStore.state);
       // What a check the user asked for found, shown for a moment before the
       // button returns; null when nothing was asked.
@@ -5804,7 +5819,7 @@ window.__ModuleLoader__.load({
         wrap('success',h('span',{title:fill(t('updateDoneTitle'),{version:state.installed})},t('updateDone')),
           state.restartRequired&&small(t(state.restarting?'updateRestartingShort':'updateRestartPending'),{'data-wincu-update-reminder':true,'data-wincu-update-restart':state.restartVia?true:undefined,disabled:state.restarting,onClick:()=>updateStore.set({dialog:true})}),
           !state.restartRequired&&state.refreshRequired&&small(t('updateRefresh'),{'data-wincu-update-refresh':true,disabled:Boolean(state.autoUpdateSaving),onClick:()=>{if(!state.autoUpdateSaving)refreshAfterUpdate();}})),
-        state.dialog?h(UpdateDialog,{t,state,autoUpdateGuide}):null);
+        state.dialog?h(UpdateDialog,{t,state}):null);
       if(state.phase==='failed'){
         const code=state.failure?.code;
         return wrap('error',h('span',null,t(code==='OPERATION_BUSY'?'updateBusy':code==='UPDATE_STATUS_UNKNOWN'?'updateUnconfirmed':'updateFailed')),
@@ -5861,7 +5876,7 @@ window.__ModuleLoader__.load({
       dismissUpdateConfirmation();
       try{window.location.reload();}catch{}
     }
-    function UpdateDialog({t,state,autoUpdateGuide}){
+    function UpdateDialog({t,state}){
       const ref=React.useRef(null),safeButton=React.useRef(null);
       React.useEffect(()=>{
         const node=ref.current;if(!node)return;
@@ -5879,28 +5894,15 @@ window.__ModuleLoader__.load({
         const node=ref.current;
         if(node&&node.open&&!node.contains(document.activeElement))safeButton.current?.focus({preventScroll:true});
       },[kind]);
-      const savingAuto=Boolean(state.autoUpdateSaving);
-      const canEditAuto=Boolean(autoUpdateGuide?.canEdit&&(autoUpdateGuide?.onToggle||autoUpdateGuide?.onEnable));
-      const autoSavedOn=Boolean(autoUpdateGuide?.saved);
-      const guideState=state.autoUpdateGuide||'idle';
-      const autoSaving=guideState==='saving'||Boolean(savingAuto&&!autoSavedOn);
-      const autoConfirmed=guideState==='confirmed'&&autoSavedOn;
-      const showAutoCheckbox=canEditAuto&&(autoSaving||autoConfirmed||!autoSavedOn);
-      const autoChecked=guideState==='saving'?Boolean(state.autoUpdateRequested):autoConfirmed;
-      const autoError=state.autoUpdateError||null;
-      const autoDisabled=autoSaving||savingAuto||Boolean(state.restarting);
-      const toggleAuto=next=>{
-        if(autoDisabled)return;
-        if(typeof autoUpdateGuide?.onToggle==='function')void autoUpdateGuide.onToggle(next);
-        else if(next&&typeof autoUpdateGuide?.onEnable==='function')void autoUpdateGuide.onEnable();
-      };
+      const saving=state.autoUpdateSaving||state.autoUpdateGuide==='saving';
+      const blocked=saving||state.restarting;
       const body=probing||oneClick?t(state.restarting?'updateRestarting':'updateDialogRestart')
         :state.restartRequired?(state.restartFailed?t('updateRestartFailed')+' ':'')+t(state.runtime==='web'?'updateRestartWeb':'updateRestartDesktop')
         :t(state.refreshRequired?'updateDialogRefresh':'updateDialogReady');
       const later=()=>button(t('updateLater'),{key:'later',ref:safeButton,disabled:state.restarting,onClick:dismiss});
       const actions=probing?[later()]:oneClick?[later(),
-          button(t(state.restarting?'updateRestartingShort':'updateRestartNow'),{key:'now','data-wincu-update-restart-now':true,disabled:autoDisabled,onClick:()=>{if(!autoDisabled)void restartNow();}})]
-        :kind==='refresh'?[later(),button(t('updateRefresh'),{key:'refresh',primary:true,'data-wincu-update-dialog-refresh':true,disabled:autoDisabled,onClick:()=>{if(!autoDisabled)refreshAfterUpdate();}})]
+          button(t(state.restarting?'updateRestartingShort':'updateRestartNow'),{key:'now','data-wincu-update-restart-now':true,disabled:blocked,onClick:()=>{if(!blocked)void restartNow();}})]
+        :kind==='refresh'?[later(),button(t('updateRefresh'),{key:'refresh',primary:true,'data-wincu-update-dialog-refresh':true,disabled:blocked,onClick:()=>{if(!blocked)refreshAfterUpdate();}})]
         :[button(t('reportOk'),{key:'ok',ref:safeButton,primary:true,onClick:dismiss})];
       const checkBadge=h('span',{className:'wcu-update-dialog-badge','aria-hidden':true},
         h('svg',{viewBox:'0 0 16 16'},h('path',{d:'M3.5 8.5L6.5 11.5L12.5 5'})));
@@ -5910,16 +5912,9 @@ window.__ModuleLoader__.load({
           h('p',{id:'wcu-update-dialog-title',className:'wcu-dialog-title'},fill(t('updateDoneTitle'),{version:state.installed}))),
         h('p',{id:'wcu-update-dialog-body',className:'wcu-dialog-body',role:kind==='restarting'||kind==='failed'?'status':undefined},body),
         h('div',{className:'wcu-update-dialog-footer'},
-          showAutoCheckbox?h('label',{className:'wcu-update-auto-check','data-wincu-auto-update-guide':true,'data-checked':autoChecked?'true':undefined,'data-disabled':autoDisabled?'true':undefined,title:t('updateAutoGuide')},
-            h('input',{type:'checkbox',checked:autoChecked,disabled:autoDisabled,
-              'data-wincu-auto-update-toggle':true,
-              'data-wincu-auto-update-saving':autoSaving||undefined,
-              'data-wincu-auto-update-enabled':autoConfirmed||undefined,
-              'data-wincu-enable-auto-update':(!autoSaving&&!autoChecked)||undefined,
-              onChange:e=>toggleAuto(Boolean(e.target.checked))}),
-            h('span',null,autoSaving?t('saving'):t('autoUpdate')),!autoSaving&&h('span',{className:'wcu-recommended'},t('extensionRecommended'))):null,
+          saving?h('span',{role:'status','data-wincu-auto-update-saving':true},t('saving')):null,
           h('div',{className:'wcu-dialog-actions'},...actions)),
-        showAutoCheckbox&&autoError&&!autoSaving?h('p',{role:'alert','data-tone':'error',className:'wcu-update-dialog-error','data-wincu-auto-update-error':true},autoError):null);
+        !saving&&state.autoUpdateError?h('p',{role:'alert','data-tone':'error',className:'wcu-update-dialog-error','data-wincu-auto-update-error':true},t('autoUpdate')+' · '+state.autoUpdateError):null);
     }
     function ReportButton({t}){
       const [state,setState]=React.useState({phase:'idle',dialog:null});
@@ -6803,26 +6798,24 @@ window.__ModuleLoader__.load({
       };
       const canEnableAutoUpdate=Boolean(installable&&!disabled&&supportsSetting('updateCheck')&&supportsSetting('autoUpdate'));
       const autoUpdateSaved=Boolean(installable&&saved.updateCheck&&saved.autoUpdate);
-      const toggleAutoUpdate=canEnableAutoUpdate?async(nextEnabled=true)=>{
-        const want=Boolean(nextEnabled);
-        const seq=++autoUpdateGuideSeq;
-        updateStore.set({autoUpdateGuide:'saving',autoUpdateRequested:want,autoUpdateError:null});
-        commit(want?{updateCheck:true,autoUpdate:true}:{autoUpdate:false},{fromGuide:true});
-        const outcome=await flush();
-        if(seq!==autoUpdateGuideSeq)return;
-        const now=scope.getSnapshot().value??{};
-        const isNowOn=now.updateCheck!==false&&now.autoUpdate===true;
-        if(outcome?.ok){
-          updateStore.set({autoUpdateGuide:isNowOn?'confirmed':'idle',autoUpdateError:null});
-        }else{
-          updateStore.set({autoUpdateGuide:!want&&isNowOn?'confirmed':'idle',autoUpdateError:outcome?.error||t('failed')});
-        }
-      }:undefined;
       const autoUpdateGuide={
         canEdit:canEnableAutoUpdate,
         saved:autoUpdateSaved,
-        onEnable:toggleAutoUpdate?()=>toggleAutoUpdate(true):undefined,
-        onToggle:toggleAutoUpdate,
+        onEnable:async()=>{
+          const seq=++autoUpdateGuideSeq;
+          updateStore.set({autoUpdateGuide:'saving',autoUpdateError:null});
+          commit({updateCheck:true,autoUpdate:true},{fromGuide:true});
+          const outcome=await flush();
+          if(seq!==autoUpdateGuideSeq)return;
+          const now=scope.getSnapshot().value??{};
+          const isNowOn=now.updateCheck!==false&&now.autoUpdate===true;
+          // A dismissed dialog must not inherit a late error when reopened.
+          const visible=updateStore.state.phase==='updating'||updateStore.state.dialog;
+          updateStore.set({
+            autoUpdateGuide:outcome?.ok&&isNowOn?'confirmed':'idle',
+            autoUpdateError:outcome?.ok||isNowOn||!visible?null:outcome?.error||t('failed'),
+          });
+        },
       };
       return h(as,{'data-wincu-settings':'true','data-wincu-native':ui.Switch?true:undefined,ref:rootRef,'data-slim':slim||undefined,'data-narrow':narrow||undefined,'data-wide':wide||undefined},h('style',null,css),
         h('header',{className:'wcu-header'},
@@ -6837,7 +6830,7 @@ window.__ModuleLoader__.load({
           // On the Plugins page DSH already shows the name and a description
           // right above this card, so the card shows only its version there.
           h('div',{className:'wcu-title-row'},!onPluginPage&&h('h2',null,t('title')),h('span',{className:'wcu-version','data-wincu-version':true},onPluginPage?fill(t('updateCurrent'),{version:PLUGIN_VERSION}):'v'+PLUGIN_VERSION),
-            h('div',{className:'wcu-title-end'},actionButton({compact:true,'data-wincu-open-palette':true,title:t('cmdPaletteTitle')+' (Ctrl+Shift+K)',onClick:()=>{if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function'){try{window.dispatchEvent(new CustomEvent(OPEN_PALETTE_EVENT));}catch{}}}},t('cmdPaletteTriggerBtn')),h(UpdateInline,{t,autoCheck:view.updateCheck!==false,autoUpdateGuide}),h(ReportButton,{t}),noteCompact&&h('div',{className:'wcu-header-actions','data-compact':true},h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win',target:'_blank',rel:'noopener noreferrer',className:'wcu-project-icon',title:t('projectTitle'),'aria-label':t('projectTitle')},linkIcon('github'),h('span',null,'GitHub')),noteToggle))),
+            h('div',{className:'wcu-title-end'},actionButton({compact:true,'data-wincu-open-palette':true,title:t('cmdPaletteTitle')+' (Ctrl+Shift+K)',onClick:()=>{if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function'){try{window.dispatchEvent(new CustomEvent(OPEN_PALETTE_EVENT));}catch{}}}},t('cmdPaletteTriggerBtn')),h(UpdateInline,{t,autoCheck:view.updateCheck!==false}),h(ReportButton,{t}),noteCompact&&h('div',{className:'wcu-header-actions','data-compact':true},h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win',target:'_blank',rel:'noopener noreferrer',className:'wcu-project-icon',title:t('projectTitle'),'aria-label':t('projectTitle')},linkIcon('github'),h('span',null,'GitHub')),noteToggle))),
           h(UpdateNote,{t,allowReminder:available&&!recording&&view.updateCheck&&!view.autoUpdate,autoUpdateGuide}),
           !writable&&h('p',{className:'wcu-notice',role:'status','data-tone':'error','data-wincu-readonly':true},t(available?'unavailable':'notLoaded')),
           Object.keys(defaults).some(key=>!supportsSetting(key))&&h('p',{className:'wcu-notice',role:'status','data-wincu-settings-restart':true},t('settingsRestartHint'))),
@@ -7540,6 +7533,15 @@ window.__ModuleLoader__.load({
                   :visionResult&&visionResult.every(line=>line.tone==='success')?h('span',{role:'status','data-tone':'success','data-wincu-vision-result':'ready'},t('visionReady')):null,
               visionResult&&!visionInVm&&h('ul',{className:'wcu-check','data-wincu-vision-lines':true},...visionResult.map((line,i)=>h('li',{key:i,'data-check':line.tone,title:line.title||undefined},line.text)))),
             h(VisionSetup,{t})),
+          (supportsSetting('privacyCurtainEnabled')||supportsSetting('allowDshHostControl'))&&h('div',{className:'wcu-fields','data-wincu-safety-overrides':true,style:{marginTop:'12px',paddingTop:'12px',borderTop:'1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2))'}},
+            supportsSetting('privacyCurtainEnabled')&&field(
+              title(t('privacyCurtainEnabled'),'privacyCurtainEnabledHint',{htmlFor:idPrefix+'-privacyCurtainEnabled'}),
+              toggle('privacyCurtainEnabled','privacyCurtainEnabled',false)),
+            supportsSetting('privacyCurtainEnabled')&&view.privacyCurtainEnabled===false&&h('p',{role:'status',className:'wcu-signin-alert','data-tone':'warn','data-wincu-privacy-curtain-off':true},t('privacyCurtainOffWarn')),
+            supportsSetting('allowDshHostControl')&&field(
+              title(t('allowDshHostControl'),'allowDshHostControlHint',{htmlFor:idPrefix+'-allowDshHostControl'}),
+              toggle('allowDshHostControl','allowDshHostControl',false)),
+            supportsSetting('allowDshHostControl')&&view.allowDshHostControl===true&&h('p',{role:'status',className:'wcu-signin-alert','data-tone':'warn','data-wincu-dsh-host-control-on':true},t('allowDshHostControlOnWarn'))),
           h(BuildFolders,{key:buildReset+'-'+buildLocal,t,disabled:desktopDisabled||visionInVm,local:buildLocal,onRules:setHasBuildFolders}))),
         // Standalone opt-in card at the bottom for configuring other AI clients.
         h(OtherHarnessesSetup,{t,narrow,idPrefix}),
@@ -8575,6 +8577,43 @@ window.__ModuleLoader__.load({
         }
         return undefined;
       }
+      function VerificationStop({record,t}){
+        const button=React.useRef(null);
+        const priorFocus=React.useRef(null);
+        React.useLayoutEffect(()=>()=>{
+          const prior=priorFocus.current;
+          if(button.current===document.activeElement&&prior?.isConnected)prior.focus?.({preventScroll:true});
+        },[]);
+        const [visible,show]=React.useState(false);
+        const [error,report]=React.useState('');
+        const [busy,setBusy]=React.useState(false);
+        const sending=React.useRef(false);
+        React.useEffect(()=>{
+          // Ordinary readbacks finish quickly. Avoid flashing an extra control.
+          const timer=setTimeout(()=>show(true),1500);
+          return ()=>clearTimeout(timer);
+        },[]);
+        if(!visible)return null;
+        const {handoffId,sessionId,revision,turn}=record;
+        const stop=async()=>{
+          if(sending.current)return;
+          sending.current=true;setBusy(true);report('');
+          try{
+            const {ok,data}=await requestJson(HANDOFF_ROUTE,{method:'POST',headers:{'x-wcu-request':'1'},timeoutMs:12000,
+              body:{op:'stop_verify',source:'chat_card',handoffId,sessionId,revision,turn}});
+            if(!ok||!data?.applied)report(data?.error==='STALE_REVISION'?'handoffVerifyChanged':'handoffActionFailed');
+            // A response can arrive after a new handoff. Never clear it locally.
+            await handoffClientStore.refresh({force:true});
+          }catch{report('handoffActionFailed');}
+          finally{sending.current=false;setBusy(false);}
+        };
+        return h('span',{className:'wcu-verify-stop'},
+          h('style',null,handoffCss),
+          h('span',{role:'status'},t(error||'handoffVerifyStatus')),
+          h('button',{type:'button',ref:button,className:'wcu-handoff-inline-btn','aria-disabled':busy,
+            onFocus:e=>{priorFocus.current=e.relatedTarget;},'aria-busy':busy,
+            title:t('handoffVerifyStopHint'),'aria-label':t('handoffVerifyStopHint'),onClick:stop},t('handoffVerifyStop')));
+      }
       function ChatControls(props){
         React.useEffect(()=>{
           bumpComposerInboxHostMounts(1);
@@ -8592,19 +8631,10 @@ window.__ModuleLoader__.load({
         const controls=globalSnap.showChatControls&&!composerHidden
           ?h(ComposerToggle,{...props,globalSnap,pendingContextItems})
           :pendingContextItems.length?h(ComposerInboxOnly,{...props,pendingContextItems}):null;
-        const current=handoffSnap.current;
-        if(handoffSnap.state!=='resuming_verify'||current?.state!=='resuming_verify'||!current.handoffId||
-          !props.sessionId||current.sessionId!==props.sessionId)return controls;
-        const tr=typeof props.t==='function'?props.t:t;
-        const stopping=handoffSnap.busyOp==='stop';
-        const stopPrevious=()=>{
-          const latest=handoffClientStore.getSnapshot();
-          if(latest.current!==current||latest.state!=='resuming_verify'||latest.busyOp==='stop')return;
-          void handoffClientStore.submitAction({op:'stop',handoffId:current.handoffId,revision:current.revision,source:'composer_menu',sessionId:props.sessionId});
-        };
-        return h(React.Fragment,null,controls,
-          h('button',{type:'button','data-wincu-handoff-action':'stop','data-danger':true,disabled:stopping,onClick:stopPrevious},tr(stopping?'handoffBusyStopping':'handoffStopPrevious')),
-          handoffSnap.error&&h('span',{role:'alert'},tr('handoffActionFailed')));
+        const record=handoffSnap.state==='resuming_verify'?handoffSnap.current:null;
+        const verifying=record?.handoffId&&Number.isSafeInteger(record.turn)&&record.sessionId&&record.sessionId===props.sessionId;
+        return h(React.Fragment,null,controls,verifying?h(VerificationStop,{
+          key:record.handoffId+':'+record.revision,record,t:props.t||t}):null);
       }
       function ComposerInboxOnly(props){
         const tr=typeof props.t==='function'?props.t:t;
@@ -8933,7 +8963,7 @@ window.__ModuleLoader__.load({
         return h('div',{ref:rootRef,className:'wcu-composer','data-wincu-composer':true},
           h('style',null,composerCss),
           h('div',{className:'wcu-composer-pill','data-active':anyOn?'true':'false'},
-            h('button',{
+            composerTrigger({
               type:'button',
               className:'wcu-composer-toggle',
               'data-wincu-composer-toggle':anyOn?'on':'off',
@@ -8944,7 +8974,8 @@ window.__ModuleLoader__.load({
               title:menuTitle,
               onClick:()=>{setErrorText('');setMenuOpen(open=>!open);},
               onKeyDown:e=>{if(!menuOpen&&(e.key==='ArrowDown'||e.key==='ArrowUp')){e.preventDefault();setErrorText('');setMenuOpen(true);}}
-            },(hasActiveHandoff||isRecording)&&h('span',{className:'wcu-composer-dot','data-state':isRecording?'recording':'handoff','data-wincu-composer-dot':isRecording?'recording':'handoff',title:tr(isRecording?'composerStatusRecording':'composerStatusHandoff'),'aria-hidden':true}),mouseIcon(),h('span',{className:'wcu-composer-label'},labelKey==='composerOn'?'CUWin':tr(labelKey)),
+            },isRecording?tr('composerStatusRecording'):hasActiveHandoff?tr('composerStatusHandoff'):null,
+              (hasActiveHandoff||isRecording)&&h('span',{className:'wcu-composer-dot','data-state':isRecording?'recording':'handoff','data-wincu-composer-dot':isRecording?'recording':'handoff','aria-hidden':true}),mouseIcon(),h('span',{className:'wcu-composer-label'},labelKey==='composerOn'?'CUWin':tr(labelKey)),
               h('svg',{className:'wcu-composer-chevron',viewBox:'0 0 16 16','aria-hidden':true,focusable:false},h('path',{d:'M4 6l4 4 4-4'})))),
           menuOpen&&h('div',{ref:menuRef,className:'wcu-composer-menu',role:'group','aria-label':tr('composerMenuLabel')},
             h('header',{className:'wcu-composer-head'},

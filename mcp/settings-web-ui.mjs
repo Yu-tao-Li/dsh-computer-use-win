@@ -689,6 +689,7 @@ export const SHELL_JS = `(() => {
         cursorIndicatorEnabled: { label: '突出显示鼠标', desc: '在鼠标位置显示蓝色光晕光标，移动轨迹一目了然。' },
         progressOverlayEnabled: { label: '进度浮窗', desc: '在屏幕一角实时显示任务进度和当前操作。锁定后可点击浮窗下方的内容。' },
         physicalEscOnly: { label: '忽略模拟 Esc', desc: '忽略 Windows 标记的模拟 Esc。远程使用前，请先设置并测试其他停止快捷键。' },
+        privacyCurtainEnabled: { label: '密码框保护与隐私幕布', desc: '默认开启。关闭后将持久记住选择，桌面与直连浏览器（CDP/BiDi）不再因密码框自动拦截或开启隐私幕布（浏览器扩展端本地密码保护与 UAC 仍生效）。' },
         stopShortcut: { label: '停止快捷键', desc: '可在 Esc 之外额外录制一组停止快捷键，用于停止前台桌面操作。' },
         indicatorText: { label: '提示条文字', desc: '留空则按当前客户端名称自动显示默认提示文字。' },
         indicatorStopHint: { label: '提示条显示停止键', desc: '在提示条文字尾部附上“按 Esc 停止”提示。' },
@@ -883,6 +884,7 @@ export const SHELL_JS = `(() => {
         cursorIndicatorEnabled: { label: 'Highlight pointer', desc: 'Show a subtle glowing indicator around the automated pointer.' },
         progressOverlayEnabled: { label: 'Progress overlay', desc: 'Show live task progress in a screen corner. Click through the overlay when locked.' },
         physicalEscOnly: { label: 'Ignore injected Esc', desc: 'Ignore Esc events marked as injected by Windows. Before remote use, set and test another stop shortcut.' },
+        privacyCurtainEnabled: { label: 'Password guard & privacy curtain', desc: 'On by default. Turn off (persisted) to stop auto-blocking password fields and raising the privacy curtain on desktop and direct CDP/BiDi browsers (extension-side password guards and Windows UAC remain active).' },
         stopShortcut: { label: 'Stop shortcut', desc: 'Optionally set an extra stop shortcut alongside Esc to stop foreground desktop control.' },
         indicatorText: { label: 'Banner text', desc: 'Leave blank to use the default text for the current client.' },
         indicatorStopHint: { label: 'Show stop key on banner', desc: 'Append the stop key hint to the status banner.' },
@@ -1473,7 +1475,7 @@ export const SHELL_JS = `(() => {
     const capsKeys = ['computerUseEnabled', 'browserEnabled', 'browserVisible'];
     const workKeys = ['desktopTarget', 'toolPreset', 'learningMode', 'preventSleepDuringTasks'];
     const takeoverMainKeys = ['indicatorEnabled', 'cursorIndicatorEnabled', 'progressOverlayEnabled', 'stopShortcut'];
-    const takeoverMoreKeys = ['indicatorText', 'physicalEscOnly', 'indicatorStopHint', 'indicatorPosition', 'progressOverlayOpacity', 'progressOverlayPosition', 'progressOverlayLocked', 'progressLockShortcut'];
+    const takeoverMoreKeys = ['indicatorText', 'physicalEscOnly', 'privacyCurtainEnabled', 'indicatorStopHint', 'indicatorPosition', 'progressOverlayOpacity', 'progressOverlayPosition', 'progressOverlayLocked', 'progressLockShortcut'];
     const placed = new Set([...capsKeys, 'browserAttachUser', ...workKeys, ...takeoverMainKeys, ...takeoverMoreKeys]);
 
     for (const k of capsKeys) {

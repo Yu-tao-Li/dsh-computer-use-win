@@ -578,13 +578,13 @@ export async function budgetOcr(result, maxBytes, { save = spill, compact = fals
     const compactResp = { ...shaped, budget: { ...(maxBytes ? { maxBytes } : {}), steps } };
     if (!maxBytes || bytesOf(compactResp) <= maxBytes) return compactResp;
   } else {
-    if (bytesOf(shaped) > maxBytes && typeof shaped.text === 'string') {
+    shaped.budget = { maxBytes, steps };
+    if (bytesOf(shaped) <= maxBytes) return shaped;
+    if (typeof shaped.text === 'string') {
       const { text, ...rest } = shaped;
       shaped = rest;
       steps.push('noJoinedText');
-    }
-    if (bytesOf({ ...shaped, budget: { maxBytes, steps } }) <= maxBytes) {
-      return { ...shaped, budget: { maxBytes, steps } };
+      if (bytesOf(shaped) <= maxBytes) return shaped;
     }
   }
 

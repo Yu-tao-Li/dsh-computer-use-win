@@ -123,6 +123,7 @@ try {
       'file_save',
       'confirm_overwrite',
       'confirm_exit',
+      'confirm_choice',
       'external_protocol',
       'print_dialog',
     ]);
@@ -369,26 +370,26 @@ try {
         expectedOverwriteId: 'CommandButton_6',
       },
       {
-        label: 'Locale-neutral nested #32770 overwrite dialog (ownerClassName #32770 + 6/7)',
+        label: 'Locale-neutral nested #32770 choice (ownerClassName #32770 + 6/7)',
         win: { className: '#32770', title: '', ownerWindowHandle: 52000, ownerClassName: '#32770' },
         children: [
           { className: 'Button', controlId: 6, name: 'Oui' },
           { className: 'Button', controlId: 7, name: 'Non' },
         ],
-        expectedCancelId: '7',
-        expectedOverwriteId: '6',
+        expectedCancelId: null,
+        expectedKind: 'confirm_choice',
       },
     ];
     for (const tc of overwriteCases) {
       const res = classifyOsDialogWindow(tc.win, tc.children);
-      assert.equal(res.kind, 'confirm_overwrite', `${tc.label}: wrong kind`);
+      assert.equal(res.kind, tc.expectedKind ?? 'confirm_overwrite', `${tc.label}: wrong kind`);
       assert.equal(res.isModal, true, `${tc.label}: must be modal`);
       assert.equal(res.requiresHumanHandoff, true, `${tc.label}: must require human handoff`);
       assert.equal(res.riskLevel, 'high', `${tc.label}: must be high risk`);
       assert.equal(res.recommendedControls.filenameInputId, null);
       assert.equal(res.recommendedControls.confirmButtonId, null, `${tc.label}: MUST NOT recommend auto-confirming overwrite`);
       assert.equal(res.recommendedControls.cancelButtonId, tc.expectedCancelId);
-      assert.equal(res.matchedControls.overwriteConfirmButton.id, tc.expectedOverwriteId);
+      assert.equal(res.matchedControls?.overwriteConfirmButton?.id, tc.expectedOverwriteId);
       summary.dialogCases += 1;
     }
 
@@ -732,6 +733,17 @@ public static class QaWin32DialogHarness {
               checks++;
             } finally {
               DestroyWindow(ovDlg);
+            }
+            IntPtr prompt = CreateWindowEx(0, "#32770", "Setup", WS_POPUP | WS_CAPTION, 60, 60, 320, 160, saveDlg, IntPtr.Zero, hInst, IntPtr.Zero);
+            try {
+              CreateWindowEx(0, "Static", "Keep personal settings?", WS_CHILD, 0, 0, 280, 32, prompt, (IntPtr)101, hInst, IntPtr.Zero);
+              CreateWindowEx(0, "Button", "Yes", WS_CHILD, 120, 90, 70, 24, prompt, (IntPtr)6, hInst, IntPtr.Zero);
+              CreateWindowEx(0, "Button", "No", WS_CHILD, 200, 90, 70, 24, prompt, (IntPtr)7, hInst, IntPtr.Zero);
+              var choice = WindowsComputerUseNative.InspectDialog(prompt);
+              AssertTrue(choice != null && choice.Kind == "confirm_choice" && choice.BlocksOwner, "Setup choice is not an overwrite");
+              checks++;
+            } finally {
+              DestroyWindow(prompt);
               EnableWindow(saveDlg, true);
             }
           } finally {
@@ -774,7 +786,7 @@ Write-Output ("LIVE_32770_INSPECT_OK:" + $passed)
     const match = /LIVE_32770_INSPECT_OK:(\d+)/.exec(out);
     assert.ok(match, `Expected LIVE_32770_INSPECT_OK marker, got:\n${out}`);
     summary.liveWin32InspectDialogChecks = Number(match[1]);
-    assert.equal(summary.liveWin32InspectDialogChecks, 4);
+    assert.equal(summary.liveWin32InspectDialogChecks, 5);
   }
 
   // ==========================================================================

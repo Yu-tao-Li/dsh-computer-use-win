@@ -19,7 +19,7 @@ import {profileLock} from './browser-profile-lock.mjs';
 import {pluginDataRoot} from './data-paths.mjs';
 import {classifyStorageSecurityError} from './acl-hint.mjs';
 import { linuxPath } from './takeover.mjs';
-import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, sanitizePublicDownloadUrl, browserChildEnv as browserEnv } from './policy.mjs';
+import { assertBrowserUrl, assertUpload, canonicalizeBrowserUrl, canonicalFileUrl, isBlockedRuntimeRequestUrl, isPrivacyCurtainEnabled, sanitizePublicDownloadUrl, browserChildEnv as browserEnv } from './policy.mjs';
 // Browser lane: Chromium pages over the Chrome DevTools Protocol (CDP).
 // A page is read as an accessibility outline whose element ids act inside the
 // page itself, so a tab can be read and operated in the background: no desktop
@@ -1258,6 +1258,8 @@ const FALLBACK_APPS = ['chrome', 'edge'];
 // flushing Cookies/LocalStorage (first-run Edge profiles can take ~6-7 s).
 const CLOSE_MS = 3000;
 const SHUTDOWN_CLOSE_MS = 10000;
+const BROWSER_PIPE_START_MS = 20000;
+const KEPT_GUARD_START_MS = 10000;
 // The process id of the server that runs the browser of a kept profile.
 const OWNER_FILE = 'dsh-server-pid';
 const HOST_META_FILE = 'dsh-host-meta.json';
@@ -1837,18 +1839,24 @@ async function hostKeptProfile(configFile) {
   });
 
   try {
-    await sendInternal('Browser.getVersion', {}, undefined, 15000);
+    await sendInternal('Browser.getVersion', {}, undefined, BROWSER_PIPE_START_MS);
     if (siteGuard) {
       await sendInternal('Target.setAutoAttach', {
         autoAttach: true,
         waitForDebuggerOnStart: true,
         flatten: true,
         filter: [{ type: 'page', exclude: false }, { type: 'iframe', exclude: false }, { exclude: true }],
-      }, undefined, 10000);
+      }, undefined, KEPT_GUARD_START_MS);
     }
   } catch (error) {
+    // A timeout or CDP rejection leaves the pipe open. No client owns this
+    // unpublished profile yet. Reap only the child we just spawned.
     if (!settledReady) {
       settledReady = true;
+      cdpPipe.close();
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.kill(); } catch { }
+      }
       writeReady({ error: `BROWSER_LANE_UNAVAILABLE: ${error.message}` });
     }
     shutdownHost();
@@ -11744,6 +11752,8 @@ export class BrowserLane {
       host.once('error', error => { hostExited = error.message; });
       host.unref();
       let ready = null;
+      // Allow the host to finish both handshakes and report its own failure.
+      const readyMs = BROWSER_PIPE_START_MS + (sharedAllowlist || site ? KEPT_GUARD_START_MS : 0) + 5000;
       const started = Date.now();
       try {
         while (!ready) {
@@ -11752,9 +11762,9 @@ export class BrowserLane {
             try { ready = JSON.parse(readFileSync(readyFile, 'utf8')); break; } catch { }
             fail('BROWSER_LANE_UNAVAILABLE', `${executable.name} exited during startup (${hostExited}); if a window of the kept DSH profile (${profile}) is open without DSH, close it and try again`);
           }
-          if (Date.now() - started > 20000) {
+          if (Date.now() - started > readyMs) {
             try { host.kill(); } catch { }
-            fail('BROWSER_LANE_UNAVAILABLE', `${executable.name} did not open its DevTools pipe within 20 s`);
+            fail('BROWSER_LANE_UNAVAILABLE', `${executable.name} did not open its DevTools pipe within ${readyMs / 1000} s`);
           }
           await sleep(50);
         }
@@ -11838,7 +11848,7 @@ export class BrowserLane {
     });
     child.once('error', error => { this.agentChildren.delete(child); processEnd.resolve({ processError: error.code ?? 'spawn error' }); });
     try {
-      browser = await this.connect({ url, cdp: pipeCdp, name: browserLabel, source: 'agent', child, isolated: true, fs: this.inWsl ? 'linux' : 'win32', pidNs: this.pidNs }, 20000);
+      browser = await this.connect({ url, cdp: pipeCdp, name: browserLabel, source: 'agent', child, isolated: true, fs: this.inWsl ? 'linux' : 'win32', pidNs: this.pidNs }, BROWSER_PIPE_START_MS);
       browser.headless = headless;
       browser.tempProfileDir = profile;
       browser.agentSlot = slotKey;
@@ -18607,7 +18617,7 @@ export class BrowserLane {
     // input actions (and preserve its exact error ordering & Tab/Escape handling) while still capturing
     // lightweight metadata when turn-trace recording is active.
     if (bidiTab && !bidiTab.closed && !bidiTab.dialog && !opener) {
-      if (!hasNativeSensitiveGuard) {
+      if (!hasNativeSensitiveGuard && isPrivacyCurtainEnabled(this.env)) {
         if (action === 'set_value' && !address && match && /^\d+$/.test(match[2])) {
           const sharedId = bidiTab.ids?.get(Number(match[2]));
           if (sharedId) {
@@ -21133,7 +21143,7 @@ export class BrowserLane {
               const fgVal = await this.verifyFocusGuard(tab, objectId, { requireFocused: false });
               if (fgVal?.sensitive) valueSensitive = true;
             }
-            if (valueSensitive) {
+            if (valueSensitive && isPrivacyCurtainEnabled(this.env)) {
               this.markSensitiveFocus(tab);
               throw new BrowserActionError('HIGH_RISK_CLASS_A', 'HIGH_RISK_CREDENTIAL_FIELD: sensitive credential, OTP, or payment field requires human input; no text was written', {
                 phase: 'pre_dispatch', dispatch: 'not_sent', outcome: 'rejected', reason: 'high_risk_credential_field',
@@ -21196,7 +21206,7 @@ export class BrowserLane {
                       },
                     );
                   }
-                  if (atomicRes.sensitive) {
+                  if (atomicRes.sensitive && isPrivacyCurtainEnabled(this.env)) {
                     this.markSensitiveFocus(tab);
                     throw new BrowserActionError('HIGH_RISK_CLASS_A', 'HIGH_RISK_CREDENTIAL_FIELD: sensitive credential, OTP, or payment field requires human input; no text was written', {
                       phase: atomicRes.phase || 'post_focus', dispatch: 'not_sent', outcome: 'rejected', reason: 'high_risk_credential_field',
@@ -21220,7 +21230,7 @@ export class BrowserLane {
                     phase: 'post_focus', dispatch: 'not_sent', outcome: 'rejected', suggestedAction: 'reread_page_or_dismiss_focus_trap',
                     backend: this.backendOf(tab), checks: { ...actionChecks, focus: 'fail' }, diagnostics,
                   });
-                } else if (f1.sensitive) {
+                } else if (f1.sensitive && isPrivacyCurtainEnabled(this.env)) {
                   this.markSensitiveFocus(tab);
                   throw new BrowserActionError('HIGH_RISK_CLASS_A', 'HIGH_RISK_CREDENTIAL_FIELD: sensitive credential, OTP, or payment field requires human input; no text was written', {
                     phase: 'post_focus', dispatch: 'not_sent', outcome: 'rejected', reason: 'high_risk_credential_field',
@@ -21301,7 +21311,7 @@ export class BrowserLane {
                       backend: this.backendOf(tab), checks: { ...actionChecks, focus: 'fail' }, diagnostics,
                     });
                   }
-                  if (f2.sensitive) {
+                  if (f2.sensitive && isPrivacyCurtainEnabled(this.env)) {
                     this.markSensitiveFocus(tab);
                     throw new BrowserActionError('HIGH_RISK_CLASS_A', 'HIGH_RISK_CREDENTIAL_FIELD: sensitive credential, OTP, or payment field requires human input; no text was written', {
                       phase: 'pre_insert', dispatch: 'not_sent', outcome: 'rejected', reason: 'high_risk_credential_field',
@@ -21557,7 +21567,7 @@ export class BrowserLane {
           if (field === 'locked') fail('BROWSER_NOT_EDITABLE', `the focused field in tab ${tab.key} is disabled or read-only`);
           if (field !== 'editable') fail('BROWSER_NO_FOCUSED_FIELD', `nothing editable has focus in tab ${tab.key}; click or focus a field first, or use set_value on its id`);
           // P0-5: Block sensitive credential / OTP / payment fields BEFORE typing (Class A handoff).
-          if (sensitiveType) {
+          if (sensitiveType && isPrivacyCurtainEnabled(this.env)) {
             this.markSensitiveFocus(tab);
             throw new BrowserActionError(
               'HIGH_RISK_CLASS_A',
@@ -21709,7 +21719,7 @@ export class BrowserLane {
                 }
               }
             }
-            if (sensitiveKey) {
+            if (sensitiveKey && isPrivacyCurtainEnabled(this.env)) {
               this.markSensitiveFocus(tab);
               throw new BrowserActionError(
                 'HIGH_RISK_CLASS_A',

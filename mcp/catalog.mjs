@@ -743,7 +743,6 @@ export const WAVE6B_TOOL_SCHEMA_PROPS = Object.freeze({
     focusQuery: OBSERVATION_FOCUS_QUERY_PROP,
     readBackIds: BATCH_READ_BACK_IDS_PROP,
     parallel: BATCH_PARALLEL_PROP,
-    unattended: {type:'boolean', description:'One approved batch: PID + HWND, maxWrites, exact targets, expect count:1 around each Button invoke (fallbackClick:false, windowTitleContains + noActiveModal:true).'},
     scopeEnvelope: BATCH_SCOPE_ENVELOPE_PROP,
   }),
   tools: TOOLS_SCHEMA_PROPS,

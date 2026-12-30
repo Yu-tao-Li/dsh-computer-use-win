@@ -3537,19 +3537,6 @@ export function buildQuickTroubleshootSummary(
   return lines.slice(0, 12).map((line) => redactOneLine(line, safeRedact, 220)).join('\n');
 }
 
-// Opt in only behind an authenticated HTTPS reverse proxy. Never authorize fixes.
-export function allowsRemoteDoctorRead(request, allowedOrigin) {
-  if (!allowedOrigin || request?.method !== 'GET') return false;
-  const h = request.headers ?? {};
-  try {
-    const origin = new URL(allowedOrigin);
-    return origin.protocol === 'https:' && origin.origin === allowedOrigin &&
-      h.host === origin.host && h['x-wcu-request'] === '1' &&
-      h['sec-fetch-site'] === 'same-origin' &&
-      (h.origin === undefined || h.origin === origin.origin);
-  } catch { return false; }
-}
-
 export function createDoctorHttpHandler({
   probes = {},
   fixHandlers = {},
@@ -3622,7 +3609,7 @@ export function createDoctorHttpHandler({
       response.end(JSON.stringify(body));
     };
 
-    if (!isTrusted(request) && !allowsRemoteDoctorRead(request, env.WCU_DOCTOR_READ_ORIGIN)) {
+    if (!isTrusted(request)) {
       return sendJson(403, { ok: false, error: 'FORBIDDEN' });
     }
 

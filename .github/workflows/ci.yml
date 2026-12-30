@@ -104,18 +104,18 @@ jobs:
           if-no-files-found: warn
 
   host-integration:
-    name: host-integration (${{ matrix.first }}, ${{ matrix.second }}, ${{ matrix.third }})
+    name: host-integration (${{ matrix.first }}, ${{ matrix.second }}, ${{ matrix.third }}${{ matrix.fourth && format(', {0}', matrix.fourth) || '' }})
     runs-on: windows-latest
     strategy:
       fail-fast: false
       # Run alongside all 16 desktop shards within the observed 20 Windows slots.
-      # Pair the two short legacy suites with the heavier modern hosts.
+      # Keep the two short legacy suites together in the four-host group.
       matrix:
         include:
-          - { first: '0.4.0-rc.1', second: '0.2.2-rc.3', third: '0.1.0-rc.7' }
-          - { first: '0.3.0-rc.5', second: '0.2.2-rc.5', third: '0.1.0-rc.6' }
-          - { first: '0.3.0-rc.4', second: '0.3.0-rc.2', third: '0.2.1-rc.2' }
-          - { first: '0.3.0-rc.3', second: '0.3.0-alpha.1', third: '0.2.2-rc.1' }
+          - { first: '0.4.0-rc.2', second: '0.3.0-rc.4', third: '0.3.0-rc.3' }
+          - { first: '0.3.0-rc.5', second: '0.3.0-alpha.1', third: '0.3.0-rc.2' }
+          - { first: '0.4.0-rc.1', second: '0.2.2-rc.1', third: '0.2.1-rc.2' }
+          - { first: '0.2.2-rc.3', second: '0.2.2-rc.5', third: '0.1.0-rc.7', fourth: '0.1.0-rc.6' }
     env:
       NODE_ENV: test
       WCU_TEST_NO_TAKEOVER: '1'
@@ -150,3 +150,10 @@ jobs:
           host: ${{ matrix.third }}
         env:
           WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.third }}/node_modules
+      - name: Test DSH ${{ matrix.fourth }}
+        if: ${{ !cancelled() && matrix.fourth != '' && steps.deps.outcome == 'success' }}
+        uses: ./.github/actions/test-host
+        with:
+          host: ${{ matrix.fourth }}
+        env:
+          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.fourth }}/node_modules

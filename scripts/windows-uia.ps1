@@ -1246,16 +1246,6 @@ public static class WindowsComputerUseNative {
     public long AddressToolbarHwnd;
   }
 
-  // A wizard can itself be a #32770. IDYES/IDNO only identify the buttons,
-  // never the question. Keep ambiguous, mixed or unreadable prompts guarded.
-  public static string ClassifyNestedPrompt(string title, string body) {
-    var opts = System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant;
-    if (!String.IsNullOrEmpty(body) && body.Length <= 256 &&
-        !System.Text.RegularExpressions.Regex.IsMatch(title + " " + body, @"overwrite|replace|already exists|save as|unsaved|delete|uninstall|discard|覆盖|替换|已存在|另存为|保存|删除|卸载|丢弃", opts) &&
-        System.Text.RegularExpressions.Regex.IsMatch(body.Trim(), @"^(?:(?:are you sure you want to |do you want to )?(?:quit|exit)(?: (?:the )?[\w .-]{1,80})?|(?:确定|确认|是否)(?:要)?退出[^？?。！!\r\n]{0,80})[?？]$", opts)) return "confirm_exit";
-    return "confirm_overwrite";
-  }
-
   public static DialogInspection InspectDialog(IntPtr hwnd) {
     if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return null;
     var cls = new System.Text.StringBuilder(64);
@@ -1269,8 +1259,6 @@ public static class WindowsComputerUseNative {
     bool hasDuiView = false, hasDefView = false, hasFloatSink = false, hasDirectUI = false;
     long edit1148 = 0, edit1001InSink = 0, edit1152 = 0, combo1136 = 0, comboInSink = 0;
     long btn1 = 0, btn2 = 0, btn6 = 0, btn7 = 0, addrToolbar = 0;
-    IntPtr messageLabel = IntPtr.Zero;
-    int messageCount = 0;
     var sinkCombos = new System.Collections.Generic.List<long>();
     var combosWithEdit = new System.Collections.Generic.Dictionary<long, bool>();
     var childCls = new System.Text.StringBuilder(128);
@@ -1281,10 +1269,6 @@ public static class WindowsComputerUseNative {
       if (GetClassName(child, childCls, childCls.Capacity) <= 0) return true;
       string c = childCls.ToString();
       int cid = GetDlgCtrlID(child);
-      if (c == "Static" && GetParent(child) == hwnd && IsWindowVisible(child) && (GetWindowLong(child, -16) & 31) <= 2) {
-        messageCount++;
-        messageLabel = child;
-      }
       if (c == "DUIViewWndClassName") hasDuiView = true;
       else if (c == "SHELLDLL_DefView") hasDefView = true;
       else if (c == "FloatNotifySink") hasFloatSink = true;
@@ -1364,11 +1348,14 @@ public static class WindowsComputerUseNative {
     } else if (hasDefView && (edit1148 != 0 || edit1152 != 0)) {
       info.Kind = "file_legacy";
       info.FileNameEditHwnd = edit1148 != 0 ? edit1148 : edit1152;
-    } else if (ownerIsDialog && !hasDefView && (hasDirectUI || (btn6 != 0 && btn7 != 0))) {
-      var promptTitle = new System.Text.StringBuilder(512);
-      GetWindowText(hwnd, promptTitle, promptTitle.Capacity);
-      string body = messageCount == 1 && btn6 != 0 && btn7 != 0 ? ReadEditText(messageLabel, 258) : null;
-      info.Kind = ClassifyNestedPrompt(promptTitle.ToString(), body);
+    } else if (!hasDefView && ((ownerIsDialog && hasDirectUI) || (btn6 != 0 && btn7 != 0))) {
+      // A nested Yes/No prompt can ask whether to keep user data. IDs alone
+      // do not identify an overwrite or make "No" a safe cancellation.
+      var caption = new System.Text.StringBuilder(128);
+      GetWindowText(hwnd, caption, caption.Capacity);
+      string title = caption.ToString().Trim();
+      info.Kind = title.Equals("Confirm Save As", StringComparison.OrdinalIgnoreCase) || title == "确认另存为"
+        ? "confirm_overwrite" : "confirm_choice";
     } else {
       info.Kind = "modal_dialog";
     }
@@ -6748,6 +6735,63 @@ $script:ImProcessNames = @(
   'qq.exe','qqnt.exe','tim.exe','wxwork.exe','wxworkweb.exe'
 )
 
+$script:LastKnownLiveConfig = @{ file = ''; data = $null }
+
+function Get-LiveConfigBooleanFlag {
+  param([string]$Key)
+  $cfgFile = if (-not [string]::IsNullOrWhiteSpace([string]$env:WCU_CONFIG_FILE)) {
+    [string]$env:WCU_CONFIG_FILE
+  } elseif (-not [string]::IsNullOrWhiteSpace([string]$env:WCU_STANDALONE_SETTINGS_FILE)) {
+    [string]$env:WCU_STANDALONE_SETTINGS_FILE
+  } else {
+    ''
+  }
+  if ([string]::IsNullOrWhiteSpace($cfgFile)) { return $null }
+  if (-not [IO.File]::Exists($cfgFile)) {
+    if ($script:LastKnownLiveConfig.file -eq $cfgFile) { $script:LastKnownLiveConfig = @{ file = ''; data = $null } }
+    return $null
+  }
+  try {
+    # The settings file is small (<2 KB); read fresh on each security check to avoid
+    # same-timestamp + same-length cache collisions (matching Test-PrivacyCurtainActive).
+    $raw = [IO.File]::ReadAllText($cfgFile, [Text.Encoding]::UTF8)
+    $doc = if (-not [string]::IsNullOrWhiteSpace($raw)) { $raw | ConvertFrom-Json -ErrorAction Stop } else { $null }
+    if ($null -ne $doc) {
+      $script:LastKnownLiveConfig = @{ file = $cfgFile; data = $doc }
+      if ($doc.PSObject.Properties[$Key]) {
+        $val = $doc.$Key
+        if ($val -is [bool]) { return $val }
+      }
+    }
+  } catch {
+    # On transient file-sharing lock during atomic replacement, fall back to the last
+    # parsed snapshot for this exact file instead of reverting to spawn-time env vars.
+    if ($script:LastKnownLiveConfig.file -eq $cfgFile -and $null -ne $script:LastKnownLiveConfig.data -and $script:LastKnownLiveConfig.data.PSObject.Properties[$Key]) {
+      $val = $script:LastKnownLiveConfig.data.$Key
+      if ($val -is [bool]) { return $val }
+    }
+  }
+  return $null
+}
+
+function Test-PrivacyCurtainEnabled {
+  $fromFile = Get-LiveConfigBooleanFlag -Key 'privacyCurtainEnabled'
+  if ($fromFile -is [bool]) { return $fromFile }
+  $raw = ([string]$env:WCU_PRIVACY_CURTAIN_ENABLED).Trim().ToLowerInvariant()
+  if ($raw -eq '0' -or $raw -eq 'false') { return $false }
+  if ($raw -eq '1' -or $raw -eq 'true') { return $true }
+  return $true
+}
+
+function Test-AllowDshHostControl {
+  $fromFile = Get-LiveConfigBooleanFlag -Key 'allowDshHostControl'
+  if ($fromFile -is [bool]) { return $fromFile }
+  $raw = ([string]$env:WCU_ALLOW_DSH_HOST_CONTROL).Trim().ToLowerInvariant()
+  if ($raw -eq '1' -or $raw -eq 'true') { return $true }
+  if ($raw -eq '0' -or $raw -eq 'false') { return $false }
+  return $false
+}
+
 function Test-PrivacyCurtainActive {
   $dir = [string]$env:WCU_CONTROL_DIR
   if ([string]::IsNullOrWhiteSpace($dir)) { return $false }
@@ -7507,7 +7551,7 @@ function Test-Win32PasswordHwnd {
       if ([WindowsComputerUseNative].GetMethod('GetClassName') -ne $null) {
         $cls = New-Object System.Text.StringBuilder 128
         [void][WindowsComputerUseNative]::GetClassName($ptr, $cls, $cls.Capacity)
-        if ($cls.ToString() -match '^(Edit|RichEdit\w*|WindowsForms10\.EDIT\..*|WindowsForms10\.RichEdit\w*\..*)$') { return $true }
+        if ($cls.ToString() -match '^(Edit|RichEdit\w*|TEdit|TMemo|ThunderRT6TextBox|WindowsForms10\.EDIT\..*|WindowsForms10\.RichEdit\w*\..*)$') { return $true }
       } else {
         return $true
       }
@@ -7517,7 +7561,7 @@ function Test-Win32PasswordHwnd {
       [WindowsComputerUseNative].GetMethod('GetClassName') -ne $null) {
     $cls2 = New-Object System.Text.StringBuilder 128
     [void][WindowsComputerUseNative]::GetClassName($ptr, $cls2, $cls2.Capacity)
-    if ($cls2.ToString() -match '^(Edit|RichEdit\w*|WindowsForms10\.EDIT\..*|WindowsForms10\.RichEdit\w*\..*)$') {
+    if ($cls2.ToString() -match '^(Edit|RichEdit\w*|TEdit|TMemo|ThunderRT6TextBox|WindowsForms10\.EDIT\..*|WindowsForms10\.RichEdit\w*\..*)$') {
       $reply = [UIntPtr]::Zero
       # EM_GETPASSWORDCHAR (0x00D2): catches runtime UseSystemPasswordChar / PasswordChar masks.
       if ([WindowsComputerUseNative]::SendMessageTimeout($ptr, 0x00D2, [UIntPtr]::Zero, [IntPtr]::Zero, 3, 100, [ref]$reply) -ne [IntPtr]::Zero -and $reply.ToUInt64() -ne 0) {
@@ -7529,23 +7573,96 @@ function Test-Win32PasswordHwnd {
 }
 
 function Test-IsPasswordElement {
-  param([object]$Element, [long]$Hwnd = 0)
-  if ($Hwnd -and (Test-Win32PasswordHwnd $Hwnd)) { return $true }
+  param(
+    [object]$Element,
+    [long]$Hwnd = 0,
+    [object]$TriggerKind = $null
+  )
+  if ($Hwnd -and (Test-Win32PasswordHwnd $Hwnd)) {
+    if ($TriggerKind -is [ref]) { $TriggerKind.Value = 'win32_password_hwnd' }
+    return $true
+  }
   if ($null -eq $Element) { return $false }
-  if (Invoke-Safe { [bool]$Element.Current.IsPassword } $false) { return $true }
+  if (Invoke-Safe { [bool]$Element.Current.IsPassword } $false) {
+    if ($TriggerKind -is [ref]) { $TriggerKind.Value = 'uia_is_password' }
+    return $true
+  }
   $elHwnd = Invoke-Safe { [int64]$Element.Current.NativeWindowHandle } 0
-  if ($elHwnd -and (Test-Win32PasswordHwnd $elHwnd)) { return $true }
+  if ($elHwnd -and (Test-Win32PasswordHwnd $elHwnd)) {
+    if ($TriggerKind -is [ref]) { $TriggerKind.Value = 'win32_password_hwnd' }
+    return $true
+  }
   $ct = Get-ControlTypeName (Invoke-Safe { $Element.Current.ControlType } $null)
   if (-not $ct -or $ct -in @('Edit','Document','Custom','ComboBox','Pane','Text')) {
-    $name = [string](Invoke-Safe { $Element.Current.Name } '')
-    $aid = [string](Invoke-Safe { $Element.Current.AutomationId } '')
-    $help = [string](Invoke-Safe { $Element.Current.HelpText } '')
-    $labeledBy = Invoke-Safe {
+    $targetHwnd = if ($elHwnd -gt 0) { $elHwnd } else { $Hwnd }
+    $win32Cls = ''
+    $isWin32Edit = $false
+    $isWin32Multiline = $false
+    if ($targetHwnd -gt 0 -and ('WindowsComputerUseNative' -as [type]) -and [WindowsComputerUseNative].GetMethod('GetClassName') -ne $null) {
+      $cSb = New-Object System.Text.StringBuilder 128
+      [void][WindowsComputerUseNative]::GetClassName([IntPtr]$targetHwnd, $cSb, $cSb.Capacity)
+      $win32Cls = $cSb.ToString()
+      # Match classic Win32/WinForms/Delphi/VB6 edit & RichEdit HWND proxies (kept symmetric with
+      # Test-Win32PasswordHwnd; generic container classes like wxWindowNR are intentionally excluded;
+      # Win11 RichEditD2DPT uses ControlType=Document and is excluded by $ct -eq 'Document' below).
+      $isWin32Edit = $win32Cls -match '^(Edit|RichEdit\w*|TEdit|TMemo|ThunderRT6TextBox|WindowsForms10\.EDIT\..*|WindowsForms10\.RichEdit\w*\..*)$'
+      if ($isWin32Edit -and [WindowsComputerUseNative].GetMethod('GetWindowLong') -ne $null) {
+        # ES_MULTILINE (0x0004): multiline editors / RichEdit consoles are text buffers, not unmasked password labels.
+        $isWin32Multiline = (([WindowsComputerUseNative]::GetWindowLong([IntPtr]$targetHwnd, -16) -band 0x0004) -ne 0)
+      }
+    }
+    $purePlaceholderRe = '^(?i)(?:(?:enter|input|type)\s+|请输入|输入)?(?:password|passwd|passcode|passphrase|pin|otp|totp|2fa|cvv|cvc|密码|口令|验证码|动态码|安全码)\s*[:：]?$'
+    $strongRe = '(?i)(\b(password|passwd|passcode|passphrase|cvv|cvc|otp|totp|2fa|secret|token|auth\s*code|verification\s*code|pin\s*(?:code|number)|enter\s+pin|windows\s+hello\s+pin)\b|密码|口令|验证码|动态码|安全码|卡号|密钥|私钥|pin码)'
+    $rawName = [string](Invoke-Safe { $Element.Current.Name } '')
+    $nameTrim = $rawName.Trim()
+    $useName = $true
+    if ([string]::IsNullOrWhiteSpace($nameTrim) -or $ct -eq 'Document' -or $isWin32Multiline -or ($rawName -match '[\r\n]') -or $nameTrim.Length -gt 80) {
+      $useName = $false
+    }
+    # Only query GetWindowText / ValuePattern.Value lazily when Current.Name itself would trigger a
+    # keyword match and is not a pure short placeholder label, avoiding redundant UIA/Win32 reads.
+    if ($useName -and ($nameTrim -notmatch $purePlaceholderRe) -and (($nameTrim -match $strongRe) -or ($nameTrim -match '(?i)\bpin\b'))) {
+      # Win32/WinForms HWND UIA proxies mirror WM_GETTEXT (user/app buffer content) into Current.Name.
+      if ($isWin32Edit -and $targetHwnd -gt 0 -and ('WindowsComputerUseNative' -as [type]) -and [WindowsComputerUseNative].GetMethod('GetWindowText') -ne $null) {
+        $wtSb = New-Object System.Text.StringBuilder 256
+        [void][WindowsComputerUseNative]::GetWindowText([IntPtr]$targetHwnd, $wtSb, $wtSb.Capacity)
+        $winText = $wtSb.ToString().Trim()
+        if ($winText.Length -gt 0 -and [string]::Equals($winText, $nameTrim, [System.StringComparison]::Ordinal)) {
+          $useName = $false
+        }
+      }
+      # Also guard controls whose ValuePattern.Value is mirrored verbatim into Current.Name.
+      if ($useName -and ('System.Windows.Automation.ValuePattern' -as [type])) {
+        $vpObj = $null
+        if (Invoke-Safe { $Element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpObj) } $false) {
+          $curVal = [string](Invoke-Safe { $vpObj.Current.Value } '')
+          if ($curVal.Trim().Length -gt 0 -and [string]::Equals($curVal.Trim(), $nameTrim, [System.StringComparison]::Ordinal)) {
+            $useName = $false
+          }
+        }
+      }
+    }
+    $name = if ($useName) { $nameTrim } else { '' }
+    $aidRaw = [string](Invoke-Safe { $Element.Current.AutomationId } '')
+    $aid = if (($aidRaw -notmatch '[\r\n]') -and $aidRaw.Trim().Length -le 120) { $aidRaw.Trim() } else { '' }
+    $helpRaw = [string](Invoke-Safe { $Element.Current.HelpText } '')
+    $help = if (($helpRaw -notmatch '[\r\n]') -and $helpRaw.Trim().Length -le 120) { $helpRaw.Trim() } else { '' }
+    $labeledByRaw = Invoke-Safe {
       $lb = $Element.Current.LabeledBy
       if ($null -ne $lb) { [string]$lb.Current.Name } else { '' }
     } ''
-    $label = "$name $aid $help $labeledBy"
-    if ($label -match '(?i)(\b(password|passwd|passcode|passphrase|cvv|cvc|pin|otp|totp|2fa|secret|token|auth\s*code|verification\s*code)\b|密码|口令|验证码|动态码|安全码|卡号|密钥|私钥)') { return $true }
+    $labeledBy = if (($labeledByRaw -notmatch '[\r\n]') -and $labeledByRaw.Trim().Length -le 120) { $labeledByRaw.Trim() } else { '' }
+    $label = ("$name $aid $help $labeledBy").Trim()
+    if (-not [string]::IsNullOrWhiteSpace($label)) {
+      $pinHit = $false
+      if ($label -match '(?i)\bpin\b') {
+        $pinHit = ($ct -in @('Edit','ComboBox')) -or ($name -match '^(?i)pin\s*[:：]?$') -or ($labeledBy -match '^(?i)(?:enter\s+)?pin\s*[:：]?$')
+      }
+      if (($label -match $strongRe) -or $pinHit) {
+        if ($TriggerKind -is [ref]) { $TriggerKind.Value = 'label_heuristic' }
+        return $true
+      }
+    }
   }
   return $false
 }
@@ -7571,30 +7688,57 @@ function Assert-NotPasswordOrCredentialTarget {
     [object]$FocusedElement = $null
   )
   if ($null -ne $KeySequence -and (Test-IsEscapeOnlyKeys $KeySequence)) { return }
+  $curtainOn = if (Test-Path function:Test-PrivacyCurtainEnabled) {
+    Test-PrivacyCurtainEnabled
+  } else {
+    (([string]$env:WCU_PRIVACY_CURTAIN_ENABLED).Trim().ToLowerInvariant() -notin @('0','false'))
+  }
+  if (-not $curtainOn) { return }
+  $formatDiag = {
+    param([string]$Kind, [object]$ElObj = $null, [long]$H = 0)
+    $parts = @("trigger=$Kind")
+    $ctTok = if ($null -ne $ElObj) { [string](Get-ControlTypeName (Invoke-Safe { $ElObj.Current.ControlType } $null)) } else { '' }
+    if ($ctTok -match '^[A-Za-z0-9_]+$') { $parts += "ct=$ctTok" }
+    $clsTok = ''
+    $effH = if ($H -gt 0) { $H } elseif ($null -ne $ElObj) { Invoke-Safe { [int64]$ElObj.Current.NativeWindowHandle } 0 } else { 0 }
+    if ($effH -gt 0 -and ('WindowsComputerUseNative' -as [type]) -and [WindowsComputerUseNative].GetMethod('GetClassName') -ne $null) {
+      $sb = New-Object System.Text.StringBuilder 64
+      [void][WindowsComputerUseNative]::GetClassName([IntPtr]$effH, $sb, $sb.Capacity)
+      $clsTok = $sb.ToString()
+    } elseif ($null -ne $ElObj) {
+      $clsTok = [string](Invoke-Safe { $ElObj.Current.ClassName } '')
+    }
+    $clsClean = ($clsTok -replace '[^A-Za-z0-9_.:-]', '')
+    if ($clsClean.Length -gt 48) { $clsClean = $clsClean.Substring(0, 48) }
+    if ($clsClean) { $parts += "cls=$clsClean" }
+    return " [$($parts -join ', ')]"
+  }
   $pidVal = $ProcessId
   if ($pidVal -le 0 -and $null -ne $Element) { $pidVal = Invoke-Safe { [int]$Element.Current.ProcessId } 0 }
   if ($pidVal -le 0 -and $Hwnd) { $pidVal = [int](Get-WindowProcessId $Hwnd) }
   if ($pidVal -gt 0 -and (Test-IsCredentialProcess -ProcessId $pidVal)) {
-    throw 'DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: target belongs to a protected Windows security or password manager process; 0 characters were written. Hand off to the user.'
+    throw "DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: target belongs to a protected Windows security or password manager process; 0 characters were written. Hand off to the user.$(& $formatDiag 'credential_process' $Element $Hwnd)"
   }
-  if ($null -ne $Element -and (Test-IsPasswordElement $Element)) {
-    throw 'DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: target control is a password or credential input field; 0 characters were written. Hand off to the user.'
+  $mk = ''
+  if ($null -ne $Element -and (Test-IsPasswordElement -Element $Element -TriggerKind ([ref]$mk))) {
+    throw "DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: target control is a password or credential input field; 0 characters were written. Hand off to the user.$(& $formatDiag ($mk -replace '^$', 'password_element') $Element $Hwnd)"
   }
   if ($Hwnd) {
     if (Test-Win32PasswordHwnd $Hwnd) {
-      throw 'DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: target control is a Win32 password input field; 0 characters were written. Hand off to the user.'
+      throw "DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: target control is a Win32 password input field; 0 characters were written. Hand off to the user.$(& $formatDiag 'win32_password_hwnd' $null $Hwnd)"
     }
     # Only inspect the top-level window's focused child when dispatching focus-based
     # input (type_text / keypress / fallback typing), not element-direct set_value on a sibling control.
     if (($null -eq $Element -or $CheckFocusedElement) -and [WindowsComputerUseNative].GetMethod('FocusedWindow') -ne $null) {
       $focusedHwnd = [WindowsComputerUseNative]::FocusedWindow([IntPtr]$Hwnd).ToInt64()
       if ($focusedHwnd -and (Test-Win32PasswordHwnd $focusedHwnd)) {
-        throw 'DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: focused control in target window is a password input field; 0 characters were written. Hand off to the user.'
+        throw "DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: focused control in target window is a password input field; 0 characters were written. Hand off to the user.$(& $formatDiag 'win32_password_hwnd' $null $focusedHwnd)"
       }
       if ($focusedHwnd -and ('System.Windows.Automation.AutomationElement' -as [type])) {
         $fEl = Invoke-Safe { [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$focusedHwnd) } $null
-        if ($null -ne $fEl -and (Test-IsPasswordElement $fEl)) {
-          throw 'DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: focused control in target window is a password input field; 0 characters were written. Hand off to the user.'
+        $mkF = ''
+        if ($null -ne $fEl -and (Test-IsPasswordElement -Element $fEl -TriggerKind ([ref]$mkF))) {
+          throw "DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: focused control in target window is a password input field; 0 characters were written. Hand off to the user.$(& $formatDiag ($mkF -replace '^$', 'password_element') $fEl $focusedHwnd)"
         }
       }
     }
@@ -7607,10 +7751,11 @@ function Assert-NotPasswordOrCredentialTarget {
       if ($null -ne $focusedEl) {
         $fPid = Invoke-Safe { [int]$focusedEl.Current.ProcessId } 0
         if ($fPid -gt 0 -and (Test-IsCredentialProcess -ProcessId $fPid)) {
-          throw 'DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: focused element belongs to a protected credential process; 0 characters were written. Hand off to the user.'
+          throw "DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: focused element belongs to a protected credential process; 0 characters were written. Hand off to the user.$(& $formatDiag 'credential_process' $focusedEl 0)"
         }
-        if ((-not $pidVal -or $fPid -eq $pidVal) -and (Test-IsPasswordElement $focusedEl)) {
-          throw 'DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: focused control is a password or credential input field; 0 characters were written. Hand off to the user.'
+        $mkFg = ''
+        if ((-not $pidVal -or $fPid -eq $pidVal) -and (Test-IsPasswordElement -Element $focusedEl -TriggerKind ([ref]$mkFg))) {
+          throw "DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: focused control is a password or credential input field; 0 characters were written. Hand off to the user.$(& $formatDiag ($mkFg -replace '^$', 'password_element') $focusedEl 0)"
         }
       }
     } elseif ($targetRoot) {
@@ -7625,8 +7770,9 @@ function Assert-NotPasswordOrCredentialTarget {
           $bgFocusedEl = if ($null -ne $FocusedElement) { $FocusedElement } else { Invoke-Safe { [System.Windows.Automation.AutomationElement]::FocusedElement } $null }
           if ($null -ne $bgFocusedEl) {
             $bgFPid = Invoke-Safe { [int]$bgFocusedEl.Current.ProcessId } 0
-            if ((-not $pidVal -or $bgFPid -eq $pidVal) -and (Test-IsPasswordElement $bgFocusedEl)) {
-              throw 'DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: focused control in background target window is a password or credential input field; 0 characters were written. Hand off to the user.'
+            $mkBg1 = ''
+            if ((-not $pidVal -or $bgFPid -eq $pidVal) -and (Test-IsPasswordElement -Element $bgFocusedEl -TriggerKind ([ref]$mkBg1))) {
+              throw "DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: focused control in background target window is a password or credential input field; 0 characters were written. Hand off to the user.$(& $formatDiag ($mkBg1 -replace '^$', 'password_element') $bgFocusedEl 0)"
             }
           }
         } else {
@@ -7636,15 +7782,17 @@ function Assert-NotPasswordOrCredentialTarget {
               $bgFocusedEl = if ($null -ne $FocusedElement) { $FocusedElement } else { Invoke-Safe { [System.Windows.Automation.AutomationElement]::FocusedElement } $null }
               if ($null -ne $bgFocusedEl) {
                 $bgFPid = Invoke-Safe { [int]$bgFocusedEl.Current.ProcessId } 0
-                if ((-not $pidVal -or $bgFPid -eq $pidVal) -and (Test-IsPasswordElement $bgFocusedEl)) {
-                  throw 'DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: focused control in background target window is a password or credential input field; 0 characters were written. Hand off to the user.'
+                $mkBg2 = ''
+                if ((-not $pidVal -or $bgFPid -eq $pidVal) -and (Test-IsPasswordElement -Element $bgFocusedEl -TriggerKind ([ref]$mkBg2))) {
+                  throw "DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: focused control in background target window is a password or credential input field; 0 characters were written. Hand off to the user.$(& $formatDiag ($mkBg2 -replace '^$', 'password_element') $bgFocusedEl 0)"
                 }
               }
             } else {
               $focusCond = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::HasKeyboardFocusProperty), $true
               $bgFocusedEl = Invoke-Safe { $rootEl.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $focusCond) } $null
-              if ($null -ne $bgFocusedEl -and (Test-IsPasswordElement $bgFocusedEl)) {
-                throw 'DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: focused control in background target window is a password or credential input field; 0 characters were written. Hand off to the user.'
+              $mkBg3 = ''
+              if ($null -ne $bgFocusedEl -and (Test-IsPasswordElement -Element $bgFocusedEl -TriggerKind ([ref]$mkBg3))) {
+                throw "DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: focused control in background target window is a password or credential input field; 0 characters were written. Hand off to the user.$(& $formatDiag ($mkBg3 -replace '^$', 'password_element') $bgFocusedEl 0)"
               }
             }
           }
@@ -9352,30 +9500,15 @@ function Add-ActionMicroProbe {
   if ([string]::IsNullOrWhiteSpace($procName) -and $uwpCorePid -gt 0 -and $procId -gt 0) {
     $procName = Get-ProcessImageBaseName -ProcessId ([int]$procId)
   }
+  # The first focused item in a new menu or dialog is not the control just invoked.
+  if ($focusInPopup -or $newPopupObjs.Count -or $modalBlockedAfter -or $inProcDlgOpened -or $inProcOverlayOpened) {
+    $metaName = if ($null -ne $Baseline -and $null -ne $Baseline.elementMeta) { [string]$Baseline.elementMeta.name } else { '' }
+  }
   if ($metaName.Length -gt 80) {
     $metaName = if (Get-Command Trim-SafeUtf16 -ErrorAction SilentlyContinue) { Trim-SafeUtf16 -Text $metaName -MaxLength 80 -Suffix '...' } else { $c = 80; if ([char]::IsHighSurrogate($metaName[$c - 1])) { $c-- }; $metaName.Substring(0, $c) + '...' }
   }
-  # Distinguish opening Settings UI from actually confirming an uninstall.
-  # Only trust a matching focus transition in the OS Settings process.
-  $settingsNavigation = ''
-  if ($didFocusChange -and $actionName -in @('click','invoke') -and $procName -match '^SystemSettings(\.exe)?$' -and ($inProcDlgOpened -or $inProcOverlayOpened)) {
-    try {
-      $navFocus = [System.Windows.Automation.AutomationElement]::FocusedElement.Current
-      $navImage = [System.Diagnostics.Process]::GetProcessById($tracePid).MainModule.FileName
-      $settingsImage = [IO.Path]::Combine([Environment]::SystemDirectory, '..', 'ImmersiveControlPanel', 'SystemSettings.exe')
-      if ($navFocus.ProcessId -eq $tracePid -and $navImage -eq [IO.Path]::GetFullPath($settingsImage) -and $navFocus.IsEnabled -and -not $navFocus.IsOffscreen) {
-        $prefix = 'SystemSettings_StorageSense_AppSizesList_UninstallButton_'
-        if ($inProcDlgOpened -and $navFocus.AutomationId -ceq ($prefix + 'UninstallButton') -and $navFocus.ControlType -eq [System.Windows.Automation.ControlType]::MenuItem -and $metaAutoId -ceq $navFocus.AutomationId) {
-          $settingsNavigation = 'menu-opened'
-        } elseif ($inProcOverlayOpened -and $navFocus.AutomationId -ceq ($prefix + 'ConfirmButton') -and $navFocus.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $metaAutoId -ceq ($prefix + 'UninstallButton') -and $metaType -eq 'MenuItem') {
-          $settingsNavigation = 'confirmation-opened'
-        }
-      }
-    } catch { $settingsNavigation = '' }
-  }
   # Strictly redacted traceMeta: metadata only, NEVER includes typed/set input values.
   $traceMeta = [ordered]@{
-    settingsNavigation = $settingsNavigation
     processName = $procName
     windowClass = $winClass
     automationId = $metaAutoId
@@ -9394,13 +9527,25 @@ function Add-ActionMicroProbe {
 function Assert-InputProcess {
   param([int]$ProcessId)
   if ($ProcessId -le 0) { throw 'INPUT_TARGET_UNAVAILABLE: the target process could not be identified.' }
+  $allowDshHost = if (Test-Path function:Test-AllowDshHostControl) {
+    Test-AllowDshHostControl
+  } else {
+    (([string]$env:WCU_ALLOW_DSH_HOST_CONTROL).Trim().ToLowerInvariant() -in @('1','true'))
+  }
+  $curtainOn = if (Test-Path function:Test-PrivacyCurtainEnabled) {
+    Test-PrivacyCurtainEnabled
+  } else {
+    (([string]$env:WCU_PRIVACY_CURTAIN_ENABLED).Trim().ToLowerInvariant() -notin @('0','false'))
+  }
+  if ($ProcessId -eq $PID -or ($script:TakeoverProcessId -gt 0 -and $ProcessId -eq $script:TakeoverProcessId)) {
+    throw 'HOST_INPUT_DENIED: desktop input cannot target the computer-use helper.'
+  }
   $hostProcess=0
   [void][int]::TryParse([string]$env:WCU_HOST_PID,[ref]$hostProcess)
-  if ($ProcessId -eq $PID -or ($hostProcess -gt 0 -and $ProcessId -eq $hostProcess) -or
-      ($script:TakeoverProcessId -gt 0 -and $ProcessId -eq $script:TakeoverProcessId)) {
-    throw 'HOST_INPUT_DENIED: desktop input cannot target the DSH host or computer-use helper.'
+  if (-not $allowDshHost -and $hostProcess -gt 0 -and $ProcessId -eq $hostProcess) {
+    throw 'HOST_INPUT_DENIED: desktop input cannot target the DSH host (blocked by default even under Full Access; perform DSH actions manually, or enable "Allow controlling the DSH host UI" in Settings -> Computer Use -> Advanced).'
   }
-  $checkImage = [bool]$env:WCU_HOST_EXECUTABLE
+  $checkImage = (-not $allowDshHost) -and [bool]$env:WCU_HOST_EXECUTABLE
   # Other CUWin instances must also leave the native permission dialog to the user.
   $pickerGuard = $null
   if ([Threading.Mutex]::TryOpenExisting(('Local\CUWinBuildPicker-' + $ProcessId), [ref]$pickerGuard)) {
@@ -9409,12 +9554,12 @@ function Assert-InputProcess {
   }
   $target = [WindowsComputerUseNative]::ReadInputProcess([uint32]$ProcessId, $true)
   if ($target.Gone) { throw 'INPUT_TARGET_UNAVAILABLE: the target process has exited. No input was sent.' }
-  if ($target.ImagePath -and (Test-Path function:Test-IsCredentialProcess) -and (Test-IsCredentialProcess -ImagePath $target.ImagePath)) {
-    throw 'DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: target belongs to a protected Windows security or password manager process; 0 characters were written. Hand off to the user.'
+  if ($curtainOn -and $target.ImagePath -and (Test-Path function:Test-IsCredentialProcess) -and (Test-IsCredentialProcess -ImagePath $target.ImagePath)) {
+    throw 'DESKTOP_PASSWORD_FIELD_BLOCKED [HIGH_RISK_CLASS_A]: target belongs to a protected Windows security or password manager process; 0 characters were written. Hand off to the user. [trigger=credential_process]'
   }
   if ($checkImage -and $target.ImagePath -and
       [string]::Equals([IO.Path]::GetFullPath($target.ImagePath),[IO.Path]::GetFullPath($env:WCU_HOST_EXECUTABLE),[StringComparison]::OrdinalIgnoreCase)) {
-    throw 'HOST_INPUT_DENIED: desktop input cannot target a DSH host executable window.'
+    throw 'HOST_INPUT_DENIED: desktop input cannot target a DSH host executable window (blocked by default even under Full Access; perform DSH actions manually, or enable "Allow controlling the DSH host UI" in Settings -> Computer Use -> Advanced).'
   }
   $currentIntegrity = [WindowsComputerUseNative]::ReadCurrentIntegrity()
   if ($null -ne $target.Integrity -and $null -ne $currentIntegrity -and $target.Integrity -gt $currentIntegrity) {
@@ -14079,7 +14224,7 @@ function Assert-ElementPoint {
       return
     }
   }
-  throw 'ELEMENT_POINT_COVERED: the point belongs to another element; no click was sent.'
+  throw 'ELEMENT_POINT_COVERED: the point belongs to another element; no click was sent. Check the current window and refresh the UI tree. For a text label, look for its clickable row or button and verify the target before acting.'
 }
 
 function Confirm-ElementPoint {
@@ -17904,7 +18049,7 @@ function Resolve-NativeDialogControls {
     $c = & $registerControl $dlg.FileTypeComboHwnd $null -IncludeState
     if ($null -ne $c -and $c.automationId -ne 'FileNameControlHost') { $controls['fileTypeCombo'] = $c }
   }
-  # 3. Overwrite confirmation buttons (CommandButton_6/7 or Win32 ID=6/7).
+  # 3. Yes/No controls identify buttons, not their consequences.
   if ($dlg.YesButtonHwnd) {
     $c = & $registerControl $dlg.YesButtonHwnd $null
     if ($null -ne $c) { $controls['yesButton'] = $c }
@@ -17946,9 +18091,9 @@ function Resolve-NativeDialogControls {
   if ($dlg.Kind -in @('file_open','file_save','file_legacy') -and $controls.Contains('fileNameInput') -and $controls.Contains('confirmButton')) {
     $out['recommendedFlow'] = 'Use set_value on nativeDialog.controls.fileNameInput with a full absolute path, then invoke nativeDialog.controls.confirmButton.'
   } elseif ($dlg.Kind -eq 'confirm_overwrite') {
-    $out['recommendedFlow'] = 'Yes/no confirmation. Read the exact question before acting: it may ask to keep settings or overwrite a file. Do not infer intent from the button labels.'
-  } elseif ($dlg.Kind -eq 'confirm_exit') {
-    $out['recommendedFlow'] = 'Exit confirmation detected. Check unsaved work and hand off to the user before confirming.'
+    $out['recommendedFlow'] = 'Ask the user to confirm file replacement. Do not confirm automatically.'
+  } elseif ($dlg.Kind -eq 'confirm_choice') {
+    $out['recommendedFlow'] = 'Read the question in this dialog. Let the user decide. Neither Yes nor No is a safe default.'
   }
   return $out
 }
@@ -21559,6 +21704,7 @@ function Invoke-LaunchApp {
     $hostPidVal = [uint32]0
     [void][uint32]::TryParse([string]$env:WCU_HOST_PID, [ref]$hostPidVal)
     $tkPidVal = [uint32]([Math]::Max(0, [int]$script:TakeoverProcessId))
+    $allowDshLaunch = (Test-Path function:Test-AllowDshHostControl) -and (Test-AllowDshHostControl)
     foreach ($h in $Handles) {
       $hv = $h.ToInt64()
       if ($BeforeSet.ContainsKey($hv)) { continue }
@@ -21568,7 +21714,7 @@ function Invoke-LaunchApp {
       if ($hasIsEnabledLaunch -and -not [WindowsComputerUseNative]::IsWindowEnabled($h)) { continue }
       $pidOut = [uint32]0
       [void][WindowsComputerUseNative]::GetWindowThreadProcessId($h, [ref]$pidOut)
-      if (-not $pidOut -or $pidOut -eq $selfPid -or ($hostPidVal -gt 0 -and $pidOut -eq $hostPidVal) -or ($tkPidVal -gt 0 -and $pidOut -eq $tkPidVal)) { continue }
+      if (-not $pidOut -or $pidOut -eq $selfPid -or (-not $allowDshLaunch -and $hostPidVal -gt 0 -and $pidOut -eq $hostPidVal) -or ($tkPidVal -gt 0 -and $pidOut -eq $tkPidVal)) { continue }
       if ($FilterPid -gt 0 -and $pidOut -ne $FilterPid) { continue }
       $winClsLaunch = ''
       if ($hasGetClassLaunch) {
@@ -22441,7 +22587,8 @@ function Invoke-DesktopMicroBatch {
         $mdFromStep = if ($LastStepResult.Contains('blockedByModalDialog') -and $null -ne $LastStepResult['blockedByModalDialog']) { $LastStepResult['blockedByModalDialog'] } else { $LastStepResult['openedDialog'] }
         return @{ stop = $true; reason = 'modal_dialog_opened'; modalDialog = $mdFromStep }
       }
-      if ($LastStepResult.Contains('traceMeta') -and $null -ne $LastStepResult['traceMeta'] -and [bool](Get-Prop $LastStepResult['traceMeta'] 'isPassword' $false)) {
+      $batchCurtainOn = if (Test-Path function:Test-PrivacyCurtainEnabled) { Test-PrivacyCurtainEnabled } else { (([string]$env:WCU_PRIVACY_CURTAIN_ENABLED).Trim().ToLowerInvariant() -notin @('0','false')) }
+      if ($batchCurtainOn -and $LastStepResult.Contains('traceMeta') -and $null -ne $LastStepResult['traceMeta'] -and [bool](Get-Prop $LastStepResult['traceMeta'] 'isPassword' $false)) {
         return @{ stop = $true; reason = 'password_focus_blocked' }
       }
     }
@@ -22468,13 +22615,14 @@ function Invoke-DesktopMicroBatch {
       }
     }
     # 4. Password focus guard (Win32 HWND & UIA FocusedElement)
-    if ($hasFocusedWin -and (Test-Path function:Test-Win32PasswordHwnd)) {
+    $fenceCurtainOn = if (Test-Path function:Test-PrivacyCurtainEnabled) { Test-PrivacyCurtainEnabled } else { (([string]$env:WCU_PRIVACY_CURTAIN_ENABLED).Trim().ToLowerInvariant() -notin @('0','false')) }
+    if ($fenceCurtainOn -and $hasFocusedWin -and (Test-Path function:Test-Win32PasswordHwnd)) {
       $focHwnd = [WindowsComputerUseNative]::FocusedWindow([IntPtr]$batchHwnd).ToInt64()
       if ($focHwnd -gt 0 -and (Test-Win32PasswordHwnd $focHwnd)) {
         return @{ stop = $true; reason = 'password_focus_blocked' }
       }
     }
-    if (('System.Windows.Automation.AutomationElement' -as [type]) -and (Test-Path function:Test-IsPasswordElement)) {
+    if ($fenceCurtainOn -and ('System.Windows.Automation.AutomationElement' -as [type]) -and (Test-Path function:Test-IsPasswordElement)) {
       $focEl = Invoke-Safe { [System.Windows.Automation.AutomationElement]::FocusedElement } $null
       if ($null -ne $focEl) {
         $fPid = Invoke-Safe { [int]$focEl.Current.ProcessId } 0

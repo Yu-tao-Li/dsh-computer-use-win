@@ -1,4 +1,4 @@
-### 简体中文 · [English](#english)
+### <a name="zh-top"></a>简体中文 · [English](#en-top)
 
 <div align="center">
   <img src="assets/market/icon-180.png" alt="Computer Use Win logo" width="84" height="84">
@@ -64,7 +64,7 @@
   <img alt="使用流程图。第 1 步：右键托盘图标打开 DSH 终端运行安装命令，退出并重开 DSH Desktop。推荐安装 Edge 或 Chrome 配套浏览器扩展，没有已连上的本地浏览器时自动改用 DSH 专用浏览器。第 2 步：在对话里布置任务，实时查看任务清单，结束后查看步骤汇总和截图。第 3 步：网页优先在已连上的本地浏览器操作，未连上时改用蓝框 DSH 专用浏览器，不动鼠标不抢前台。桌面程序优先后台执行，需借用键鼠时边缘发亮并显示提示条与 DSH 光标，按 Esc 立即停止。思考与操作浮窗实时展示进度且鼠标穿透。下方展示了观察、定位、执行、确认四步循环。" src="assets/diagrams/how-it-works-zh-light.png">
 </picture>
 
-**目录**：[1 快速开始](#1-快速开始)（[其他 AI 客户端](#13-在其他-ai-客户端多-harness中使用)）· [2 界面预览](#2-界面预览) · [3 核心能力](#3-核心能力一览) · [4 工作原理](#4-工作原理) · [5 常用设置](#5-常用设置) · [6 典型用法](#6-典型用法) · [7 工具与浏览器](#7-工具与浏览器) · [8 常见问题与隐私](#8-常见问题与隐私) · [9 文档与开发](#9-文档与开发) · [English](#english)
+**目录**：[1 快速开始](#1-快速开始)（[其他 AI 客户端](#13-在其他-ai-客户端多-harness中使用)）· [2 界面预览](#2-界面预览) · [3 核心能力](#3-核心能力一览) · [4 工作原理](#4-工作原理) · [5 常用设置](#5-常用设置) · [6 典型用法](#6-典型用法) · [7 工具与浏览器](#7-工具与浏览器) · [8 常见问题与隐私](#8-常见问题与隐私) · [9 文档与开发](#9-文档与开发) · [English](#en-top)
 
 ### 1. 快速开始
 
@@ -88,7 +88,7 @@
 
 #### 1.2 升级
 
-- **设置页更新**：有新版本时点击设置页标题栏中性样式的 **更新** 按钮（带蓝色箭头图标提示）一键开始安装（官方源不可达时自动切换国内镜像），安装完成后在重启提示弹窗中点 **立即重启**；也可在更新进度区、完成重启弹窗或 **更新** 卡片中开启 **自动更新**。
+- **设置页更新**：在 **设置 → 电脑操控** 的标题栏点击 **更新**。安装完成后，选择 **立即重启** 或 **稍后再说**。如需自动更新，可在安装过程中点击 **开启自动更新**，也可以随时在 **更新** 卡片中设置。
 - **终端升级**：重新运行 1.1 的 `add` 命令后从托盘退出重开。跨盘迁移数据见[插件数据目录](docs/computer-use-settings.md#插件数据目录)。
 
 #### 1.3 在其他 AI 客户端（多 Harness）中使用
@@ -234,15 +234,16 @@ wcu-settings check-update
 | **工作方式与工具** | 桌面模式（少打扰）· 工具加载（全部） | 桌面模式支持少打扰 / 前台操作 / 虚拟机（Hyper-V、WSB、VirtualBox 7.2+、WinRM）；工具加载支持全部 / 常用 / 按需加载 / 自定义 |
 | **网页与浏览器** | 浏览器连接扩展 `0.2.1`（开，推荐）· 远程调试连接（关）· 显示专用浏览器窗口（开）· 保留登录（关） | 分别为 Edge / Chrome / Firefox 提供扩展连接引导（含非默认目录官方 Firefox 检测 `#246`/`#247`）；**DSH 专用浏览器**支持 Chrome / Edge / Firefox（实验）/ Chrome++ 等自定义路径及指定网站登录隔离 |
 | **接管提示与停止** | 边缘与提示条 / 鼠标高亮 / 缩小窗口 / 进度浮窗（均开）· 任务期间防止睡眠（关） | 支持预览、调整浮窗、锁定浮窗、自定义停止快捷键、原文 / AI 摘要与任务期间防止睡眠（仅阻止系统睡眠，允许息屏） |
-| **更新与高级** | 自动检查更新（开）· 自动更新（关）· 可信构建目录 · 本机识别图标（关）· 操作经验 · 查看经验与工作流 · 配置其他 AI 客户端 | 检查 npm 更新、标题栏一键更新与完成重启弹窗（可顺手开启自动更新）；管理会话级**可信构建目录**（`#240`/`#245`）、按需配置 OmniParser、管理工作流/配方/操作经验，以及按需通过可搜索 A–Z 选择器接入 多款 MCP 客户端（`#230`） |
+| **更新与高级** | 自动检查更新（开）· 自动更新（关）· 可信构建目录 · 本机识别图标（关）· 操作经验 · 查看经验与工作流 · 配置其他 AI 客户端 | 检查 npm 更新、在标题栏一键安装并选择重启时间；管理会话级**可信构建目录**（`#240`/`#245`）、按需配置 OmniParser、管理工作流/配方/操作经验，以及按需通过可搜索 A–Z 选择器接入 多款 MCP 客户端（`#230`） |
 
 #### 5.2 急停、人工交接与安全限制
 
 - **随时急停**：键鼠接管期间按 `Esc` 立即中止；默认启用**物理角落急停**（光标停靠屏幕左上角 500 ms 阻断前台物理键鼠输入，移出自动恢复）。
 - **忽略模拟 Esc**（`physicalEscOnly`，默认关闭）：在接管设置的“更多选项”中开启后，Windows 标记为模拟输入的 Esc 不再触发急停。部分远程桌面也会使用这类输入，请先设置并测试其他停止快捷键。
 - **人工交接与隐私幕布**：登录、扫码或验证码等待不触发 90 秒工具超时，期间暂停截屏与页面读取；手动完成后点击 **我已完成，继续** 或运行 `/wincu resume`，经只读核对后恢复写入。
-- **完全权限（Full Access）下仍生效的安全限制**（详见官网[安全模型](https://computeruse.win/zh/security/)与[安全说明](docs/wiki/safety.md)）：
-  - **密码/OTP 人工盲接管**：网页与桌面密码框、验证码框在派发前直接拦截并转交人工；
+- **完全权限（Full Access）下仍默认生效的安全限制**（详见官网[安全模型](https://computeruse.win/zh/security/)与[安全说明](docs/wiki/safety.md)）：
+  - **密码/OTP 人工盲接管与隐私幕布**：网页与桌面密码框、验证码框默认在派发前直接拦截并转交人工；若需在可控环境关闭或遇冷门软件误判，可在 **设置 → 电脑操控 → 高级 → 密码框保护与隐私幕布**（或密码类隐私幕布弹窗上的 **关闭隐私幕布**）为桌面与直连浏览器（CDP/BiDi）持久关闭，随时可重新开启（已登录日常浏览器的扩展端本地密码保护、读取脱敏与 UAC 仍生效）；
+  - **DSH 宿主自身保护**：DSH 本地 Web 地址与宿主窗口默认硬拒绝（Full Access 与普通审批均不豁免）；在 DSH 宿主模式下若需调试验收 DSH 自身界面，可在 **设置 → 电脑操控 → 高级 → 允许操作 DSH 自身界面** 手动持久开启；
   - **桌面高危 `hardGate`**：拒绝 `Ctrl+Alt+Delete` 与 NTFS ADS 启动；对下载/临时目录可执行程序、管理宿主、`Shift+Delete`、未保存窗口 `Alt+F4` 与破坏性终端命令强制确认；
   - **污点隔离、记忆审批与密钥外流拦截**：CaMeL 跨源/多跳污点、同源机密流向公开页、`batch.scopeEnvelope`、受污染会话写入经验或工作流（`WCU_MEMORY_WRITE_APPROVAL`）、密钥外流及桌面 OCR / 终端粘贴劫持均触发拦截；
   - **浏览器侧确认**：扩展 `0.2.0+` 权限审批、B 类 6 因子确认（含预选复选框提示）与调试栏点击取消后的持久锁不受完全权限豁免。
@@ -335,29 +336,52 @@ wcu-settings check-update
 
 MIT 许可，基于 [cgissing/windows-computer-use](https://github.com/cgissing/windows-computer-use) 衍生；开源项目、社区插件与学术研究致谢见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 
-[官网 computeruse.win](https://computeruse.win) · [插件市场](https://awesome-dsh-plugin.com) · [发布记录](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · [反馈问题](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues) · [返回中文顶部 ↑](#简体中文)
+[官网 computeruse.win](https://computeruse.win) · [插件市场](https://awesome-dsh-plugin.com) · [发布记录](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · [反馈问题](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues) · [返回中文顶部 ↑](#zh-top)
 
 ---
 
-## English
+### <a name="en-top"></a>[简体中文](#zh-top) · English
 
-### AI gets to work. You keep going.
+<div align="center">
+  <img src="assets/market/icon-180.png" alt="Computer Use Win logo" width="84" height="84">
 
-Smooth Windows desktop & browser control — for **DeepSeek Harness**, Antigravity, OpenClaw, and more AI clients.
+  <h1>Computer Use Win</h1>
 
-🌐 **Official Website: [computeruse.win](https://computeruse.win/)** — [Quick Start](https://computeruse.win/start/) · [Integrations](https://computeruse.win/integrations/) · [Online Docs](https://computeruse.win/docs/)
+  <h3>AI gets to work. You keep going.</h3>
 
-🧩 **Browser Connector `0.2.1` (Recommended)**
+  <p>
+    Smooth Windows desktop &amp; browser control — for <b>DeepSeek Harness</b>, Antigravity, OpenClaw, and more AI clients
+  </p>
 
-<p>
-  <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-en-light.png"><img alt="Microsoft Edge Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-edge-en-light.png" width="168" height="44"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-en-light.png"><img alt="Chrome Web Store — Computer Use Win Browser Connector" src="assets/diagrams/store-chrome-en-light.png" width="197" height="44"></picture></a>&nbsp;&nbsp;<a href="https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-en-light.png"><img alt="Firefox Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-firefox-en-light.png" width="179" height="44"></picture></a>
-</p>
+  <p>
+    <a href="https://www.npmjs.com/package/dsh-computer-use-win"><img alt="npm" src="https://img.shields.io/npm/v/dsh-computer-use-win?label=npm&color=blue"></a>
+    <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Yu-tao-Li/dsh-computer-use-win/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+    <img alt="Windows" src="https://img.shields.io/badge/platform-Windows-0078D6">
+    <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-green"></a>
+  </p>
 
-<table>
-  <tr>
-    <td align="center">A <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win"><b>Star ⭐</b></a> keeps the updates coming — it means a lot! <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new"><b>Open an issue</b></a>: <b>you make the wish, I’ll make it happen!</b></td>
-  </tr>
-</table>
+  <p>
+    <a href="#1-quick-start"><b>Quick Start</b></a> ·
+    🌐 <a href="https://computeruse.win/"><b>computeruse.win</b></a> ·
+    <a href="https://computeruse.win/integrations/">Integrations</a> ·
+    <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/wiki#english">Wiki</a> ·
+    <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/releases">Releases</a>
+  </p>
+
+  <p>
+    🧩 <b>Browser Connector <code>0.2.1</code> (Recommended)</b>
+  </p>
+
+  <p>
+    <a href="https://microsoftedge.microsoft.com/addons/detail/jjoeekfcdjepbhjbkfaepdjoaihdnkga?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-edge-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-edge-en-light.png"><img alt="Microsoft Edge Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-edge-en-light.png" width="168" height="44"></picture></a>&nbsp;&nbsp;<a href="https://chromewebstore.google.com/detail/gkkafiaamdmjfffnegnineckhabkbmgp?hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-chrome-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-chrome-en-light.png"><img alt="Chrome Web Store — Computer Use Win Browser Connector" src="assets/diagrams/store-chrome-en-light.png" width="197" height="44"></picture></a>&nbsp;&nbsp;<a href="https://addons.mozilla.org/en-US/firefox/addon/computer-use-win/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/store-firefox-en-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/diagrams/store-firefox-en-light.png"><img alt="Firefox Add-ons — Computer Use Win Browser Connector" src="assets/diagrams/store-firefox-en-light.png" width="179" height="44"></picture></a>
+  </p>
+
+  <table>
+    <tr>
+      <td align="center">A <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win"><b>Star ⭐</b></a> keeps the updates coming — it means a lot! <a href="https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/new"><b>Open an issue</b></a>: <b>you make the wish, I’ll make it happen!</b></td>
+    </tr>
+  </table>
+</div>
 
 <details>
 <summary><b>What’s new in <code>v0.7.3</code></b>: Desktop batch &amp; trusted build folders · HDR tone-mapped capture · tray/QQ/non-default Firefox fixes · extension <code>0.2.1</code> tab status (<a href="CHANGELOG.md">Changelog</a>)</summary>
@@ -369,6 +393,10 @@ Smooth Windows desktop & browser control — for **DeepSeek Harness**, Antigravi
 
 </details>
 
+---
+
+## English
+
 An open-source Windows desktop and browser MCP server for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) and **multiple Windows AI clients** (website: [computeruse.win](https://computeruse.win/)). **Web tasks run in your signed-in Edge, Chrome, or Firefox first, desktop tasks default to Low disruption in the background, and Computer Use Win supports cross-lane Desktop ↔ Browser workflows, human handoffs, and workflow replay.**
 
 **Multiple AI clients · Browser Connector `0.2.1` · Desktop ↔ Browser synergy · Human handoffs · Tiered safety approvals**
@@ -378,7 +406,7 @@ An open-source Windows desktop and browser MCP server for [DeepSeek Harness](htt
   <img alt="How it works. Step 1: right-click the tray icon, open DSH Terminal, run the install command, then quit and reopen DSH Desktop; installing the companion Edge or Chrome browser extension is recommended, falling back to the dedicated DSH browser when no local browser is connected. Step 2: ask in a conversation, watch the live task list, and expand Steps and screenshots in the turn summary afterwards. Step 3: web pages run in your connected browser first or fall back to the blue-framed DSH browser without hijacking your mouse; desktop apps run in the background where possible and show glowing edges, a theme-aware banner and the DSH pointer when input is needed, with Esc stopping the turn immediately; the progress overlay shows live progress while letting clicks pass through. Below is the Look, Locate, Act, Confirm loop." src="assets/diagrams/how-it-works-en-light.png">
 </picture>
 
-**Contents:** [1 Quick start](#1-quick-start) ([Other AI Harnesses](#13-using-with-other-ai-harnesses-22-clients)) · [2 Interface tour](#2-interface-tour) · [3 Capabilities](#3-capabilities-at-a-glance) · [4 How it works](#4-how-it-works) · [5 Key settings](#5-key-settings) · [6 Common workflows](#6-common-workflows) · [7 Tools & browser](#7-tools-and-browser-lane) · [8 FAQ & privacy](#8-faq-and-privacy) · [9 Docs & development](#9-docs-and-development) · [简体中文](#简体中文)
+**Contents:** [1 Quick start](#1-quick-start) ([Other AI Harnesses](#13-using-with-other-ai-harnesses)) · [2 Interface tour](#2-interface-tour) · [3 Capabilities](#3-capabilities-at-a-glance) · [4 How it works](#4-how-it-works) · [5 Key settings](#5-key-settings) · [6 Common workflows](#6-common-workflows) · [7 Tools & browser](#7-tools-and-browser-lane) · [8 FAQ & privacy](#8-faq-and-privacy) · [9 Docs & development](#9-docs-and-development) · [简体中文](#zh-top)
 
 ### 1. Quick start
 
@@ -402,7 +430,7 @@ Requires a Windows PC with DSH Desktop installed (uses built-in Windows PowerShe
 
 #### 1.2 Upgrade
 
-- **Update in Settings:** When a release is available, click the neutral **Update** button (with a blue arrow icon) in the title bar under **Settings → Computer Use** to start installing in one click (falls back to mirrors when the default registry is unreachable), then choose **Restart now** in the completion restart dialog; you can also enable **Auto-update** in the progress card, the completion restart dialog, or the **Updates** card.
+- **Update in Settings:** Go to **Settings → Computer Use** and click **Update** in the title bar. When installation finishes, choose **Restart now** or **Later**. You can enable **Auto-update** during installation or at any time in the **Updates** card.
 - **Terminal upgrade:** Rerun the `add` command from 1.1 and restart DSH from the tray. See [Plugin data folder](docs/computer-use-settings.md#plugin-data-folder) to relocate data.
 
 #### 1.3 Using with Other AI Harnesses
@@ -548,15 +576,16 @@ Changes in **Settings → Computer Use** (or `wcu-settings web --harness <id>`) 
 | **Work mode and tools** | Desktop mode (Low disruption) · Tool loading (All) | Desktop mode: Low disruption / Foreground / Virtual machine (Hyper-V, WSB, VirtualBox 7.2+, WinRM); Tool loading: All / Essentials / On demand / Custom |
 | **Web and browser** | Browser Connector `0.2.1` (On, recommended) · Remote debugging (Off) · Show dedicated browser window (On) · Keep sign-ins (Off) | Separate setup guides for Edge / Chrome / Firefox extensions (including non-default official Firefox detection `#246`/`#247`); **Dedicated DSH browser** supports Chrome / Edge / Firefox (experimental) / Chrome++ custom paths and allowlist sign-ins |
 | **Takeover & stopping** | Edges & banner / Highlight pointer / Shrink DSH / Progress overlay (All on) · Keep PC awake during tasks (Off) | Preview, Adjust overlay, Lock overlay, custom stop shortcut, Source vs. AI summary, and display-friendly Keep PC awake during tasks (`ES_SYSTEM_REQUIRED`) |
-| **Updates & Advanced** | Auto-check for updates (On) · Auto-update (Off) · Trusted build folders · Local icon detection (Off) · Task notes · View notes and workflows · Configure other AI clients | Direct npm update checks, one-click title-bar **Update**, and a completion restart dialog (with an option to enable Auto-update); session-scoped **Trusted build folders** (`#240`/`#245`), optional local OmniParser, workflow/recipe/task-note management, and searchable A–Z multi-client MCP guidance across multiple clients (`#230`) |
+| **Updates & Advanced** | Auto-check for updates (On) · Auto-update (Off) · Trusted build folders · Local icon detection (Off) · Task notes · View notes and workflows · Configure other AI clients | Check npm for updates, install from the title bar, and choose when to restart; session-scoped **Trusted build folders** (`#240`/`#245`), optional local OmniParser, workflow/recipe/task-note management, and searchable A–Z multi-client MCP guidance across multiple clients (`#230`) |
 
 #### 5.2 Stopping, handoffs, and safety restrictions
 
 - **Stop anytime:** Press `Esc` during takeover to halt immediately; **physical corner failsafe** is also enabled by default (parking the cursor in the top-left corner for 500 ms blocks foreground physical input until moved away).
 - **Ignore injected Esc** (`physicalEscOnly`, off by default): When enabled under **More options** in the takeover settings, Esc events marked as injected by Windows no longer trigger a stop. Some remote keyboards send these events, so set and test another stop shortcut before remote use.
 - **Human handoff & Privacy Curtain:** Login, QR, and CAPTCHA waits detach from 90 s timeouts and pause reads/captures; resume via **Done, continue** or `/wincu resume` with read-only re-verification before writing again.
-- **Restrictions active even under Full Access** (see [computeruse.win/security](https://computeruse.win/security/) and [Safety](docs/wiki/safety.md)):
-  - **Password/OTP human takeover** across both browser and desktop;
+- **Restrictions active by default even under Full Access** (see [computeruse.win/security](https://computeruse.win/security/) and [Safety](docs/wiki/safety.md)):
+  - **Password/OTP human takeover & Privacy Curtain:** password and OTP fields across browser and desktop are blocked pre-dispatch by default; users can persistently turn this off for desktop and direct CDP/BiDi browser lanes under **Settings → Computer Use → Advanced → Password guard & privacy curtain** (or via **Disable privacy curtain** on a password-curtain card) and re-enable anytime (browser-extension local password guards, read-side redaction, and Windows UAC remain active);
+  - **DSH host self-protection:** DSH local Web ports and host windows are blocked by default even under Full Access or approvals; in DSH host mode, if you need to automate or verify the DSH UI itself, manually enable **Allow controlling DSH host UI** under **Settings → Computer Use → Advanced** (persisted);
   - **Desktop `hardGate`:** denies `Ctrl+Alt+Delete` and NTFS ADS; requires explicit approval for Downloads/Temp executables, admin shells, `Shift+Delete`, unsaved `Alt+F4`, and destructive terminal commands;
   - **Taint isolation, memory write approval & secret-egress blocking:** CaMeL cross-origin/multi-hop taint, same-origin confidential sinks, `batch.scopeEnvelope`, tainted saves (`WCU_MEMORY_WRITE_APPROVAL`), secret-egress checks, and desktop OCR / terminal pastejacking guards;
   - **Browser-side confirmations:** Extension `0.2.0+` access prompts, Class B 6-factor cards (with pre-checked checkbox warnings), and persistent debugging-bar Cancel lock.
@@ -649,7 +678,7 @@ Pass `browserTab` to use the same tools on web pages. **Routing order:** your co
 
 MIT License. Derived from [cgissing/windows-computer-use](https://github.com/cgissing/windows-computer-use). Acknowledgments for open-source projects, community plugins, and academic research live in [THIRD_PARTY.md](THIRD_PARTY.md).
 
-[Website (computeruse.win)](https://computeruse.win/) · [Plugin Market](https://awesome-dsh-plugin.com) · [Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · [Issues](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues) · [Back to top ↑](#english)
+[Website (computeruse.win)](https://computeruse.win/) · [Plugin Market](https://awesome-dsh-plugin.com) · [Releases](https://github.com/Yu-tao-Li/dsh-computer-use-win/releases) · [Issues](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues) · [Back to top ↑](#en-top)
 
 ---
 
