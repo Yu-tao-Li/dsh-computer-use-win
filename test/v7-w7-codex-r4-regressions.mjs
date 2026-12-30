@@ -1596,9 +1596,9 @@ if (runPart('6')) {
           }
         </script>
         <button id="b-instant" onclick="dl('instant')">Instant</button>
-        <button id="b-instant2" onclick="dl('instant2')">InstantTwo</button>
+        <button type="button" id="b-instant2" onclick="dl('instant2')">InstantTwo</button>
         <button id="b-delayed" onclick="dl('slow')">Delayed</button>
-        <button id="b-timer-only" onclick="setTimeout(() => dl('timer'), 500)">TimerOnly</button>
+        <button type="button" id="b-timer-only" onclick="setTimeout(() => dl('timer'), 500)">TimerOnly</button>
         <button id="b-other" onclick="dl('other')">Other</button>
         <button id="b-nothing" onclick="this.textContent='Nothing'">Nothing</button>
       </body></html>`);
@@ -1626,6 +1626,7 @@ if (runPart('6')) {
       { query: 'Other', match: 'report-slow.txt', expected: false, expectOutcome: 'unconfirmed', expectReason: 'transition_mismatch', expectSeen: 'report-other.txt' },
     ];
     for (const tc of cases) {
+      const priorRequests = dlEvents.length;
       const btnId = await findBrowserId(mcp, tabKey, tc.query);
       const res = await mcp.call('windows_computer_use_click', {
         browserTab: tabKey,
@@ -1637,7 +1638,9 @@ if (runPart('6')) {
       assert.equal(
         payload.v7?.transitionVerified,
         tc.expected,
-        `download_start ${tc.query} transitionVerified mismatch: ${JSON.stringify(payload)}`,
+        `download_start ${tc.query} transitionVerified mismatch: ` +
+        `requests=${JSON.stringify(dlEvents.slice(priorRequests))} ` +
+        `files=${JSON.stringify(readdirSync(dirs.downloadsDir).filter(f => f.startsWith('report-')))} ${JSON.stringify(payload)}`,
       );
       assert.equal(
         payload.v7?.outcome,
