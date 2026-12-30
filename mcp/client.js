@@ -4074,7 +4074,7 @@ window.__ModuleLoader__.load({
     function noticeAudience(){
       try{
         const saved=JSON.parse(localStorage.getItem(AUDIENCE_KEY));
-        if(saved&&/^[0-9a-f]{64}$/.test(saved.digest)&&Number.isFinite(saved.until)){
+        if(saved&&typeof saved.id==='string'&&typeof saved.digest==='string'&&/^[0-9a-f]{64}$/.test(saved.digest)&&Number.isFinite(saved.until)){
           if(saved.until>Date.now())return saved;
           localStorage.removeItem(AUDIENCE_KEY);
         }
@@ -4084,7 +4084,7 @@ window.__ModuleLoader__.load({
     function noticeCommand(input,t,onToast){
       const code=input.trim().toLowerCase();
       const joining=/^cuwin-([a-z0-9][a-z0-9-]{0,47})-[a-f0-9]{32}$/.exec(code);
-      if(!joining&&(!['接收码','notice code'].includes(code)||!noticeAudience()))return null;
+      if(!joining&&(!['接收码','notice code','停用接收码','remove notice code'].includes(code)||!noticeAudience()))return null;
       return {id:'notice-code',kind:'command',badge:t('cmdPaletteBadgeCommand'),
         title:t(joining?'releaseJoin':'releaseLeave'),desc:t(joining?'releaseJoinHint':'releaseLeaveHint'),
         run:async()=>{
@@ -6129,6 +6129,12 @@ window.__ModuleLoader__.load({
       try{localStorage.setItem(ADVISORIES_KEY,JSON.stringify([...seenAdvisories]));}catch{}
       return true;
     }
+    function visibleAdvisory(node,inView){
+      if(!inView||document.hidden||!node.isConnected||!node.getClientRects().length)return false;
+      if(node.checkVisibility&&!node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return false;
+      const rect=node.getBoundingClientRect();
+      return rect.width>0&&rect.height>0&&rect.top<innerHeight&&rect.bottom>0&&rect.left<innerWidth&&rect.right>0;
+    }
     function ReleaseAdvisory({t,item}){
       const ref=React.useRef(null);
       const dismiss=()=>{
@@ -6140,18 +6146,24 @@ window.__ModuleLoader__.load({
         // Keep this presentation across a shortcut recording or tab remount.
         const node=ref.current;
         if(!node)return;
-        let timer,dwell;
-        const visible=()=>{
-          if(document.hidden||!node.isConnected||!node.getClientRects().length)return false;
-          if(node.checkVisibility&&!node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return false;
-          const rect=node.getBoundingClientRect();
-          return rect.top<innerHeight&&rect.bottom>0&&rect.left<innerWidth&&rect.right>0;
-        };
+        let timer,dwell,inView=typeof IntersectionObserver!=='function';
+        const visible=()=>visibleAdvisory(node,inView);
         const watch=()=>{
           clearTimeout(dwell);
-          if(visible())dwell=setTimeout(()=>{if(visible())claimAdvisory(item);},1200);
+          if(visible())dwell=setTimeout(()=>{
+            if(!visible())return;
+            claimAdvisory(item);
+            observer?.disconnect();
+            document.removeEventListener('visibilitychange',watch);
+          },1200);
         };
-        const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(watch):null;
+        // Clipping ancestors can hide the whole notice inside the viewport.
+        // On Chromium, visibility tracking also wakes us when opacity changes.
+        const observer=inView?null:new IntersectionObserver(entries=>{
+          const last=entries[entries.length-1];
+          inView=last.isIntersecting&&last.intersectionRatio>=0.5&&last.isVisible!==false;
+          watch();
+        },{threshold:0.5,trackVisibility:true,delay:150});
         observer?.observe(node);
         document.addEventListener('visibilitychange',watch);
         watch();

@@ -5,14 +5,25 @@ const savedAdvisories=new Map();
 let definition;
 const context={crypto:webcrypto,TextEncoder,window:{__ModuleLoader__:{load:d=>definition=d}},
   localStorage:{getItem:k=>savedAdvisories.get(k),setItem:(k,v)=>savedAdvisories.set(k,v),removeItem:k=>savedAdvisories.delete(k)}};
-vm.runInNewContext(source.replace('return {apply,inject:', 'return {apply,dictionaries,composerTrigger,readReleaseAdvisory,claimAdvisory,advisoryMatches,noticeCommand,inject:'),context);
+vm.runInNewContext(source.replace('return {apply,inject:', 'return {apply,dictionaries,composerTrigger,readReleaseAdvisory,claimAdvisory,advisoryMatches,noticeCommand,visibleAdvisory,inject:'),context);
 const fresh=()=>definition.factory(()=>({}));
 const dict=fresh().dictionaries;
 assert.deepEqual(Object.keys(dict.zh).sort(),Object.keys(dict.en).sort());
 const pkg=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url)));
 // Use the shipped parser and a fresh client for each simulated restart.
 {
-  const {readReleaseAdvisory:parse,claimAdvisory:claim}=fresh();
+  const {readReleaseAdvisory:parse,claimAdvisory:claim,visibleAdvisory:visible}=fresh();
+  Object.assign(context,{document:{hidden:false},innerWidth:900,innerHeight:600});
+  const rect={top:100,bottom:154,left:24,right:584,width:560,height:54};
+  const node={isConnected:true,getClientRects:()=>[rect],getBoundingClientRect:()=>rect};
+  assert.ok(visible(node,true));
+  assert.equal(visible(node,false),false,'Clipped by a parent');
+  context.document.hidden=true;
+  assert.equal(visible(node,true),false);
+  context.document.hidden=false;
+  Object.assign(rect,{bottom:100,right:24,width:0,height:0});
+  assert.equal(visible(node,true),false,'A collapsed pane still has a bounding rect');
+  delete context.document;delete context.innerWidth;delete context.innerHeight;
   if('wcuAdvisory' in pkg){
     const entry=pkg.wcuAdvisory;
     assert.ok(parse(pkg,entry?.minVersion??entry?.maxVersion??pkg.version,Date.parse(entry?.startsAt)),'Invalid release advisory');
@@ -83,8 +94,11 @@ const pkg=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url))
   const receiptKey='dsh-computer-use-win.notice-code.v1';
   const stored=savedAdvisories.get(receiptKey);
   assert.ok(stored&&!stored.includes(code)&&!stored.includes(code.slice(-32)));
+  for(const query of ['接收码','停用接收码','notice code','Remove notice code'])assert.equal(join(query)?.title,dict.en.releaseLeave);
   await join('接收码').run();
   assert.equal(matches(audience),false);
+  savedAdvisories.set(receiptKey,JSON.stringify({...JSON.parse(stored),id:[example.id]}));
+  assert.equal(join('notice code'),null);
   savedAdvisories.set(receiptKey,JSON.stringify({...JSON.parse(stored),until:Date.now()-1}));
   assert.equal(matches(audience),false);
   assert.equal(savedAdvisories.has(receiptKey),false);

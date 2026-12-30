@@ -291,13 +291,14 @@ export function createNpmUpdateHandler({ getProfile, agentsRunning = () => false
       const dir = path.join(root, 'mcp');
       const file = path.join(dir, 'client.js');
       if (!(await lstat(dir)).isDirectory()) return facts;
-      const stat = await lstat(file);
-      if (!stat.isFile() || stat.size < 1 || stat.size > 4 * 1024 * 1024) return facts;
-      const stamp = [stat.ino, stat.size, stat.ctimeMs, stat.mtimeMs].join('/');
+      const identity = stat => [stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].join('/');
+      const stat = await lstat(file, { bigint: true });
+      if (!stat.isFile() || stat.size < 1n || stat.size > 4n * 1024n * 1024n) return facts;
+      const stamp = identity(stat);
       if (cachedClient?.stamp !== stamp) {
-        const digest = await fileDigest(file, { end: stat.size - 1 });
-        const after = await lstat(file);
-        if (!after.isFile() || [after.ino, after.size, after.ctimeMs, after.mtimeMs].join('/') !== stamp) return facts;
+        const digest = await fileDigest(file, { end: Number(stat.size) - 1 });
+        const after = await lstat(file, { bigint: true });
+        if (!after.isFile() || identity(after) !== stamp) return facts;
         cachedClient = { stamp, digest };
       }
       facts.clientSha256 = cachedClient.digest;
