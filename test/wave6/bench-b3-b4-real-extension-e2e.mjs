@@ -1256,13 +1256,34 @@ try {
 
     // Trigger real delayed business DOM insertion (155ms) alongside the 30ms spinner via BrowserLane click (runs settle()).
     const saveBtnId = idOf(spinnerSnap0, /button "Save Record"/);
+    const settle0=lane.settle;
+    const phases=[];
+    lane.settle=async function(...a) {
+      const started=Math.round(performance.now()-tClick0);
+      const result=await settle0.apply(this,a);
+      phases.push({started,finished:Math.round(performance.now()-tClick0), source:a[0].browser?.source,tier:result?.tier,act:a[3]?.action, quietL1:this.hasExtOp(a[0], 'expressions','quietL1'),quietV2:this.hasExtOp(a[0], 'expressions','quietV2')});
+      return result;
+    };
     const tClick0 = performance.now();
     await telemetry.latencies.measure('b3_quiet_v2_delayed_save', () =>
       lane.run('click', { browserTab: spinnerTab.id, elementId: saveBtnId }, {}),
     );
     const clickSettleMs = Math.round(performance.now() - tClick0);
+    lane.settle=settle0;
     opCounter += 1;
     const afterSaveSnap = pageText(await lane.run('snapshot', { browserTab: spinnerTab.id }, {}));
+    console.log('SPINNER first', JSON.stringify({clickSettleMs, phases, first: /Saved OK/.test(afterSaveSnap), at: Math.round(performance.now() - tClick0)}));
+    const pageTimes = async()=>console.log('SPINNER page',await tools.evalPage(`${siteOrigin}/spinner`,'JSON.stringify({elapsed:performance.now()-window.__saveStartedAt,inserted:window.__saveInsertedAt?window.__saveInsertedAt-window.__saveStartedAt:null,visibility:document.visibilityState,got:document.body.innerText.includes("Saved OK")})'));
+    await pageTimes();
+    if (!/Saved OK/.test(afterSaveSnap)) {
+      for (let i = 1; i <= 6; i++) {
+        await sleep(120);
+        const probe = pageText(await lane.run('snapshot', { browserTab: spinnerTab.id }, {}));
+        console.log('SPINNER later', JSON.stringify({i, ok: /Saved OK/.test(probe), at: Math.round(performance.now() - tClick0)}));
+        if (/Saved OK/.test(probe)) break;
+      }
+    }
+    if (!/Saved OK/.test(afterSaveSnap)) await pageTimes();
     assert.match(afterSaveSnap, /Saved OK/, 'QUIET_SCRIPT_V2 settle must wait for real 155ms DOM insertion');
 
     b3Metrics.quietV2 = {

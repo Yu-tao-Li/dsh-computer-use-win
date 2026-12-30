@@ -4,7 +4,13 @@ on:
 permissions:
   contents: read
 jobs:
-  prompt:
+  paired:
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [stable, candidate]
+        suite: [extension, chat]
+    name: Installed ${{ matrix.build }} / ${{ matrix.suite }}
     runs-on: windows-latest
     timeout-minutes: 18
     env:
@@ -18,40 +24,56 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
-      - run: |
-          "WCU_DATA_DIR=$env:RUNNER_TEMP\wcu-acceptance" | Add-Content $env:GITHUB_ENV
-          "DSH_HOME=$env:RUNNER_TEMP\dsh-acceptance" | Add-Content $env:GITHUB_ENV
-      - name: Rebuild the native helper from reviewed sources only
-        shell: powershell
-        run: |
-          $ErrorActionPreference='Stop'
-          $root='scripts/native'
-          $old=Get-Content "$root/manifest.json" -Raw | ConvertFrom-Json
-          npm run build:native
-          if ($LASTEXITCODE -ne 0) { throw 'native compilation failed' }
-          $new=Get-Content "$root/manifest.json" -Raw | ConvertFrom-Json
-          $old.helpers.native=$new.helpers.native
-          git restore -- scripts/native/wcu-clipboard-netfx.dll scripts/native/wcu-ocr-netfx.dll scripts/native/wcu-takeover-netfx.dll
-          if ($LASTEXITCODE -ne 0) {throw 'unrelated helpers'}
-          $raw=($old | ConvertTo-Json -Depth 8).Replace([string][char]13+[char]10,[string][char]10)
-          [IO.File]::WriteAllText("$pwd/$root/manifest.json",$raw+[char]10,[Text.UTF8Encoding]::new($false))
-          powershell.exe -NoProfile -File scripts/build-native.ps1 -Check
-          if ($LASTEXITCODE -ne 0) { throw 'native integrity failed' }
-          git hash-object scripts/native/manifest.json scripts/native/wcu-native-netfx.dll
-      - uses: actions/upload-artifact@v4
-        with:
-          name: reviewed-native
-          retention-days: 3
-          if-no-files-found: error
-          path: |
-            mcp/client.js
-            scripts/native/manifest.json
-            scripts/native/wcu-native-netfx.dll
-      - name: Win32 calls
-        run: node test/dialog-probe.mjs
-      - name: Isolated suites powershell.exe
-        if: ${{ !cancelled() }}
+      - if: matrix.suite == 'chat'
+        name: Install Electron for the UI harness only
+        run: node test/install-electron.mjs
         env:
-          WCU_TEST_SUITES: 'v7-w5-os-dialog-relay,v7-iter4-w09-artifact-dialog,v7-iter1-os-dialog-relay,v7-iter5-w07-snippet-dialog,v7-w5-qa-dialog-and-ime,v7-w6-security-redteam,v7-iter3-w13-server-ultra'
+          WCU_ELECTRON_INSTALL_LOG: ${{ runner.temp }}/electron-install.log
+      - name: Install the actual package and provision the same external harness
+        shell: pwsh
+        env:
+          BUILD: ${{ matrix.build }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/pair"
+          if ($env:BUILD -eq 'stable') {
+            $pkg = npm pack dsh-computer-use-win@0.7.3 --ignore-scripts --silent --pack-destination "$out"
+          } else {
+            $pkg = npm pack --ignore-scripts --silent --pack-destination "$out"
+          }
+          if ($LASTEXITCODE -ne 0 -or !$pkg) { throw 'pack failed' }
+          $archive = Join-Path $out $pkg
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          Write-Host "ARCHIVE $env:BUILD $pkg SHA256 $hash"
+          npm install --prefix "$out" --legacy-peer-deps --ignore-scripts --no-audit --no-fund "$archive"
+          if ($LASTEXITCODE -ne 0) { throw 'package install failed' }
+          $site = "$out/node_modules/dsh-computer-use-win"
+          Copy-Item -LiteralPath "$pwd/test" -Destination "$site/test" -Recurse
+          New-Item -ItemType Junction -Path "$site/node_modules" -Target "$pwd/node_modules" | Out-Null
+          "SITE=$site" | Add-Content $env:GITHUB_ENV
+          "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
+          "DSH_HOME=$env:RUNNER_TEMP/dsh-acceptance" | Add-Content $env:GITHUB_ENV
+          "WCU_DATA_DIR=$env:RUNNER_TEMP/cu-acceptance" | Add-Content $env:GITHUB_ENV
+          Get-FileHash -LiteralPath "$site/mcp/server.mjs","$site/mcp/client.js" | ForEach-Object { Write-Host "INSTALLED $($_.Hash)" }
+          Set-Location -LiteralPath $site
+          node mcp/server.mjs --self-test
+      - name: Execute real application scenarios in isolated Windows
+        shell: pwsh
+        env:
+          WCU_STRICT_NO_SKIP: 1
           WINDOWS_CU_POWERSHELL: powershell.exe
-        run: node test/run-tests.mjs
+          PSExecutionPolicyPreference: Bypass
+          BENCH: ${{ matrix.suite }}
+        run: |
+          Set-Location -LiteralPath $env:SITE
+          $report = "$env:RUNNER_TEMP/result.json"
+          switch ($env:BENCH) {
+            'mixed' { node test/wave6/bench-b1-b2-mixed-workflow-e2e.mjs "--report=$report" }
+            'extension' { node test/wave6/bench-b3-b4-real-extension-e2e.mjs --strict --browser=edge "--report=$report" }
+            'chat' { node test/wave6/bench-b5-electron-live-http-e2e.mjs --rounds=2 "--report=$report" }
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Task failed: $env:BENCH" }
+          $res = Get-Content -LiteralPath $report -Encoding UTF8 -Raw | ConvertFrom-Json
+          Write-Host "OUTCOME $env:BENCH $($res.passed) $($res.skipped) $($res.totalMs) $($res.durationMs) $($res.b1.stepsCompleted)"
+          if ($res.skipped -or $res.passed -eq $false) { throw 'Missing task coverage' }

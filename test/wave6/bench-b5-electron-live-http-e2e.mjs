@@ -607,6 +607,8 @@ async function main() {
   await evaluate(\`window.renderSettings('zh'); window.renderComposer('zh'); void 0;\`);
   await until(\`document.querySelectorAll('[data-wincu-settings] > section').length === 6\`, 'initial-settings-mount');
   await until(\`Boolean(document.querySelector('[data-wincu-composer-toggle]'))\`, 'initial-composer-mount');
+  await until(\`Boolean(document.querySelector('[data-wincu-doctor],[data-wincu-check-details]'))\`, 'initial-doctor-status');
+  await evaluate(\`document.querySelector('[data-wincu-check-details]')?.click(); void 0;\`);
   await until(\`Boolean(document.querySelector('[data-wincu-doctor]'))\`, 'initial-doctor-mount');
 
   // Wait for real live SSE connection to /dsh-computer-use-win/api/handoff/stream from handoffClientStore
@@ -827,6 +829,8 @@ async function main() {
 
       const tProbe = performance.now();
       await evaluate(\`document.querySelector('[data-wincu-doctor-recheck]').click(); void 0;\`);
+      await until(\`document.querySelector('[data-wincu-doctor]')?.getAttribute('data-wincu-doctor') === 'error'\`, 'doctor-issue');
+      await evaluate(\`document.querySelector('[data-wincu-doctor-toggle][aria-expanded="false"]')?.click(); void 0;\`);
       await until(
         \`document.querySelector('[data-wincu-doctor]')?.getAttribute('data-wincu-doctor') === 'error' &&
          document.querySelectorAll('[data-wincu-doctor-layer]').length === 4 &&
