@@ -3749,22 +3749,20 @@ function isPinnedInFocusFold(line, tail) {
   return false;
 }
 
-function isRedundantRowHint(hint, foldedRowLabels) {
-  if (!hint || !hint.startsWith('row:') || foldedRowLabels.length === 0) return false;
+function isRedundantRowHint(hint, rowLabels) {
+  if (!hint || !hint.startsWith('row:') || rowLabels.raw.length === 0) return false;
   let body = hint.slice(4).trim();
+  if (body.endsWith('…')) body = body.slice(0, -1).trim();
+  // Most row hints repeat a visible cell verbatim. Normalize labels at
+  // most once per row, only when an exact match cannot settle the hint.
   if (!body) return false;
-  const isClipped = body.endsWith('…');
-  if (isClipped) body = body.slice(0, -1).trim();
+  if (rowLabels.raw.includes(body)) return true;
   const norm = fold(body);
-  if (!norm) return false;
-  for (let i = 0; i < foldedRowLabels.length; i++) {
-    const lbl = foldedRowLabels[i];
-    if (lbl === norm || lbl.includes(norm)) return true;
-  }
-  return false;
+  rowLabels.folded ??= rowLabels.raw.map(fold);
+  return rowLabels.folded.some(label => label.includes(norm));
 }
 
-function formatFoldedSlotToken(idStr, parsed, { hoistLabel = false, foldedRowLabels = null } = {}) {
+function formatFoldedSlotToken(idStr, parsed, { hoistLabel = false, rowLabels = null } = {}) {
   const parts = [];
   if (idStr) parts.push(`[${idStr}]`);
   if (parsed.label && !hoistLabel) {
@@ -3773,7 +3771,7 @@ function formatFoldedSlotToken(idStr, parsed, { hoistLabel = false, foldedRowLab
   if (parsed.value) {
     parts.push(`value="${parsed.value}"`);
   }
-  if (parsed.hint && !(foldedRowLabels && isRedundantRowHint(parsed.hint, foldedRowLabels))) {
+  if (parsed.hint && !(rowLabels && isRedundantRowHint(parsed.hint, rowLabels))) {
     parts.push(`hint="${parsed.hint}"`);
   }
   if (parsed.tail) {
@@ -3892,7 +3890,7 @@ export function foldHomogeneousSiblingRuns(lines, options = {}) {
     return p;
   };
 
-  const computeSubtreeSkeleton = (rootIdx, endIdx) => {
+  const computeSubtreeSkeleton = (rootIdx, endIdx, previous) => {
     const size = endIdx - rootIdx + 1;
     if (size <= 0 || size > HOMOGENEOUS_FOLD_MAX_SUBTREE_NODES) return '';
     if (forbiddenPrefix[endIdx + 1] - forbiddenPrefix[rootIdx] > 0) return '';
@@ -3909,6 +3907,18 @@ export function foldHomogeneousSiblingRuns(lines, options = {}) {
       }
     }
     const baseDepth = depths[rootIdx];
+    // Compare the same four fields as the serialized key. Adjacent repeating
+    // rows need only one skeleton, including when they have different labels.
+    if (previous?.skel && previous.end - previous.start + 1 === size) {
+      const first = previous.start;
+      let k = 0;
+      for (; k < size; k++) {
+        const a = first + k, b = rootIdx + k;
+        if (depths[a] - depths[first] !== depths[b] - baseDepth || roles[a] !== roles[b]
+          || showIds[a] !== showIds[b] || getParsed(a).hasLabel !== getParsed(b).hasLabel) break;
+      }
+      if (k === size) return previous.skel;
+    }
     let skel = '';
     for (let k = rootIdx; k <= endIdx; k++) {
       const p = getParsed(k);
@@ -4044,14 +4054,11 @@ export function foldHomogeneousSiblingRuns(lines, options = {}) {
         const idStr = showIds[rootIdx] ? String(list[rootIdx].id ?? '') : '';
         return formatFoldedSlotToken(idStr, p, { hoistLabel: hoistedLabels.has(0) });
       }
-      const foldedRowLabels = [];
+      const rowLabels = { raw: [], folded: null };
       for (let s = 0; s < activeOffsets.length; s++) {
         const off = activeOffsets[s];
         const p = getParsed(rootIdx + off);
-        if (p.label && !hoistedLabels.has(off)) {
-          const fl = fold(p.label);
-          if (fl) foldedRowLabels.push(fl);
-        }
+        if (p.label && !hoistedLabels.has(off)) rowLabels.raw.push(p.label);
       }
       const cols = [];
       for (let s = 0; s < activeOffsets.length; s++) {
@@ -4061,7 +4068,7 @@ export function foldHomogeneousSiblingRuns(lines, options = {}) {
         const idStr = showIds[idx] ? String(list[idx].id ?? '') : '';
         cols.push(formatFoldedSlotToken(idStr, p, {
           hoistLabel: hoistedLabels.has(off),
-          foldedRowLabels,
+          rowLabels,
         }));
       }
       return cols.join('|');
@@ -4181,7 +4188,7 @@ export function foldHomogeneousSiblingRuns(lines, options = {}) {
     let cur = spanStart;
     while (cur <= spanEnd) {
       const end = Math.min(subtreeEnd[cur], spanEnd);
-      siblings.push({ start: cur, end, depth: depths[cur], skel: computeSubtreeSkeleton(cur, end) });
+      siblings.push({ start: cur, end, depth: depths[cur], skel: computeSubtreeSkeleton(cur, end, siblings[siblings.length - 1]) });
       cur = end + 1;
     }
 

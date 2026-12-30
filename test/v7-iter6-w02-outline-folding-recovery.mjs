@@ -664,6 +664,32 @@ test('2b. M6 threshold (< 4 not folded), diffOutlineLines determinism, focusQuer
   assert.ok(medianMs < 2.0, `expected < 2.0ms on ${bigTable.allLines.length} nodes, got ${medianMs.toFixed(3)}ms`);
 });
 
+test('2c. Adjacent rows retain individual hints and only share identical structure', () => {
+  const hints = ['Case 1', 'cA SE 2…', 'Case 1', 'Open'];
+  const rows = hints.flatMap((hint, i) => [
+    { depth: 0, role: 'row', text: 'row' },
+    { depth: 1, role: 'cell', text: `cell "Case ${i + 1}"` },
+    { depth: 1, id: idOf(800 + i), role: 'button', text: `button "Open" hint="row:${hint}"` },
+  ]);
+  const folded = foldHomogeneousSiblingRuns(rows);
+  assert.equal(folded.foldedItemCount, 4);
+  const items = folded.lines.filter(line => line.homogeneousRow);
+  assert.equal(items.length, 4);
+  for (const [i, item] of items.entries()) {
+    assert.ok(item.text.includes(idOf(800 + i)));
+    assert.ok(item.text.includes(`Case ${i + 1}`));
+  }
+  assert.doesNotMatch(items[0].text, /hint=/);
+  assert.doesNotMatch(items[1].text, /hint=/);
+  assert.match(items[2].text, /hint="row:Case 1"/, 'Another row cannot suppress this hint');
+  assert.match(items[3].text, /hint="row:Open"/, 'A hoisted button label is not a cell label');
+
+  for (const change of [{ depth: 2 }, { role: 'link' }, { id: '' }, { text: 'button' }, { modal: true }]) {
+    const different = [...rows.slice(0, -1), { ...rows.at(-1), ...change }];
+    assert.equal(foldHomogeneousSiblingRuns(different).changed, false, JSON.stringify(change));
+  }
+});
+
 // ============================================================================
 // 3. M5 Visual-Conflict Inline Tag & Dead Export Cleanup
 // ============================================================================
