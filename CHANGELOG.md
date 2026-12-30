@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.7.4 · 2026-12-31
+
+### 中文说明
+
+这次更新让下载、编辑、上传连续进行时更容易选对文件。安装向导会说明哪一步需要你决定。同一应用或网站可以保存超过 12 条经验。
+
+- **下载与回传**。DSH 专用 Edge 和 Chrome 遇到同名文件会另存新文件，保留原件。普通按钮触发的下载也能被识别。两个任务在同一站点打开新窗口下载时，会核对文件来自哪个标签页。请用本次下载返回的文件引用继续操作。[#280](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/280) [#284](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/284)
+- **安装和卸载**。展开菜单和滚动到选项不再误计为删除。符合条件的重复操作只为当前一步请求确认，其他审批照常生效。保留设置、退出安装和覆盖文件会分别提示。接管后核对结果超过 1.5 秒时，可在原对话停止。[#265](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/265) [#266](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/266) [#275](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/275)
+- **编辑和关闭窗口**。另存后根据文件变化与窗口归属核对保存结果。取消保存、关闭弹窗或在同一程序的另一个窗口保存，都不会清掉未保存文档的提醒。取消浏览器按键操作时，插件会先等待松键回执。[#257](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/257) [#262](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/262) [#284](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/284)
+- **工具与对话**。修复部分 DSH 配置中 CUWin 工具未注册或 PTC 仍显示官方工具的问题。对话入口可查看录制与接管状态。桌面任务没有变化时，后续对话不再重复添加相同摘要。开启自动更新的提示只在安装期间出现，完成后仅提示重启。[#254](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/254) [#255](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/255) [#258](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/258) [#264](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/264) [#267](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/267) [#268](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/268)
+- **经验与迁移**。保存第 13 条经验会保留旧记录。默认显示最近 12 条，可展开查看更多，每轮常规召回仍最多 3 条。兼容 `dsh.dataDirs` v2 的工具可以发现经验和固定流程。备份前请[核对数据目录](docs/computer-use-settings.md#插件数据目录)。[#256](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/256) [#269](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/269) [#283](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/283)
+- **隐私保护**。修复多行控制台回显密码相关词语时误触幕布的问题。默认开启密码框保护，默认禁止操作 DSH 自身。在高级设置里可分别调整。个人浏览器扩展的本地密码保护仍然生效。[#271](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/271) [#272](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/272) [#273](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/273)
+- **浏览器与识别**。改进内嵌 PDF 的识别、表单更新后的读取、浏览器启动失败时的清理，以及 OCR 结果接近长度上限时的行保留。[#251](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/251) [#278](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/278) [#279](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/279) [#282](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/282)
+
+Windows 兼容性检查覆盖 13 个 DSH 版本，已测至 `0.4.0-rc.2`（[#260](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/260) [#277](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/277)）。Edge、Chrome、Firefox 均已提供 `0.2.1` 扩展。已安装的 `0.2.0` 仍可使用，无需为升级主包重装扩展。
+
+> 💡 **使用提示**　浏览邮件、整理列表时可以试试 `Low` 推理强度。复杂任务按需选择，插件不改动你的设置。
+
+#### 致谢
+
+感谢 @0047ol 提交对话入口与桌面操作改进，感谢 @WanX609 修复 OCR 行数截断。感谢 @Thesouth-EricWang、@xiajiajun516、@a135309、@Emilelu 和 @vc10086 提供复现步骤、协议建议和使用反馈。
+
+### English Notes
+
+Version 0.7.4 helps you keep the right file as you move from a download to desktop editing and back to the browser. Setup prompts explain when you need to choose, and each app or site can keep more than 12 notes.
+
+- **Downloads and uploads.** Dedicated Edge and Chrome browsers keep an existing file when a download has the same name. CUWin recognizes downloads started by ordinary buttons and checks which tab opened a download window when two tasks share a site. Use the file reference returned by the download for the next step. [#280](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/280) [#284](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/284)
+- **Setup and removal.** Expanding menus and scrolling to options no longer count as deletions. When a repeated action qualifies for one-time approval, it covers only that step. Other checks still apply. CUWin distinguishes keeping settings, exiting setup and overwriting files. If verification after a handoff takes longer than 1.5 seconds, you can stop it in the original chat. [#265](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/265) [#266](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/266) [#275](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/275)
+- **Saving and closing.** Save As checks the file change and the document window. Canceling a save, closing its prompt or saving another window of the same app leaves the original unsaved reminder in place. Canceling a browser key hold now waits for the release request. [#257](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/257) [#262](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/262) [#284](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/284)
+- **Tools and chat.** Fixed missing CUWin tools and built-in tools still appearing in some DSH PTC sessions. The chat control shows recording and handoff status. Unchanged desktop summaries no longer repeat across turns. The auto-update offer appears during installation only. The final dialog asks when to restart. [#254](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/254) [#255](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/255) [#258](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/258) [#264](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/264) [#267](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/267) [#268](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/268)
+- **Notes and migration.** Saving a 13th note keeps earlier notes. Expand the list to see more than the latest 12. Regular recall still returns up to 3 notes per app or site per turn. Backup tools that support `dsh.dataDirs` v2 can discover notes and saved workflows. [Check the data folder](docs/computer-use-settings.md#plugin-data-folder) before migrating. [#256](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/256) [#269](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/269) [#283](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/283)
+- **Privacy.** Fixed false password alerts caused by text echoed in multiline consoles. Password protection stays on by default. Control of DSH itself stays off by default. Advanced settings let you adjust these separately. Local password protection in the browser extension remains active. [#271](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/271) [#272](https://github.com/Yu-tao-Li/dsh-computer-use-win/issues/272) [#273](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/273)
+- **Browser and OCR.** Improved embedded PDF detection, reading updated forms, cleanup after browser startup failures and preservation of OCR lines near the output limit. [#251](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/251) [#278](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/278) [#279](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/279) [#282](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/282)
+
+Windows compatibility checks cover 13 DSH builds through `0.4.0-rc.2` ([#260](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/260) [#277](https://github.com/Yu-tao-Li/dsh-computer-use-win/pull/277)). Edge, Chrome and Firefox all offer extension `0.2.1`. Existing `0.2.0` installations remain compatible. There is no need to reinstall the extension when updating the plugin.
+
+> 💡 **Tip**　For an inbox overview or a simple list, you can try `Low` reasoning effort. Choose the level that works for your task. CUWin leaves your preference unchanged.
+
+#### Acknowledgments
+
+Thanks to @0047ol for the chat control and desktop improvements and @WanX609 for fixing OCR truncation. Thanks to @Thesouth-EricWang, @xiajiajun516, @a135309, @Emilelu and @vc10086 for reports, protocol guidance and reproduction steps.
+
 ## 0.7.3 — 2026-12-26
 
 ### 中文说明

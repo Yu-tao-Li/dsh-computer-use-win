@@ -1,5 +1,5 @@
 {
-  "version": "0.7.3",
+  "version": "0.7.4",
   "measurement": "JSON.stringify({tools: tools/list.tools}); instructions measured separately; no token estimate",
   "modes": [
     {
@@ -7,21 +7,21 @@
       "tools": 26,
       "utf16CodeUnits": 43287,
       "utf8Bytes": 43287,
-      "instructionsUtf16CodeUnits": 1988
+      "instructionsUtf16CodeUnits": 1885
     },
     {
       "mode": "lite",
       "tools": 12,
       "utf16CodeUnits": 24253,
       "utf8Bytes": 24253,
-      "instructionsUtf16CodeUnits": 1988
+      "instructionsUtf16CodeUnits": 1885
     },
     {
       "mode": "lazy",
       "tools": 1,
       "utf16CodeUnits": 1785,
       "utf8Bytes": 1785,
-      "instructionsUtf16CodeUnits": 2186
+      "instructionsUtf16CodeUnits": 2083
     }
   ],
   "componentModes": [
@@ -30,14 +30,14 @@
       "tools": 23,
       "utf16CodeUnits": 31944,
       "utf8Bytes": 31950,
-      "instructionsUtf16CodeUnits": 1339
+      "instructionsUtf16CodeUnits": 1236
     },
     {
       "mode": "browserOnlyLazy",
       "tools": 1,
       "utf16CodeUnits": 1493,
       "utf8Bytes": 1493,
-      "instructionsUtf16CodeUnits": 1533
+      "instructionsUtf16CodeUnits": 1430
     },
     {
       "mode": "desktopOnly",
