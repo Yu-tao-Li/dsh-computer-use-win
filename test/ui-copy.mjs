@@ -1,8 +1,50 @@
 import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
 const source=fs.readFileSync(new URL('../mcp/client.js',import.meta.url),'utf8');
-let definition;vm.runInNewContext(source.replace('return {apply,inject:', 'return {apply,dictionaries,composerTrigger,inject:'),{window:{__ModuleLoader__:{load:d=>definition=d}}});
-const dict=definition.factory(()=>({})).dictionaries;
+const savedAdvisories=new Map();
+let definition;
+const context={window:{__ModuleLoader__:{load:d=>definition=d}},
+  localStorage:{getItem:k=>savedAdvisories.get(k),setItem:(k,v)=>savedAdvisories.set(k,v)}};
+vm.runInNewContext(source.replace('return {apply,inject:', 'return {apply,dictionaries,composerTrigger,readReleaseAdvisory,claimAdvisory,inject:'),context);
+const fresh=()=>definition.factory(()=>({}));
+const dict=fresh().dictionaries;
 assert.deepEqual(Object.keys(dict.zh).sort(),Object.keys(dict.en).sort());
+const pkg=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url)));
+// Use the shipped parser and a fresh client for each simulated restart.
+{
+  const {readReleaseAdvisory:parse,claimAdvisory:claim}=fresh();
+  if('wcuAdvisory' in pkg){
+    const entry=pkg.wcuAdvisory;
+    assert.ok(parse(pkg,entry?.minVersion??entry?.maxVersion??pkg.version,Date.parse(entry?.startsAt)),'Invalid release advisory');
+    assert.ok(Date.parse(entry.expiresAt)>Date.now(),'Remove the expired release advisory');
+  }
+  const now=Date.parse('2027-01-02T00:00:00Z');
+  const example={id:'example-1',kind:'security',startsAt:'2027-01-02T00:00:00Z',expiresAt:'2027-01-03T00:00:00Z'};
+  const manifest={name:'dsh-computer-use-win',version:'1.0.0'};
+  const check=(patch={},installed='1.0.0',time=now)=>parse({...manifest,wcuAdvisory:{...example,...patch}},installed,time);
+  assert.equal(check().kind,'security');
+  assert.equal(check({},'1.0.0',now-1),null);
+  assert.ok(check({},'1.0.0',now+86399999));
+  assert.equal(check({},'1.0.0',now+86400000),null);
+  const range={minVersion:'1.0.0-rc.2',maxVersion:'1.0.0'};
+  for(const v of ['1.0.0-rc.2','1.0.0-rc.10','1.0.0'])assert.ok(check(range,v),v);
+  for(const v of ['1.0.0-rc.1','1.0.1','1.0.0-rc.02','not-a-version'])assert.equal(check(range,v),null,v);
+  assert.equal(parse({...manifest,name:'other',wcuAdvisory:example},'1.0.0',now),null);
+  assert.equal(parse({...manifest,version:'1.0.0\n',wcuAdvisory:example},'1.0.0',now),null);
+  assert.equal(parse(manifest,'1.0.0',now),null);
+  for(const bad of [{id:'x'.repeat(49)},{id:'<b>'},{id:'a\u202eb'},{id:'a\0b'},{kind:'constructor'},
+    {kind:['support']},{zh:'text'},{url:'https://example.org'},{script:'alert(1)'},{extra:0},
+    {minVersion:'01.2.3'},{maxVersion:null},{maxVersion:'1.0.0-rc..2'},{minVersion:'1.1.0',maxVersion:'0.9.0'},
+    {startsAt:'2026-02-31T00:00:00Z'},{expiresAt:'2030-01-02T00:00:00Z'},{expiresAt:1}])assert.equal(check(bad),null);
+  const item={id:example.id,end:Date.now()+60000};
+  assert.ok(claim(item));
+  assert.equal(fresh().claimAdvisory(item),false,'Restart retains seen IDs');
+  context.localStorage={getItem(){throw Error('blocked')},setItem(){throw Error('full')}};
+  const fallback=fresh();
+  assert.ok(fallback.claimAdvisory(item));
+  assert.equal(fallback.claimAdvisory(item),false,'Use memory when storage is unavailable');
+  assert.ok(fallback.claimAdvisory({...item,id:'new-id'}));
+}
+
 for(const locale of ['zh','en']){
   const { signInStepHidden, browserVisible }=dict[locale];
   assert.ok(signInStepHidden.includes(browserVisible),`${locale} sign-in guide must use the window toggle label`);
@@ -48,7 +90,7 @@ for(const [locale,entries] of Object.entries(dict))for(const [key,value] of Obje
 assert.deepEqual(errors,[],'UI copy must fit its display budget');
 assert.equal(source.includes('Object.assign(dictionaries'),false,'Locale dictionary has one definition');
 for(const match of source.matchAll(/\bt\('([^']+)'\)/g))assert.ok(match[1] in dict.zh,'Missing UI string '+match[1]);
-const version=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url))).version;
+const version=pkg.version;
 assert.equal(source.match(/const PLUGIN_VERSION = '([^']+)'/)[1],version);
 
 const readText = rel => fs.readFileSync(new URL('../' + rel, import.meta.url), 'utf8');
@@ -219,6 +261,7 @@ console.log(JSON.stringify({
   localeKeys: Object.keys(dict.zh).length,
   chromiumExtKeys,
   firefoxExtKeys,
+  versionScopedNotices: true,
   terminologyGate: true,
   version,
   copyBudgets: true,

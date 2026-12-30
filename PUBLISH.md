@@ -125,6 +125,27 @@ if ($LASTEXITCODE -ne 0) { throw 'Check remote tag and Release run before retryi
 
 ## 附录：首次接入与凭据
 
+### 可选的版本提醒
+
+通常省略 `wcuAdvisory`。有明确需要时，在发布 PR 中写明原因、影响版本和时限，核对中英文内置提示，单独取得发送授权。普通第三方分发不代表冒充项目方收费。下面是离线校验示例，勿随正式包发布。
+
+```json
+{
+  "wcuAdvisory": {
+    "id": "example-1",
+    "kind": "security",
+    "minVersion": "1.0.0-rc.2",
+    "maxVersion": "1.0.0",
+    "startsAt": "2027-01-02T00:00:00Z",
+    "expiresAt": "2027-01-03T00:00:00Z"
+  }
+}
+```
+
+- 单个对象放在 `package.json` 顶层。`kind` 可选 `support`（即将停止支持）、`security`（请先在项目仓库提供安全说明）或 `impersonation`（冒充项目方收费或索取验证码）。文案和官网链接固定在客户端，远端不得提供正文、网址、命令或其他字段。提醒只说明风险，不能证明本机客户端是否经过修改。编号限 1–48 个小写英文字母、数字或连字符，以字母或数字开头，同一事项沿用同一编号。
+- 版本上下限均包含，可分别省略。填写三段数字或带预发布后缀的版本，不写 `v` 或构建元数据。两个时间均必填，使用 UTC 整秒，含开始时刻、不含结束时刻，最长 180 天。仅接受官方 npm 的直接响应，复用更新检查。没有单独的公告服务器或独立签名。只在支持该字段的设置页生效，0.7.4 及更早版本忽略新字段。
+- 在隔离 Windows 环境执行 `node test/ui-copy.mjs` 和 `node test/client-settings-contract.mjs`。前者验证包内可选字段及边界，后者以模拟响应验收显示、去重和网络请求。发版前检查正式安装包元数据。随新的 npm `latest` 版本生效，撤回时在下一正式版移除该字段，旧提示最迟按原到期时间失效。紧急事项另用公开安全通告。不要改推版本标签，也不要借用旧版弹窗重复提示。
+
 ### dshmarket
 
 首次收录才需处理 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 数据源。先查已有条目及上游贡献规范，再核对 `dsh-plugin` topic、`dsh.bundle`、[收录样例](publish/awesome-list-entry.yml)、[截图清单](screenshots.json)与 [商城配图](assets/market/)。样例中的旧版文案须按实际功能更新。日常发版无需重建仓库或重复申请收录。

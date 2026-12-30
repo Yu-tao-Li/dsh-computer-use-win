@@ -633,6 +633,9 @@ window.__ModuleLoader__.load({
       [data-wincu-settings] .wcu-update-note{margin:6px 0 0;font-size:12px;line-height:1.5}
       [data-wincu-settings] .wcu-update-note p{margin:0}
       [data-wincu-settings] .wcu-update-note p+p{margin-top:4px}
+      [data-wincu-settings] [data-wincu-advisory]{display:flex;gap:6px 12px;align-items:center;flex-wrap:wrap;padding:9px 12px;border-radius:var(--dsw-radius-md,12px);background:var(--wcu-sunken);color:var(--wcu-fg)}
+      [data-wincu-settings] [data-wincu-advisory] [role=status]{flex:1 1 240px;overflow-wrap:anywhere}
+      [data-wincu-settings] [data-wincu-advisory] a{color:inherit;color:color-mix(in srgb,var(--wcu-link) 40%,currentColor);text-decoration:underline;text-underline-offset:2px;white-space:nowrap}
       [data-wincu-settings] .wcu-update-progress{margin:8px 0 0;padding:10px 12px 12px;border-radius:var(--dsw-radius-md,12px);background:var(--wcu-sunken);border:.5px solid var(--wcu-line);color:var(--wcu-muted)}
       [data-wincu-settings] .wcu-update-progress-row{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;line-height:1.5}
       [data-wincu-settings] .wcu-update-progress-row>span{min-width:0}
@@ -5434,6 +5437,27 @@ window.__ModuleLoader__.load({
       const plain=s=>typeof s==='string'&&s.length<=240&&!/[<>\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]|:\/\/|www\./i.test(s)?s.trim():'';
       return {below:n.below,zh:plain(n.zh),en:plain(n.en)};
     }
+    // A single optional, time-limited notice. All visible copy lives in this client.
+    function readReleaseAdvisory(data,installed,now=Date.now()){
+      const a=data?.wcuAdvisory;
+      if(data?.name!==UPDATE_PACKAGE||!a||typeof a!=='object'||Array.isArray(a))return null;
+      const keys=['id','kind','startsAt','expiresAt','minVersion','maxVersion'];
+      if(Object.keys(a).some(key=>!keys.includes(key))||!['support','security','impersonation'].includes(a.kind)||
+        typeof a.id!=='string'||!/^[a-z0-9][a-z0-9-]{0,47}$/.test(a.id))return null;
+      const utc=value=>{
+        if(typeof value!=='string'||value.length!==20)return NaN;
+        const time=Date.parse(value);
+        return Number.isFinite(time)&&new Date(time).toISOString().replace('.000Z','Z')===value?time:NaN;
+      };
+      const start=utc(a.startsAt),end=utc(a.expiresAt);
+      if(!(start<=now&&now<end&&end-start<=180*86400000))return null;
+      const valid=v=>typeof v==='string'&&v.length<=80&&/^(?:0|[1-9]\d{0,7})(?:\.(?:0|[1-9]\d{0,7})){2}(?:-[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/.test(v)&&
+        versionParts(v).pre.every(part=>!/^\d+$/.test(part)||/^(?:0|[1-9]\d{0,7})$/.test(part));
+      if(!valid(data.version)||!valid(installed))return null;
+      if('minVersion' in a&&(!valid(a.minVersion)||compareVersions(installed,a.minVersion)<0))return null;
+      if('maxVersion' in a&&(!valid(a.maxVersion)||compareVersions(installed,a.maxVersion)>0))return null;
+      return {id:a.id,kind:a.kind,end};
+    }
     async function latestNpmVersion(onNotice){
       if(typeof fetch!=='function')return null;
       const controllers=[];
@@ -5462,7 +5486,10 @@ window.__ModuleLoader__.load({
               if(response.ok){
                 const ver=versionParts(data?.version)?data.version:null;
                 if(ver){
-                  if(registry===UPDATE_REGISTRIES[0]&&!response.redirected)onNotice?.(readUpdateNotice(data));
+                  if(registry===UPDATE_REGISTRIES[0]&&!response.redirected){
+                    const direct=status===200&&response.redirected===false&&response.url===registry+'/'+UPDATE_PACKAGE+'/latest';
+                    onNotice?.(readUpdateNotice(data),direct?data:null);
+                  }
                   finish(ver);return;
                 }
               }
@@ -5517,7 +5544,7 @@ window.__ModuleLoader__.load({
       updateReceipt(null);
       return null;
     }
-    function settleUpdateCheck({found,latest,confirmation,advisory=null}){
+    function settleUpdateCheck({found,latest,confirmation,advisory,metadata,manual}){
       if(confirmation?.tracking)return;
       const installed=confirmation?.installed??found?.installedVersion??PLUGIN_VERSION;
       const source=found?'npm':'help';
@@ -5525,7 +5552,8 @@ window.__ModuleLoader__.load({
       const phase=confirmation||compareVersions(installed,found?.runningVersion??PLUGIN_VERSION)>0?'updated':compareVersions(latest,installed)>0?'available':latest?'latest':'unknown';
       const success=phase==='updated';
       const restartRequired=confirmation?.restartRequired??success;
-      updateStore.set({phase,source,installed,latest,advisory,failure:null,waiting:null,notice:null,stage:null,bytes:null,stoppable:false,stopping:false,checkedAt:Date.now(),restartRequired,refreshRequired:confirmation?.refreshRequired??false,dialog:confirmation?.dialog??false,runtime:found?.profile&&found.profile!=='desktop'?'web':null});
+      const bulletin=readReleaseAdvisory(metadata,installed);
+      updateStore.set({phase,source,installed,latest,advisory:bulletin?null:advisory,bulletin,manual,failure:null,waiting:null,notice:null,stage:null,bytes:null,stoppable:false,stopping:false,checkedAt:Date.now(),restartRequired,refreshRequired:confirmation?.refreshRequired??false,dialog:confirmation?.dialog??false,runtime:found?.profile&&found.profile!=='desktop'?'web':null});
       if(restartRequired)void probeRestart();
     }
     // Checks run on their own: once per DSH start, and again when the settings
@@ -5535,10 +5563,10 @@ window.__ModuleLoader__.load({
       if(updateChecking)return updateChecking;
       updateStore.set({checking:true});
       updateChecking=(async()=>{
-        let advisory=null;
-        const [found,latest]=await Promise.all([installedPackage({fresh}),latestNpmVersion(value=>{advisory=value;})]);
+        let advisory=null,metadata=null;
+        const [found,latest]=await Promise.all([installedPackage({fresh}),latestNpmVersion((legacy,data)=>{advisory=legacy;metadata=data;})]);
         const confirmation=await recoverUpdateConfirmation(found,latest);
-        settleUpdateCheck({found,latest,confirmation,advisory});
+        settleUpdateCheck({found,latest,confirmation,advisory,metadata,manual:fresh});
       })().finally(()=>{updateChecking=undefined;updateStore.set({checking:false});});
       return updateChecking;
     }
@@ -6000,11 +6028,64 @@ window.__ModuleLoader__.load({
             dialog.current.close();later();trigger?.focus({preventScroll:true});
           }},t('updateNoticeView'))));
     }
-    function UpdateNote({t,allowReminder,autoUpdateGuide}){
+    const ADVISORIES_KEY='dsh-computer-use-win.advisories.v1';
+    const seenAdvisories=new Map();
+    function claimAdvisory({id,end}){
+      const now=Date.now();
+      if(end<=now)return false;
+      try{
+        const saved=JSON.parse(localStorage.getItem(ADVISORIES_KEY));
+        if(Array.isArray(saved))for(const row of saved){
+          if(Array.isArray(row)&&typeof row[0]==='string'&&Number.isFinite(row[1])&&row[1]>now)seenAdvisories.set(row[0],row[1]);
+        }
+      }catch{}
+      for(const [key,until] of seenAdvisories)if(until<=now)seenAdvisories.delete(key);
+      if(seenAdvisories.has(id))return false;
+      seenAdvisories.set(id,end);
+      while(seenAdvisories.size>32)seenAdvisories.delete(seenAdvisories.keys().next().value);
+      try{localStorage.setItem(ADVISORIES_KEY,JSON.stringify([...seenAdvisories]));}catch{}
+      return true;
+    }
+    function ReleaseAdvisory({t,item}){
+      const ref=React.useRef(null),claimed=React.useRef(false);
+      const [hidden,hide]=React.useState(false);
+      React.useLayoutEffect(()=>{
+        const node=ref.current;
+        if(!node)return;
+        // A host can pre-mount a hidden settings tab. Wait for its first layout.
+        const show=()=>{
+          if(claimed.current||!node.getClientRects().length)return;
+          claimed.current=claimAdvisory(item);
+          if(!claimed.current)hide(true);
+        };
+        show();
+        const observer=!claimed.current&&typeof ResizeObserver==='function'?new ResizeObserver(show):null;
+        observer?.observe(node);
+        let timer;
+        const expire=()=>{
+          const left=item.end-Date.now();
+          if(left<=0)hide(true);
+          else timer=setTimeout(expire,Math.min(left,2147483647));
+        };
+        expire();
+        return ()=>{clearTimeout(timer);observer?.disconnect();};
+      },[item.id,item.end,hidden]);
+      if(hidden)return null;
+      const key={support:'releaseSupport',security:'releaseSecurity',impersonation:'releaseImpersonation'}[item.kind];
+      const label=name=>{const value=t(name);return value&&value!==name?value:dictionaries.en[name];};
+      return h('div',{ref,className:'wcu-update-note','data-wincu-advisory':true},
+        h('span',{role:'status'},label(key),' ',
+          h('span',null,label('releaseWebsite'),' ',h('a',{href:'https://computeruse.win/',target:'_blank',rel:'noopener noreferrer',referrerPolicy:'no-referrer'},'computeruse.win'))),
+        actionButton({compact:true,'data-wincu-dismiss-advisory':true,onClick:()=>hide(true)},label('releaseDismiss')));
+    }
+    function UpdateNote({t,ready,autoCheck,autoUpdate,autoUpdateGuide}){
       const state=React.useSyncExternalStore(listener=>updateStore.subscribe(listener),()=>updateStore.state);
       if(state.phase==='updating')return h(UpdateProgress,{t,state,autoUpdateGuide});
       if(state.phase==='available'&&state.notice?.kind==='stopped')return h('p',{className:'wcu-update-note','data-wincu-update-note':'stopped',role:'status'},fill(t('updateStopped'),{version:state.notice.version??PLUGIN_VERSION}));
-      if(allowReminder&&state.phase==='available'&&!state.checking&&!state.notice&&state.advisory&&compareVersions(state.installed,state.advisory.below)<0)
+      if(ready&&(autoCheck||state.manual)&&state.bulletin&&!state.notice&&
+        (state.phase==='latest'||(state.phase==='available'&&!(autoUpdate&&state.source==='npm'&&!state.manual))))
+        return h(ReleaseAdvisory,{key:state.bulletin.id,t,item:state.bulletin});
+      if(ready&&autoCheck&&!autoUpdate&&state.phase==='available'&&!state.checking&&!state.notice&&state.advisory&&compareVersions(state.installed,state.advisory.below)<0)
         return h(UpdateReminder,{t,state});
       if(state.phase==='updated'&&state.restartRequired&&state.restartVia===null)return h('p',{className:'wcu-update-note','data-wincu-update-note':'restart'},t(state.runtime==='web'?'updateRestartWeb':'updateRestartDesktop'));
       // One plain sentence and the upgrade steps; pnpm's own message is in the tooltip.
@@ -6838,7 +6919,7 @@ window.__ModuleLoader__.load({
           // right above this card, so the card shows only its version there.
           h('div',{className:'wcu-title-row'},!onPluginPage&&h('h2',null,t('title')),h('span',{className:'wcu-version','data-wincu-version':true},onPluginPage?fill(t('updateCurrent'),{version:PLUGIN_VERSION}):'v'+PLUGIN_VERSION),
             h('div',{className:'wcu-title-end'},actionButton({compact:true,'data-wincu-open-palette':true,title:t('cmdPaletteTitle')+' (Ctrl+Shift+K)',onClick:()=>{if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function'){try{window.dispatchEvent(new CustomEvent(OPEN_PALETTE_EVENT));}catch{}}}},t('cmdPaletteTriggerBtn')),h(UpdateInline,{t,autoCheck:view.updateCheck!==false}),h(ReportButton,{t}),noteCompact&&h('div',{className:'wcu-header-actions','data-compact':true},h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win',target:'_blank',rel:'noopener noreferrer',className:'wcu-project-icon',title:t('projectTitle'),'aria-label':t('projectTitle')},linkIcon('github'),h('span',null,'GitHub')),noteToggle))),
-          h(UpdateNote,{t,allowReminder:available&&!recording&&view.updateCheck&&!view.autoUpdate,autoUpdateGuide}),
+          h(UpdateNote,{t,ready:available&&!recording,autoCheck:view.updateCheck,autoUpdate:view.autoUpdate,autoUpdateGuide}),
           !writable&&h('p',{className:'wcu-notice',role:'status','data-tone':'error','data-wincu-readonly':true},t(available?'unavailable':'notLoaded')),
           Object.keys(defaults).some(key=>!supportsSetting(key))&&h('p',{className:'wcu-notice',role:'status','data-wincu-settings-restart':true},t('settingsRestartHint'))),
         h(DoctorPanel,{t,desktopEnabled:view.computerUseEnabled,connectionText,connectionState,browserApp:view.browserApp,onRecheck:recheckBrowsers,
