@@ -4,102 +4,52 @@ on:
 permissions:
   contents: read
 jobs:
-  first-download:
+  download-proof:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 7
     strategy:
       fail-fast: false
       matrix:
-        sample: [1,2]
+        variant: [old, candidate]
+        ps: [powershell.exe, pwsh.exe]
     env:
-      SAMPLE: ${{ matrix.sample }}
-      WINDOWS_CU_POWERSHELL: ${{ matrix.sample <= 3 && 'powershell.exe' || 'pwsh.exe' }}
+      WINDOWS_CU_POWERSHELL: ${{ matrix.ps }}
       WCU_BACKEND_TRACE: '1'
       WCU_TEST_NO_TAKEOVER: '1'
       WCU_BROWSER_HEADLESS: '1'
       WCU_INDICATOR: '0'
+      VARIANT: ${{ matrix.variant }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8dfa72f1c277b2c8f7af765204986d8a9ebf234e
+          ref: eb73d72fe2a49b831249ecb3bd65b36ff9705a6f
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
-      - name: Instrument this hosted checkout
+      - name: Use the same tests on the previous runtime
+        if: matrix.variant == 'old'
         run: |
-          @'
-          import fs from 'node:fs';
-          function inject(path, edits) {
-            const lines = fs.readFileSync(path,'utf8').split(/\r?\n/);
-            for(const [i, expected, insert] of edits) {
-              if(!lines[i-1].includes(expected)) throw Error(path+' line '+i+' drift');
-              lines[i-1] += '\n'+insert;
-            }
-            fs.writeFileSync(path,lines.join('\n'));
-          }
-          const log = "function stamp(...fields){process.stderr.write('R4@'+JSON.stringify([Date.now()-Number(process.env.R4_START),...fields])+'\\n')}";
-          inject('mcp/browser.mjs',[
-           [11893,'mkdirSync',"stamp('dir')"],
-           [11898,'setDownloadBehavior',"stamp('subscribed',!!browser.contextId);"],
-           [12293,'beginNow',"stamp('begin',params.suggestedFilename);"],
-           [12342,'push',"stamp('routed',!!tab,!!matchedFrameTab,browserTabs.length,tab?.downloadStartWatchers?.size);"],
-           [12501,'});',"stamp('watched',now-initiatedAt);"],
-           [12520,'downloadProgress',"if(params.state!=='inProgress')stamp('progress',params.state);"],
-           [17009,'activeTargetId',"stamp('activate');"],
-           [17012,'tab.targetId',"stamp('activated');"],
-           [8710,'ownerDocument',"const vis = doc.visibilityState;"],
-           [9001,'observed:',"vis, logs: (doc.defaultView._r4log||[]).slice(-8),"],
-           [20221,'clickDispatchStartedAt',"stamp('mouse',shouldObserveLinkClick,!!linkClickObsId,!!args.expectEffect,!!pmLink?.isSubmitControl);"],
-           [20240,'}',"stamp('observed',linkClickObs?.observed,linkClickObs?.vis,linkClickObs?.logs,linkClickObs?.syncTriggeredLinkHrefs?.length);"],
-          ]);
-          fs.appendFileSync('mcp/browser.mjs','\n'+log+'\n');
-          inject('mcp/server.mjs',[
-           [10277,'add(downloadStarts)',"stamp('watch');"],
-           [10975,'pollTimeout',"stamp('poll',pollTimeout);"],
-           [11352,'}',"stamp('verdict',verdict.verified,downloadStarts?.length,downloadWatchTab===effectiveAfterTab,verdict.observed?.count,pollDeadline-Date.now()); if(!verdict.verified && !downloadStarts?.length && effectiveAfterTab){void lane.send(effectiveAfterTab,'Runtime.evaluate',{expression:'JSON.stringify(window._r4log)',returnByValue:true}).then(x=>stamp('page',x?.result?.value)).catch(()=>{})}"],
-          ]);
-          fs.appendFileSync('mcp/server.mjs','\n'+log+'\n');
-          inject('test/v7-w7-codex-r4-regressions.mjs',[
-           [1560,'dlEvents',"const start=Date.now();process.env.R4_START=String(start);const mark=(...a)=>console.log('R4@'+JSON.stringify([Date.now()-start,...a]));"],
-           [1562,'new URL',"if(u.pathname.startsWith('/report-')){mark('request',u.pathname);res.once('finish',()=>mark('finish',u.pathname));}"],
-           [1588,'<script>',"window._r4log=[];const note=(...args)=>window._r4log.push([Date.now(),...args]);for(const ev of ['mousedown','mouseup','click'])document.addEventListener(ev,e=>note(ev,e.target.id||e.target.tagName,document.visibilityState),true);"],
-           [1589,'function dl',"note('dl',name);"],
-           [1594,'a.click',"note('triggered',name);"],
-           [1627,'];',"if(process.env.R4_REVERSE==='1') [cases[0],cases[1]]=[cases[1],cases[0]];"],
-           [1629,'findBrowserId',"mark('click',tc.query);"],
-           [1636,'parsePrimary',"mark('result',tc.query,payload.v7?.transitionVerified,payload.v7?.reason,payload.v7?.transitionDiff?.observed?.count);"],
-           [1665,'}',"}catch(err){mark('failed',err.name,err.stack?.match(/regressions.mjs:(\\d+)/)?.[1],dlEvents);await delay(5000);mark('tail',dlEvents, readdirSync(dirs.downloadsDir).filter(f=>/^report-/.test(f)));throw err;"],
-           [1666,'finally',"for(const line of (mcp?.stderr||'').split(/\\r?\\n/))if(line.startsWith('R4@'))console.log(line);mark('stop',/download directory setup failed/i.test(mcp?.stderr),/setDownloadBehavior failed/i.test(mcp?.stderr));"],
-           [1667,'stopMcpClient',"mark('stopped');"],
-          ]);
-          const spec='test/v7-w7-codex-r4-regressions.mjs';
-          const src=fs.readFileSync(spec,'utf8');
-          const server=fs.readFileSync('mcp/server.mjs','utf8');
-          const signal=server.replace('const runPromise = lane.run(action, effectiveBrowserDispatchArgs, request);', "if(action==='click' && expectEffectSpec?.kind==='download_start' && activeLiveCdpTab) effectiveBrowserDispatchArgs = {...effectiveBrowserDispatchArgs, expectEffect:{kind:'download_start'}}; const runPromise = lane.run(action, effectiveBrowserDispatchArgs, request);");
-          const neutral=src.replace('<button id="b-instant2"', '<button type="button" id="b-instant2"');
-          const late=src.replace("dlEvents.push(u.pathname);\n      res.writeHead(200, {", "dlEvents.push(u.pathname); if(u.pathname==='/report-instant2.txt'){setTimeout(()=>{res.writeHead(200,{'Content-Type':'text/plain','Content-Disposition':'attachment; filename=report-instant2.txt'});res.end('sample /report-instant2.txt')},2400);return;}\n      res.writeHead(200, {");
-          const bounded=late.replace("match: tc.match, timeoutMs: 1600","match: tc.match, timeoutMs: tc.query==='InstantTwo'?5000:1600");
-          if (signal===server || neutral===src || late===src || bounded===late) throw Error('control setup');
-          fs.writeFileSync('test/control-old.mjs',process.env.SAMPLE==='1'?neutral:late);
-          fs.writeFileSync('test/control-pair.mjs',process.env.SAMPLE==='1'?neutral:bounded);
-          if(process.env.SAMPLE==='1')fs.writeFileSync('mcp/server-pair.txt',signal);
-          '@ | node --input-type=module
-      - name: Controlled comparisons on the second button
+          if ((git rev-parse HEAD^) -ne '8dfa72f1c277b2c8f7af765204986d8a9ebf234e') { throw 'unexpected base' }
+          git restore --source=HEAD^ -- mcp/server.mjs
+      - name: Require the exact known failure on main and all six outcomes on the candidate
+        env:
+          NODE_ENV: test
         run: |
-          $failed = 0
-          foreach ($i in 1..2) {
-            $case = if ($i -eq 1) { 'old' } else { 'pair' }
-            Write-Host "R4 sample=$env:SAMPLE trial=$i reverse=0"
-            if ($i -eq 2 -and $env:SAMPLE -eq '1') { Copy-Item mcp/server-pair.txt mcp/server.mjs }
-            $report = node "test/control-$case.mjs" 6 2>&1
+          $bad=0
+          foreach ($i in 1..3) {
+            $report = node test/v7-w7-codex-r4-regressions.mjs 6 2>&1
             $code = $LASTEXITCODE
-            $report | Where-Object { "$_" -match '^R4@' }
-            if ($i -eq 1) {
-              $reason = if ($env:SAMPLE -eq '1') { 'download_attribution_ambiguous' } else { 'transition_mismatch' }
-              if (!$code -or !($report -match "InstantTwo.*false.*$reason")) { throw "Expected negative control missing" }
-            } elseif ($code) { $failed++ }
+            $summary = $report -join ' '
+            $expected = $code -ne 0 -and $summary.Contains('download_start InstantTwo transitionVerified mismatch') -and $summary.Contains('download_attribution_ambiguous') -and $summary.Contains('report-instant2.txt') -and $summary.Contains('"count":1')
+            $passed = $code -eq 0 -and $summary.Contains('"case6_W7B_downloadStart":{"passed":true,"eventsCount":5}')
+            Write-Host "Trial $i old-signature=$expected six-cases-and-five-requests=$passed"
+            if (($env:VARIANT -eq 'old' -and !$expected) -or ($env:VARIANT -eq 'candidate' -and !$passed)) {
+              $bad++
+              $report | ForEach-Object { "$_" } | Select-String -Pattern 'transitionVerified mismatch|Error|eventsCount' | ForEach-Object { $_.Line.Substring(0,[math]::Min(300,$_.Line.Length)) }
+            }
           }
-          if ($failed) { throw 'Paired trial failed' }
+          if ($bad) { throw "Unexpected results in $bad trial(s)" }
           exit 0
