@@ -188,8 +188,16 @@ app.whenReady().then(async()=>{
   await evaluate("document.querySelector('[data-wincu-learned-view]').click()");
   await until("document.querySelectorAll('[data-wincu-notes] li').length===2");
   assert.equal(await evaluate("document.querySelector('[data-wincu-note=\"2b3c4d5e\"]').hasAttribute('data-off')&&document.querySelector('[data-wincu-note=\"2b3c4d5e\"] small').textContent"),'自动整理 · 提供参考 3 次，其中 0 次操作完成 · 已停用','A note that kept failing shows as off');
+  await evaluate("window.learnStore.apps[0].notes.unshift(...Array.from({length:50},(_,i)=>({id:'older'+i,text:'older note '+i,kind:'do',source:'user'})))");
   await evaluate("document.querySelector('[data-wincu-note-on=\"2b3c4d5e\"]').click()");
   await until("(n=>n && !n.hasAttribute('data-off') && !document.querySelector('[data-wincu-note-delete=\"1a2b3c4d\"]').disabled)(document.querySelector('[data-wincu-note=\"2b3c4d5e\"]'))");
+  await until("document.querySelectorAll('[data-wincu-note]').length===12 && document.querySelector('[data-wincu-note-expand]')?.textContent==='查看全部 52 条'");
+  assert.equal(await evaluate("!!document.querySelector('[data-wincu-note=older0]')"),false);
+  await evaluate("document.querySelector('[data-wincu-note-expand]').click()");
+  await until("document.querySelectorAll('[data-wincu-note]').length===52 && document.querySelector('[data-wincu-note-delete=older0]')?.disabled===false");
+  await evaluate("document.querySelector('[data-wincu-note-expand]').click()");
+  await until("document.querySelectorAll('[data-wincu-note]').length===12");
+  await evaluate("window.learnStore.apps[0].notes=window.learnStore.apps[0].notes.slice(-2)");
   await evaluate("document.querySelector('[data-wincu-note-delete=\"1a2b3c4d\"]').click()");
   await until("!!document.querySelector('[data-wincu-note-delete-yes=\"1a2b3c4d\"]')");
   assert.equal(await evaluate("window.learnPosts.some(p=>p.op==='delete')"),false,'First note delete click only asks inline confirmation');

@@ -4,49 +4,99 @@ on:
 permissions:
   contents: read
 jobs:
-  timings:
-    runs-on: windows-latest
+  paired:
     strategy:
       fail-fast: false
       matrix:
-        src: [main, pr]
-        sample: [one, two]
-    timeout-minutes: 12
+        build: [stable, candidate]
+        suite: [mixed, extension, chat, notes]
+        include:
+          - {build: candidate, suite: desktop}
+    name: Installed ${{ matrix.build }} / ${{ matrix.suite }}
+    runs-on: windows-latest
+    timeout-minutes: 18
     env:
-      WINDOWS_CU_POWERSHELL: powershell.exe
       WCU_BROWSER_HEADLESS: '1'
       WCU_INDICATOR: '0'
-      WCU_STRICT_NO_SKIP: '1'
-      WCU_BACKEND_TRACE: '1'
-      DSH_HOME: 'D:\dsh-fixture'
-      WCU_DATA_DIR: 'D:\dsh-fixture\wcu'
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        if: matrix.src == 'main'
-        with:
-          persist-credentials: false
-          ref: fbc37d3c99721d1b454ec36c7670a7084fab6134
-          path: baseline
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - if: matrix.src == 'main'
-        run: |
-          foreach ($item in @('mcp/policy.mjs','test/v7-iter5-w06-bgd-security.mjs','scripts/windows-uia.ps1','mcp/handoff-store.mjs','mcp/os-dialog-relay.mjs','mcp/server.mjs','test/v7-iter4-w09-artifact-dialog.mjs','test/v7-iter5-w07-snippet-dialog.mjs','test/v7-w6-security-redteam.mjs','test/v7-w5-os-dialog-relay.mjs','test/v7-w5-qa-dialog-and-ime.mjs','mcp/dsh-plugin.mjs','client/strings/zh.json','client/strings/en.json','client/src/main.js','test/handoff-store.mjs','test/v7-iter3-w13-server-ultra.mjs','test/v7-client-workbench.mjs','mcp/overlay-strings.mjs','mcp/client.js','scripts/native/wcu-native-netfx.dll','scripts/native/manifest.json')) {
-            Copy-Item -LiteralPath (Join-Path baseline $item) -Destination $item -Force
-          }
       - run: npm ci --no-audit --no-fund
-      - run: node test/measure-firefox-forms.mjs
-      - name: Replay the five positive forms with isolated fresh browser profiles
+      - if: matrix.suite == 'chat'
+        name: Install Electron for the UI harness only
+        run: node test/install-electron.mjs
+        env:
+          WCU_ELECTRON_INSTALL_LOG: ${{ runner.temp }}/electron-install.log
+      - name: Install the actual package and provision the same external harness
+        shell: pwsh
+        env:
+          BUILD: ${{ matrix.build }}
         run: |
-          $failed = 0
-          foreach ($i in 1..6) {
-            node test/v7-w7-codex-r4-regressions.mjs firefox
-            $rc = $LASTEXITCODE
-            "R10END round=$i exit=$rc"
-            if ($rc -ne 0) { $failed++ }
+          $ErrorActionPreference = 'Stop'
+          $out = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/pair"
+          if ($env:BUILD -eq 'stable') {
+            $pkg = npm pack dsh-computer-use-win@0.7.3 --ignore-scripts --silent --pack-destination "$out"
+          } else {
+            $pkg = npm pack --ignore-scripts --silent --pack-destination "$out"
           }
-          exit $failed
+          if ($LASTEXITCODE -ne 0 -or !$pkg) { throw 'pack failed' }
+          $archive = Join-Path $out $pkg
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          Write-Host "ARCHIVE $env:BUILD $pkg SHA256 $hash"
+          npm install --prefix "$out" --legacy-peer-deps --ignore-scripts --no-audit --no-fund "$archive"
+          if ($LASTEXITCODE -ne 0) { throw 'package install failed' }
+          $site = "$out/node_modules/dsh-computer-use-win"
+          Copy-Item -LiteralPath "$pwd/test" -Destination "$site/test" -Recurse
+          New-Item -ItemType Junction -Path "$site/node_modules" -Target "$pwd/node_modules" | Out-Null
+          "SITE=$site" | Add-Content $env:GITHUB_ENV
+          "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
+          "DSH_HOME=$env:RUNNER_TEMP/dsh-acceptance" | Add-Content $env:GITHUB_ENV
+          "WCU_DATA_DIR=$env:RUNNER_TEMP/cu-acceptance" | Add-Content $env:GITHUB_ENV
+          Get-FileHash -LiteralPath "$site/mcp/server.mjs","$site/mcp/client.js" | ForEach-Object { Write-Host "INSTALLED $($_.Hash)" }
+          Set-Location -LiteralPath $site
+          node mcp/server.mjs --self-test
+      - name: Execute real application scenarios in isolated Windows
+        shell: pwsh
+        env:
+          WCU_STRICT_NO_SKIP: 1
+          WINDOWS_CU_POWERSHELL: powershell.exe
+          PSExecutionPolicyPreference: Bypass
+          BENCH: ${{ matrix.suite }}
+          REVISION: ${{ matrix.build }}
+        run: |
+          Set-Location -LiteralPath $env:SITE
+          $report = "$env:RUNNER_TEMP/result.json"
+          if ($env:BENCH -eq 'notes') {
+            node test/verify-stored-notes.mjs
+            exit $LASTEXITCODE
+          }
+          if ($env:BENCH -eq 'desktop') {
+            foreach ($case in @('test/menu-probe.mjs','test/dialog-probe.mjs')) {
+              node $case
+              if ($LASTEXITCODE -ne 0) { throw "Desktop fixture failed: $case" }
+            }
+            foreach ($entry in @('invoke','click','keys')) {
+              $env:UIA_CASE=$entry
+              node test/wave6/fixture-edge-select.mjs
+              if ($LASTEXITCODE -ne 0) { throw "Choice not confirmed: $entry" }
+            }
+            exit 0
+          }
+          switch ($env:BENCH) {
+            'mixed' { node test/wave6/bench-b1-b2-mixed-workflow-e2e.mjs "--report=$report" }
+            'extension' { node test/wave6/bench-b3-b4-real-extension-e2e.mjs --strict --browser=edge "--report=$report" }
+            'chat' { node test/wave6/bench-b5-electron-live-http-e2e.mjs --rounds=2 "--report=$report" }
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Task failed: $env:BENCH" }
+          $res = Get-Content -LiteralPath $report -Encoding UTF8 -Raw | ConvertFrom-Json
+          Write-Host "OUTCOME $env:BENCH $($res.passed) $($res.skipped) $($res.totalMs) $($res.durationMs) $($res.b1.stepsCompleted)"
+          if ($res.skipped -or $res.passed -eq $false) { throw 'Missing task coverage' }
+          if ($env:BENCH -eq 'mixed') {
+            Write-Host "FILES $($res.b1.stepsCompleted) steps, upload=$($res.b1.portalUploadSha256Match), replay=$($res.b2.portalUploadSha256Match), distinct=$($res.b2.dynamicArtifactRebound)"
+            if ($res.b1.stepsCompleted -ne 12 -or !$res.b1.portalUploadSha256Match -or !$res.b2.portalUploadSha256Match -or !$res.b2.dynamicArtifactRebound) { throw 'Incorrect workflow output' }
+          }
