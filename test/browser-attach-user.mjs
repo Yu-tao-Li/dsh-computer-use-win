@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import { once } from 'node:events';
 import http from 'node:http';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -44,8 +45,15 @@ try {
   assert.equal(handshakes, 0); assert.equal(listed.browsers.length, 1);
   assert.match(listed.browsers[0].name, /chrome/); assert.equal(listed.browsers[0].status, 'available');
   const key = listed.browsers[0].id, args = { elementId: key + ':connect', value: 'connect' };
-  const pending = lane.run('set_value', args, {});
-  await new Promise(r => setTimeout(r, 70));
+  // Wait until the fixture actually accepts the connection before testing
+  // concurrency or cancellation. A failed attach must also end the wait.
+  async function startAttach(request) {
+    const accepted = once(held, 'connection', { signal: AbortSignal.timeout(5000) });
+    const result = lane.run('set_value', args, request);
+    await Promise.race([accepted, result]);
+    return { result };
+  }
+  const { result: pending } = await startAttach({});
   assert.equal(handshakes, 1);
   await assert.rejects(lane.run('set_value',args,{}),/BROWSER_ATTACH_IN_PROGRESS/);
   assert.equal(handshakes,1,'Concurrent explicit requests cannot stack consent prompts');
@@ -56,8 +64,9 @@ try {
   assert.equal((await lane.annotateWindows({ windows: [] })).browserLane.browsers[0].status, 'timedOut');
   await assert.rejects(lane.run('set_value', args, {})); assert.equal(handshakes, 2, 'An explicit retry makes one new handshake');
   const request = {};
-  const cancelled = lane.run('set_value', args, request);
-  await new Promise(r => setTimeout(r, 60)); request.cancelled = true;
+  const { result: cancelled } = await startAttach(request);
+  assert.equal(handshakes, 3, 'Cancellation exercises a pending handshake');
+  request.cancelled = true;
   await assert.rejects(cancelled, /COMPUTER_USE_CANCELLED/);
   const count = handshakes; await lane.annotateWindows({ windows: [] }); assert.equal(handshakes, count);
   await portFile('chrome', held.address().port, 'changed-after-restart');
