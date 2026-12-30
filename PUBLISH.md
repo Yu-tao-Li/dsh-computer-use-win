@@ -139,6 +139,45 @@ gh workflow run release.yml --ref "$tag" -f "verified_run=$run" -f "commit=$sha"
 
 ## 附录：首次接入与凭据
 
+### 可选的版本提醒
+
+通常省略 `wcuAdvisory`。有明确需要时，在发布 PR 中写明原因、影响版本和时限，核对中英文内置提示，单独取得发送授权。普通第三方分发不代表冒充项目方收费。下面是离线校验示例，勿随正式包发布。
+
+```json
+{
+  "wcuAdvisory": {
+    "id": "example-1",
+    "kind": "security",
+    "minVersion": "1.0.0-rc.2",
+    "maxVersion": "1.0.0",
+    "startsAt": "2027-01-02T00:00:00Z",
+    "expiresAt": "2027-01-03T00:00:00Z"
+  }
+}
+```
+
+- 在 `package.json` 顶层最多放一个对象。只允许 `support`（停止支持）、`security`（先在仓库提供安全说明）、`impersonation`（冒充项目方投放广告或收费）、`integrity`（核对本机设置页文件）。展示文案及官网地址内置，不能附加正文、链接或命令。编号限 1–48 个小写英文字母、数字或连字符，以字母或数字开头。同一事项沿用同一编号。
+- 只有官方 npm 的直接响应能提供提醒。没有独立签名或实时推送。0.7.4 及更早的客户端不认识新字段。两个时间都必填，采用 UTC 整秒，含开始时刻、不含结束时刻，最长 180 天。上例只演示结构。
+- 以下选填条件同时满足才显示，信息不足时跳过。没有筛选条件才会覆盖所有支持该功能的版本，包括当前版本。版本均含上下限，可分别省略。写三段数字或带预发布后缀的版本，不加 `v` 和构建元数据。
+
+| 条件 | 在本机核对的内容 |
+| --- | --- |
+| `minVersion`、`maxVersion` | 已安装的插件版本 |
+| `minDsh`、`maxDsh` | 从宿主安装目录读到的 DSH 版本，不由桥接包推断 |
+| `feature` | `desktop`、`browser` 或 `extension` 已启用 |
+| `browser` | `edge`、`chrome` 或 `firefox` 已选用或已连接。指定 `extension` 时须有对应连接。不可与 `desktop` 混用 |
+| `clientSha256` | 与已核实的受影响样本 `mcp/client.js` 完全一致。不要只凭文件名或分发渠道认定风险 |
+| `officialClientSha256` | 与指定版本的官方设置页文件有差异。仅限 `integrity`，版本上下限必须相同，不得与上一项并用。先独立核对 npm 的签名和来源证明，再从该版 TGZ 提取原始文件计算摘要，不能使用工作树文件 |
+| `audienceSha256` | 用户主动输入接收码并确认，在 30 天内命中相同提醒编号和接收码摘要 |
+
+**单人和小组**。仅在双方约定时离线生成随机码。把下例的 `example-1` 换成实际提醒编号。同组共用一个码。通过已约定的渠道交给接收者，只把小写十六进制的摘要放入公开清单。不能使用姓名、账号、设备编号或可猜的短口令。清单公开，接收码仅控制显示，不能用来发送私密内容。
+
+```powershell
+node -e "const c=require('node:crypto'),code='cuwin-example-1-'+c.randomBytes(16).toString('hex'); console.log(code,c.createHash('sha256').update(code).digest('hex'))"
+```
+
+在隔离 Windows 环境执行 `node test/ui-copy.mjs`、`node test/npm-update.mjs` 和 `node test/client-settings-contract.mjs`。核对正常、命中与相邻未命中三组结果及安装包元数据。随新的 npm `latest` 版本生效，撤回时在下一正式版移除字段，已显示的提醒到期自动消失。紧急事项另用公开安全通告，定向联系优先使用约定渠道，不要为单独通知一个人发版。不要改推标签或借旧版弹窗重复提示。
+
 ### dshmarket
 
 首次收录才需处理 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 数据源。先查已有条目及上游贡献规范，再核对 `dsh-plugin` topic、`dsh.bundle`、[收录样例](publish/awesome-list-entry.yml)、[截图清单](screenshots.json)与 [商城配图](assets/market/)。样例中的旧版文案须按实际功能更新。日常发版无需重建仓库或重复申请收录。

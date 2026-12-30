@@ -32,7 +32,7 @@ app.whenReady().then(async()=>{
   await evaluate(
     "{const store=new Map();Object.defineProperty(window,'sessionStorage',{value:{getItem:key=>store.get(key)??null,setItem:(key,value)=>store.set(key,value),removeItem:key=>store.delete(key)}});}"+
     "window.__wcuUpdateDelayMs=0;window.fetchCalls=[];window.fakeFetch=null;"+
-    "window.fetch=async(url,init={})=>{const call={url:String(url),method:init.method||'GET',headers:init.headers||{},body:init.body?JSON.parse(init.body):undefined,done:false};window.fetchCalls.push(call);if(!window.fakeFetch)throw new TypeError('offline');const r=await window.fakeFetch(call);return {status:r.status,ok:r.status>=200&&r.status<300,json:async()=>{const out=r.body;call.done=true;return out;}};};"+
+    "window.fetch=async(url,init={})=>{const call={url:String(url),method:init.method||'GET',headers:init.headers||{},body:init.body?JSON.parse(init.body):undefined,done:false};window.fetchCalls.push(call);if(!window.fakeFetch)throw new TypeError('offline');const r=await window.fakeFetch(call);return {status:r.status,url:r.url??call.url,redirected:!!r.redirected,ok:r.status>=200&&r.status<300,json:async()=>{const out=r.body;call.done=true;return out;}};};"+
     "window.bump=v=>v.includes('-rc.')?v.split('-')[0]:v.replace(/(\\d+)$/,n=>String(+n+1));"+
     // The plugin's own npm update route (mcp/npm-update.mjs); `latest` is npm's.
     "window.fakeUpdate=o=>{let n=0;const route='/dsh-computer-use-win/api/npm-update';const fake=call=>{const u=call.url;"+
@@ -45,15 +45,15 @@ app.whenReady().then(async()=>{
         "if(id){if(o.lost||!o.operations)return {status:404,body:{}};const next=o.cancelled?{state:'cancelled'}:o.operations.shift()||{state:'running'};if(next.state==='failed'&&o.removeOnFailure)o.removed=true;return {status:200,body:{operation:{operationId:id,beforeVersion:o.installed,installedVersion:o.installed,progress:{phase:null},outcome:{restartRequired:true},failure:null,...next}}};}"+
         // As the plugin does: a running update first, then nothing newer than what is installed.
         "if(call.method==='POST'){if(o.busy)return {status:409,body:{failure:{code:'OPERATION_BUSY'}}};if(q.get('version')===o.installed)return {status:400,body:{failure:{code:'RESOLVED_VERSION_MISMATCH'}}};n++;return {status:202,body:{operation:{operationId:'boot-update-'+n,state:'running',progress:{phase:'resolving'}}}};}"+
-        "return o.absent||o.removed||!o.installed?{status:404,body:{}}:{status:200,body:{package:{source:'npm',installedVersion:o.installed,runningVersion:window.V,profile:o.profile||'desktop'}}};"+
+        "return o.absent||o.removed||!o.installed?{status:404,body:{}}:{status:200,body:{package:{source:'npm',installedVersion:o.installed,runningVersion:window.V,profile:o.profile||'desktop',dshVersion:o.host,clientSha256:o.clientSha256}}};"+
       "}"+
       "if(u.startsWith('/dsh-computer-use-win/api/browser-extension?openStore='))return {status:window.storeOpenStatus,body:{ok:window.storeOpenStatus===200}};"+
       "if(u==='/dsh-computer-use-win/api/browser-extension')return call.headers['x-wcu-request']==='1'?{status:200,body:JSON.parse(JSON.stringify(window.extensionState))}:{status:403,body:{}};"+
       "if(u==='/dsh-computer-use-win/api/restart')return call.method==='GET'?{status:200,body:{supported:!!o.pluginRestart}}:o.pluginRestart?{status:200,body:{ok:true}}:{status:409,body:{ok:false,error:'WCU_RESTART_UNSUPPORTED'}};"+
       "if(u==='https://registry.npmjs.org/dsh-computer-use-win/latest'&&o.npmDown)throw new TypeError('npm unreachable');"+
       "if(u==='https://registry.npmjs.org/dsh-computer-use-win/latest'&&o.npmStatus)return {status:o.npmStatus,body:{}};"+
-      "if(u==='https://mirrors.cloud.tencent.com/npm/dsh-computer-use-win/latest'&&o.mirror)return {status:200,body:{name:'dsh-computer-use-win',version:o.mirror,wcuNotice:o.notice}};"+
-      "if(u==='https://registry.npmjs.org/dsh-computer-use-win/latest'){const npm=o.npm===undefined?o.latest:o.npm;return npm?{status:200,body:{name:'dsh-computer-use-win',version:npm,wcuNotice:o.notice}}:{status:404,body:{error:'Not found'}};}"+
+      "if(u==='https://mirrors.cloud.tencent.com/npm/dsh-computer-use-win/latest'&&o.mirror)return {status:200,body:{name:'dsh-computer-use-win',version:o.mirror,wcuNotice:o.notice,wcuAdvisory:o.advisory}};"+
+      "if(u==='https://registry.npmjs.org/dsh-computer-use-win/latest'){const npm=o.npm===undefined?o.latest:o.npm;return npm?{status:200,redirected:o.redirected,url:o.url,body:{name:'dsh-computer-use-win',version:npm,wcuNotice:o.notice,wcuAdvisory:o.advisory}}:{status:404,body:{error:'Not found'}};}"+
       "return {status:404,body:null};};fake.o=o;return fake;};"+
     // #112: the plugin's browser extension route; nothing installed yet.
     "window.storeOpenStatus=200;window.extensionFolder='C:\\\\Users\\\\me\\\\AppData\\\\Local\\\\dsh-computer-use-win\\\\browser-extension';"+
@@ -2123,6 +2123,87 @@ app.whenReady().then(async()=>{
   await until("!document.querySelector('dialog[data-wincu-report-dialog]')");
   await evaluate("window.fakeFetch=window.baseFetch;void 0");
   const recheck=async fake=>{await evaluate("window.__wcuUpdateTest.reset();window.fetchCalls=[];window.fakeFetch="+fake+";window.__wcuUpdateTest.check();void 0");};
+  // Notices reuse the official version check. Nothing is sent when read or dismissed.
+  const bar='[data-wincu-advisory]';
+  const present="Boolean(document.querySelector('"+bar+"'))";
+  const verifyWebsite=async label=>{
+    const link=await evaluate("(()=>{const a=document.querySelector('"+bar+" a');return [a.parentElement.firstChild.textContent,a.textContent,a.href,a.target,a.rel,a.referrerPolicy,a.getBoundingClientRect().right<=document.querySelector('"+bar+"').getBoundingClientRect().right+1]})()");
+    assert.deepEqual(link,[label,'computeruse.win','https://computeruse.win/','_blank','noopener noreferrer','no-referrer',true]);
+    assert.equal(await evaluate("window.fetchCalls.some(c=>c.url.includes('computeruse.win'))||window.opened.length>0"),false);
+  };
+  assert.equal(await evaluate(present),false,'No placeholder on ordinary visits');
+  const bulletin=(id,opts='{}')=>"window.fakeUpdate({installed:window.V,latest:window.V,advisory:window.advisory('"+id+"'),...("+opts+")})";
+  await evaluate(`window.advisory=(id,kind='security')=>{
+    const utc=ms=>new Date(ms).toISOString().slice(0,19)+'Z';
+    return {id,kind,startsAt:utc(Date.now()-60000),expiresAt:utc(Date.now()+3600000)};
+  };void 0`);
+  const checkBar=async (id,opts)=>{
+    await recheck(bulletin(id,opts));
+    await until("!window.__wcuUpdateTest.state().checking");
+    await evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))");
+  };
+  for(const options of ["{npmDown:true,mirror:window.V}","{redirected:true}","{url:'https://example.org/'}",
+    "{advisory:{...window.advisory('skip'),html:'<div>'}}","{advisory:{...window.advisory('skip'),maxVersion:'0.0.1'}}"]){
+    await checkBar('skip',options);
+    assert.equal(await evaluate(present),false,options);
+  }
+  await checkBar('host',"{host:'0.4.0-rc.2',advisory:{...window.advisory('host'),minDsh:'0.4.0-rc.2',maxDsh:'0.4.0'}}");
+  await until(present);
+  await checkBar('missing',"{advisory:{...window.advisory('missing'),minDsh:'0.4.0-rc.2'}}");
+  assert.equal(await evaluate(present),false);
+  await checkBar('copy',"{clientSha256:'a'.repeat(64),advisory:{...window.advisory('copy','integrity'),minVersion:window.V,maxVersion:window.V,officialClientSha256:'b'.repeat(64)}}");
+  await until(present);
+  await checkBar('official',"{clientSha256:'b'.repeat(64),advisory:{...window.advisory('official','integrity'),minVersion:window.V,maxVersion:window.V,officialClientSha256:'b'.repeat(64)}}");
+  assert.equal(await evaluate(present),false);
+  // Winning the version race must neither trust a mirror's notice nor discard
+  // a slower official result. An old response cannot affect a newer check.
+  const slowOfficial=async id=>{
+    await recheck("(()=>{const base=window.fakeUpdate({installed:window.V,mirror:window.V,latest:window.V,advisory:window.advisory('"+id+"')});return call=>call.url.includes('registry.npmjs.org')?new Promise(resolve=>{window.answerNpm=()=>resolve(base(call))}):base(call)})()");
+    await until("window.__wcuUpdateTest.state().phase==='latest'&&!window.__wcuUpdateTest.state().checking");
+    assert.equal(await evaluate(present),false);
+    assert.equal(await evaluate("window.fetchCalls.filter(c=>c.url.endsWith('/latest')).length"),3);
+  };
+  await slowOfficial('late');
+  await evaluate('window.answerNpm();void 0');
+  await until(present);
+  await slowOfficial('stale');
+  await checkBar('clear',"{advisory:null}");
+  await evaluate('window.answerNpm();void 0');
+  await evaluate("new Promise(r=>requestAnimationFrame(()=>r(true)))");
+  assert.equal(await evaluate(present),false);
+  await evaluate("window.opened=[];window.noticeFocus=document.querySelector('[data-wincu-open-palette]');window.noticeFocus.focus()");
+  await checkBar('current',"{advisory:window.advisory('current','impersonation')}");
+  await until(present);
+  assert.ok(await evaluate("document.querySelector('"+bar+"').innerText.includes('激活费')"));
+  await verifyWebsite('官网');
+  assert.equal(await evaluate("document.activeElement===window.noticeFocus&&!document.querySelector('dialog[open]')"),true);
+  assert.equal(await evaluate("window.fetchCalls.filter(c=>c.url.endsWith('/latest')).length"),1);
+  await evaluate("window.renderPage('en')");
+  await until("document.querySelector('"+bar+"')?.innerText.includes('activation fee')");
+  await verifyWebsite('Official site');
+  await evaluate("document.querySelector('[data-wincu-dismiss-advisory]').click();window.renderPage('zh')");
+  await until("!"+present);
+  assert.equal(await evaluate("window.fetchCalls.some(c=>c.method==='POST')||!!window.snapshot.value.autoUpdate"),false);
+  await checkBar('current');
+  assert.equal(await evaluate(present),false,'An ID is offered once');
+  assert.equal(await evaluate("!!document.querySelector('"+bar+" a')"),false);
+  await evaluate("document.querySelector('[data-wincu-record]').click()");
+  await until("!!document.querySelector('[data-recording=true]')");
+  await checkBar('next');
+  assert.equal(await evaluate(present),false,'No interruption while capturing a shortcut');
+  await evaluate("document.querySelector('[data-wincu-record]').click()");
+  await until(present);
+  await evaluate("document.querySelector('[data-wincu-record]').click()");
+  await until("!"+present);
+  await evaluate("document.querySelector('[data-wincu-record]').click()");
+  await until(present);
+  await evaluate("window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.V});window.__wcuUpdateTest.check()");
+  await until("!"+present);
+  await checkBar('both',"{latest:window.bump(window.V),notice:{below:window.bump(window.V)}}");
+  assert.equal(await evaluate(present+"&&!document.querySelector('dialog[open]')"),true,'One inline notice when both formats apply');
+  await checkBar('away',"{advisory:{...window.advisory('away'),expiresAt:new Date(Date.now()+3000).toISOString().slice(0,19)+'Z'}}");
+  await until(present);
+  await until("!"+present);
   // A release note is plain text from the official latest package only. Reading
   // or deferring it must never initiate installation or change auto-update.
   const checkNotice=async extra=>{
@@ -2469,11 +2550,16 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate(updateSwitches),'自动检查:true:false 自动更新:true:false');
   assert.ok(await evaluate("!!document.querySelector('[data-wincu-updates] .wcu-item:nth-child(2) .wcu-art circle')"),'The picture shows the installed tick once Auto-update is on');
   await savePicture('updates-card-auto.png');
+  // A stale result checked on page entry does not auto-install.
+  await evaluate("window.__wcuUpdateTest.reset();window.fetchCalls=[];window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),advisory:window.advisory('page-check')});window.__wcuUpdateTest.check(false)");
+  await until(present);
+  assert.equal(await evaluate("window.fetchCalls.some(c=>c.method==='POST')"),false);
   // With Auto-update the check at DSH start installs what it found, the way
   // Update does (the folder check, then one request for npm's exact version),
   // and opens no dialog: the title says Updated and offers the restart.
-  await startup("window.fakeUpdate({installed:window.V,latest:window.bump(window.V),ready:'free',operations:[{state:'running',progress:{phase:'downloading',downloaded:131072,size:524288}},{state:'running',progress:{phase:'linking'}},{state:'succeeded',installedVersion:window.bump(window.V)}]})");
+  await startup("window.fakeUpdate({installed:window.V,latest:window.bump(window.V),advisory:window.advisory('auto'),ready:'free',operations:[{state:'running',progress:{phase:'downloading',downloaded:131072,size:524288}},{state:'running',progress:{phase:'linking'}},{state:'succeeded',installedVersion:window.bump(window.V)}]})");
   await until("window.startupDone&&window.__wcuUpdateTest.state().phase==='updated'");
+  assert.equal(await evaluate(present),false,'No notice during installation or restart');
   assert.deepEqual(await evaluate(posts+".map(c=>c.url)"),['/dsh-computer-use-win/api/npm-update?version='+await evaluate('window.bump(window.V)')],'One request for the exact npm version');
   assert.equal(await evaluate("window.fakeFetch.o.readyCalls"),1,'The plugin folder is checked first, as for Update');
   await new Promise(resolve=>setTimeout(resolve,300));
@@ -2537,7 +2623,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("window.updateAsks().length+'|'+window.__wcuUpdateTest.state().phase"),'0|idle','Nothing is asked at DSH start');
   await evaluate("window.__wcuUpdateTest.reset();window.fakeFetch=null;window.__wcuUpdateTest.check()");
   await until("window.__wcuUpdateTest.state().phase==='unknown'");
-  await evaluate("window.fetchCalls=[];window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),operations:[]});window.root.render(React.createElement('span',null,'closed'))");
+  await evaluate("window.fetchCalls=[];window.fakeFetch=window.fakeUpdate({installed:window.V,latest:window.bump(window.V),advisory:window.advisory('manual'),operations:[]});window.root.render(React.createElement('span',null,'closed'))");
   await until("!document.getElementById('wincu-page-updateCheck')");
   await evaluate("window.renderPage('zh')");
   await until("!!document.getElementById('wincu-page-updateCheck')");
@@ -2545,6 +2631,8 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("window.updateAsks().length"),0,'Opening the page does not check either');
   await evaluate("document.querySelector('[data-wincu-update-check]').click()");
   await until("!!document.querySelector('[data-wincu-update-now]')");
+  await until(present);
+  assert.equal(await evaluate("window.updateAsks().filter(c=>c.url.endsWith('/latest')).length"),1,'Only on the explicit check');
   // Auto-check back on: Auto-update returns with its choice; then off again.
   await evaluate("document.getElementById('wincu-page-updateCheck').click()");
   await until("window.snapshot.value.updateCheck===true");

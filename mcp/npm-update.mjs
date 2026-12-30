@@ -142,9 +142,9 @@ async function statIfPresent(file) {
   try { return await lstat(file); } catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
 }
 
-async function fileDigest(file) {
+async function fileDigest(file, options) {
   const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  for await (const chunk of createReadStream(file, options)) hash.update(chunk);
   return hash.digest('hex');
 }
 
@@ -278,6 +278,33 @@ function runPnpm(profile, args, { signal, progress } = {}) {
 
 export function createNpmUpdateHandler({ getProfile, agentsRunning = () => false, root = PLUGIN_ROOT, registry = officialRegistry, registries, loadHost = hostTools, run = runPnpm, probe = probeReplaceable }) {
   let operation, abort, verifiedProfile, runningVersion, profileName = null;
+  // For local filtering in Settings only. Neither field is sent to a registry.
+  // Resolve the real host, never infer its version from an MCP bridge or a range.
+  let cachedClient;
+  async function localFacts(profile) {
+    const facts = {};
+    try {
+      const host = readManifest(path.dirname(createRequire(profile.installAnchor).resolve('@deepseek-ai/dsh/package.json')));
+      if (host.name === '@deepseek-ai/dsh' && typeof host.version === 'string') facts.dshVersion = host.version;
+    } catch { /* A bundled host may not expose the package. */ }
+    try {
+      const dir = path.join(root, 'mcp');
+      const file = path.join(dir, 'client.js');
+      if (!(await lstat(dir)).isDirectory()) return facts;
+      const identity = stat => [stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].join('/');
+      const stat = await lstat(file, { bigint: true });
+      if (!stat.isFile() || stat.size < 1n || stat.size > 4n * 1024n * 1024n) return facts;
+      const stamp = identity(stat);
+      if (cachedClient?.stamp !== stamp) {
+        const digest = await fileDigest(file, { end: Number(stat.size) - 1 });
+        const after = await lstat(file, { bigint: true });
+        if (!after.isFile() || identity(after) !== stamp) return facts;
+        cachedClient = { stamp, digest };
+      }
+      facts.clientSha256 = cachedClient.digest;
+    } catch { /* Missing, changing or unreadable files cannot match a rule. */ }
+    return facts;
+  }
   const sources = registries ?? (registry === officialRegistry ? [officialRegistry, ...npmMirrors] : [registry]);
   // The first registry that answers. A mirror is asked only when the one
   // before it cannot be reached; an answer naming another version still
@@ -403,7 +430,7 @@ export function createNpmUpdateHandler({ getProfile, agentsRunning = () => false
       return send(200, { operation });
     }
     if (!['GET', 'POST'].includes(request.method)) return send(405, {});
-    const describe = version => send(200, { package: { source:'npm', installedVersion:version, runningVersion, profile:profileName } });
+    const describe = (version, facts) => send(200, { package: { source:'npm', installedVersion:version, runningVersion, profile:profileName, ...facts } });
     const busy = () => request.method === 'GET' ? describe(operation.beforeVersion) : send(409, { failure:{ code:'OPERATION_BUSY' } });
     if (operation?.state === 'running') return busy();
     let context, beforeVersion;
@@ -413,7 +440,11 @@ export function createNpmUpdateHandler({ getProfile, agentsRunning = () => false
     } catch { /* The profile may be unsupported or concurrently changing. */ }
     if (operation?.state === 'running') return busy();
     if (!beforeVersion) return send(404, {});
-    if (request.method === 'GET') return describe(beforeVersion);
+    if (request.method === 'GET') {
+      if (beforeVersion !== runningVersion) return describe(beforeVersion);
+      const facts = await localFacts(context.profile);
+      return operation?.state === 'running' ? busy() : describe(beforeVersion, facts);
+    }
     const target = query.get('version');
     if (!context.semver.valid(target) || !context.semver.gt(target, beforeVersion)) return send(400, { failure:{ code:'RESOLVED_VERSION_MISMATCH' } });
     operation = { operationId:randomUUID(), state:'running', beforeVersion, progress:{phase:'resolving'} };
