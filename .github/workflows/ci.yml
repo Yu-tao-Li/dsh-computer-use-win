@@ -26,7 +26,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Restrict timing diagnostics to this disposable VM
         run: |
-          $timeout = Get-ItemPropertyValue -Path 'HKCU:\Control Panel\Desktop' -Name LowLevelHooksTimeout -ErrorAction SilentlyContinue
+          $timeout = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Control Panel\Desktop').GetValue('LowLevelHooksTimeout','unset')
           Write-Host "Explicit timeout setting (blank if absent) $timeout"
           @'
           import fs from 'node:fs';
