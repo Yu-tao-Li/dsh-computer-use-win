@@ -9,8 +9,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        src: [main, pr]
-        mode: [normal, repeat, delayed]
+        include:
+          - {mode: spoof, src: original, engine: firefox}
+          - {mode: spoof, src: fixed, engine: firefox}
+          - {mode: forms, src: original, engine: firefox}
+          - {mode: forms, src: fixed, engine: firefox}
+          - {mode: forms, src: fixed, engine: chrome}
+          - {mode: full, src: fixed, engine: firefox}
+          - {mode: full, src: fixed, engine: chrome}
     timeout-minutes: 12
     env:
       WINDOWS_CU_POWERSHELL: powershell.exe
@@ -24,35 +30,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        if: matrix.src == 'main'
-        with:
-          persist-credentials: false
-          ref: fbc37d3c99721d1b454ec36c7670a7084fab6134
-          path: baseline
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - if: matrix.src == 'main'
-        run: |
-          foreach ($item in @('mcp/policy.mjs','test/v7-iter5-w06-bgd-security.mjs','scripts/windows-uia.ps1','mcp/handoff-store.mjs','mcp/os-dialog-relay.mjs','mcp/server.mjs','test/v7-iter4-w09-artifact-dialog.mjs','test/v7-iter5-w07-snippet-dialog.mjs','test/v7-w6-security-redteam.mjs','test/v7-w5-os-dialog-relay.mjs','test/v7-w5-qa-dialog-and-ime.mjs','mcp/dsh-plugin.mjs','client/strings/zh.json','client/strings/en.json','client/src/main.js','test/handoff-store.mjs','test/v7-iter3-w13-server-ultra.mjs','test/v7-client-workbench.mjs','mcp/overlay-strings.mjs','mcp/client.js','scripts/native/wcu-native-netfx.dll','scripts/native/manifest.json')) {
-            Copy-Item -LiteralPath (Join-Path baseline $item) -Destination $item -Force
-          }
       - run: npm ci --no-audit --no-fund
-      - run: node test/measure-firefox-forms.mjs
-      - name: Observe dispatch and download chronology without logging form fields
+      - name: Check slow-dispatch controls and the full browser suite
         run: |
-          $rounds = 2
-          if ('${{ matrix.mode }}' -eq 'delayed') { $env:R10_DELAYED='1'; $rounds=1 }
-          $failed = 0
-          foreach ($i in 1..$rounds) {
-            node test/v7-w7-codex-r4-regressions.mjs firefox
-            $rc=$LASTEXITCODE
-            "R10END round=$i exit=$rc"
-            if ($rc -ne 0) { $failed++ }
-          }
-          if ($env:R10_DELAYED -eq '1') {
-            if ($failed -ne 1) { throw "Control did not reproduce the late-dispatch failure" }
-            exit 0
-          }
-          exit $failed
+          if ('${{ matrix.src }}' -eq 'original') { Copy-Item -LiteralPath test/original-form-fixture.mjs -Destination test/v7-w7-codex-r4-regressions.mjs -Force }
+          if ('${{ matrix.mode }}' -ne 'full') { node test/measure-dispatch.mjs ${{ matrix.mode }} }
+          if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw 'preparation failed' }
+          node test/v7-w7-codex-r4-regressions.mjs ${{ matrix.engine }}

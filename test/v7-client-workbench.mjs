@@ -203,11 +203,6 @@ function electronRunner() {
               window.__handoffSnapshot = { ok: true, state: 'paused_by_user', privacyCurtain: true, active: rec, current: rec, bySession: {}, revision: 2 };
               return jsonRes(200, { ok: true, state: 'paused_by_user', handoff: rec });
             }
-            if (body.op === 'stop_verify') {
-              if (window.__verifyFailure) return jsonRes(500, { ok: false });
-              window.__handoffSnapshot = { state: 'idle', revision: body.revision + 1 };
-              return jsonRes(200, { ok: true, applied: true });
-            }
             if (body.op === 'focus') return jsonRes(200, { ok: true, focused: true, handoff: window.__handoffSnapshot.active });
             if (body.op === 'complete' || body.op === 'approve_once' || body.op === 'stop') {
               const manual = window.__nextCompleteManualResume === true;
@@ -1071,51 +1066,6 @@ function electronRunner() {
     `);
 
     // =========================================================================
-    // Stop appears only for a persistent check in this chat, even with the tool menu hidden.
-    await evalJs(`
-      (() => {
-        window.__setVerification = (sessionId, rev, en) => {
-          const current = { sessionId, revision: rev, handoffId: 'hf-verify', state: 'resuming_verify', turn: 9 };
-          window.__handoffSnapshot = { current, active: null, revision: rev, state: current.state };
-          window.__wcuTestHooks.handoffClientStore.applySnapshot(window.__handoffSnapshot);
-          window.extraRoot.render(window.__React.createElement(window.__components.ChatControls, { sessionId: 'sess-verify', t: en ? window.tEn : window.tZh }));
-        };
-        window.snapshot = { ...window.snapshot, revision: window.snapshot.revision + 1, value: { ...window.snapshot.value, showChatControls: false } };
-        for (const l of window.listeners) l(window.snapshot);
-        window.__setVerification('sess-verify', 41, false);
-      })();
-    `);
-    await waitFor("document.querySelector('.wcu-verify-stop button')?.textContent === '停止'");
-    assert.equal(await evalJs("!!document.querySelector('[data-wincu-composer-toggle]')"), false);
-    assert.match(await evalJs("document.querySelector('.wcu-verify-stop button').getAttribute('aria-label')"), /不会撤销/);
-    await evalJs("window.__verifyFailure=true;window.__setVerification('sess-verify',41,false)");
-    await evalJs("(()=>{const b=document.querySelector('.wcu-verify-stop button'); b.focus(); b.click(); b.click();})()");
-    await waitFor("document.querySelector('.wcu-verify-stop')?.textContent.includes('重试')");
-    const posted = await evalJs("window.__apiCalls.filter(x=>x.body?.op==='stop_verify').map(x=>x.body)");
-    assert.deepEqual(posted, [{ op: 'stop_verify', source: 'chat_card', handoffId: 'hf-verify', sessionId: 'sess-verify', revision: 41, turn: 9 }]);
-    await evalJs("window.__setVerification('other',42,false)");
-    await waitFor("!document.querySelector('.wcu-verify-stop')");
-    // The offscreen BrowserWindow needs focus emulation to deliver focusin.
-    win.webContents.debugger.attach();
-    await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
-    await evalJs("window.__verifyFailure=false;window.__setVerification('sess-verify',43,true)");
-    await waitFor("document.querySelector('.wcu-verify-stop button')?.textContent === 'Stop'");
-    assert.match(await evalJs("document.querySelector('.wcu-verify-stop button').title"), /undo/i);
-    await evalJs(`(() => {
-      const input = document.createElement('input');
-      input.id = 'verify-origin';
-      document.body.appendChild(input);
-      input.focus();
-      const b = document.querySelector('.wcu-verify-stop button');
-      b.focus();
-      b.click();
-    })()`);
-    await waitFor("!document.querySelector('.wcu-verify-stop')");
-    assert.equal(await evalJs("window.__apiCalls.filter(x=>x.body?.op==='stop_verify').length"), 2);
-    assert.equal(await evalJs("document.activeElement.id"), 'verify-origin');
-    await evalJs("document.querySelector('#verify-origin').remove()");
-    win.webContents.debugger.detach();
-
     // Suite 7: SeriesRow offline HTML turn-report export button
     // =========================================================================
     await evalJs(`

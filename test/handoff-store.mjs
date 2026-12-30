@@ -446,10 +446,7 @@ try {
 
   // 7. Hardened HTTP + SSE handler tests.
   const dir4 = path.join(root, 's4');
-  const verificationStops = [];
-  const store4 = createHandoffStore({ controlDir: dir4, onStopTurn: (record, opts) => {
-    if (opts.verificationOnly) verificationStops.push(record.turn);
-  } });
+  const store4 = createHandoffStore({ controlDir: dir4 });
   const handler = createHandoffHttpHandler(store4);
 
   // 7a. Security negatives (must fail closed with 403).
@@ -476,34 +473,6 @@ try {
   assert.equal((await invokeDirect({ method: 'GET', headers: { host: '127.0.0.1:9999', 'x-wcu-request': '1', forwarded: 'for=127.0.0.1' }, socket: { remoteAddress: '127.0.0.1' } })).status, 403, 'forwarded rejected');
   assert.equal((await invokeDirect({ method: 'GET', headers: { host: '127.0.0.1:9999' }, socket: { remoteAddress: '127.0.0.1' } })).status, 403, 'Missing x-wcu-request header');
   assert.equal((await invokeDirect({ method: 'GET', headers: { host: '127.0.0.1:9999', 'x-wcu-request': '1', 'sec-fetch-site': 'cross-site' }, socket: { remoteAddress: '127.0.0.1' } })).status, 403, 'Cross-site rejected');
-
-  // Stopping verification must never upgrade history or cancel the wrong turn.
-  const verification = turn => {
-    const args = { sessionId: 'verify', source: 'chat_card', turn };
-    const rec = store4.requestHandoff({ ...args, reason: 'confirm_choice' });
-    const done = store4.handleAction({ ...args, op: 'complete', handoffId: rec.handoffId, revision: rec.revision });
-    assert.equal(done.applied, true);
-    return { ...args, op: 'stop_verify', handoffId: rec.handoffId, revision: store4.getSnapshot().current.revision };
-  };
-  const stopVerify = body => invokeDirect({ method: 'POST', body,
-    headers: { host: '127.0.0.1:9999', 'x-wcu-request': '1' }, socket: { remoteAddress: '127.0.0.1' } });
-  const unknown = verification(null);
-  assert.equal((await stopVerify(unknown)).status, 409);
-  assert.equal(store4.getSnapshot().state, 'resuming_verify');
-  assert.equal(store4.completeVerification(unknown.handoffId, { sessionId: 'verify' }).applied, true);
-  const previous = verification(4);
-  assert.equal(store4.completeVerification(previous.handoffId, { sessionId: 'verify' }).applied, true);
-  assert.equal((await stopVerify(previous)).status, 409);
-  const current = verification(5);
-  for (const patch of [previous, { turn: 4 }, { sessionId: 'other' }, { revision: current.revision - 1 }, { handoffId: undefined }]) {
-    assert.equal((await stopVerify({ ...current, ...patch })).status, 409);
-    assert.equal(store4.getSnapshot().state, 'resuming_verify');
-  }
-  assert.deepEqual(verificationStops, []);
-  const pair = await Promise.all([stopVerify(current), stopVerify(current)]);
-  assert.deepEqual(pair.map(r => r.status).sort(), [200, 409]);
-  assert.deepEqual(verificationStops, [5]);
-  assert.equal(store4.getSnapshot().state, 'idle');
 
   // 7b. Real HTTP server for GET, POST, and SSE stream.
   const server = http.createServer((req, res) => handler(req, res));

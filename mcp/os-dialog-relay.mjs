@@ -10,8 +10,6 @@ export const OS_DIALOG_KINDS = Object.freeze([
   'file_open',
   'file_save',
   'confirm_overwrite',
-  'confirm_exit',
-  'confirm_choice',
   'external_protocol',
   'print_dialog',
 ]);
@@ -1097,28 +1095,6 @@ export function classifyOsDialogWindow(win, childControls = []) {
     dialogMetaKind === 'overwrite_confirm' ||
     dialogMetaKind === 'wps_confirm_overwrite' ||
     ((isQtDialogClass || isWinUiDialogClass || isDirectUiModalClass || controlType === 'window') && !isWpsMainWindow && !isMainBrowserWindow);
-  // Button 7 ("No") can discard settings. Only a recognizable file question
-  // permits overwrite semantics. Exit requires one complete, unambiguous prompt.
-  const isChoice = isUserChoiceDialog(dialogMetaKind) || (isConfirmOverwriteSurface &&
-    !hasShellDefView && !hasFileDialogInput && (hasTaskDialogYesNo || hasLegacyYesNo || hasOverwriteButtons) &&
-    (ownerIsFileDialog || is32770));
-  if (isChoice) {
-    const prompts = controls.filter(c => !isButtonControl(c) && (c.name || c.value) &&
-      !['titlebar', 'menubar', 'menuitem'].includes(c.controlType));
-    const prompt = prompts.map(c => c.name || c.value).join(' ').trim();
-    const filePrompt = /^[^?？\r\n]+\.[\w-]{1,16}\s*(?:already exists\.?(?:\s*Do you want to replace it\?)?|已存在[。.]?(?:\s*要替换它吗[?？])?)$/i.test(prompt);
-    const emptyFilePrompt = !prompt && /^(?:confirm save as|确认另存为)$/i.test(title);
-    if (!filePrompt && !emptyFilePrompt &&
-        !/^(?:replace|overwrite|替换|覆盖)/i.test(qtOverwriteConfirmButton?.strippedName ?? '')) {
-      const exit = prompts.length === 1 && /^(?:(?:are you sure you want to |do you want to )?(?:exit|quit)(?: (?:the )?(?:setup|installer|installation|uninstaller|uninstall wizard))?|(?:是否|确定要|确认|真的要)?退出(?:安装程序|安装向导|卸载程序|卸载向导|安装|卸载)?(?:吗)?)[?？]$/i.test(prompts[0].name);
-      const kind = exit ? 'confirm_exit' : 'confirm_choice';
-      return {
-        ...emptyClassification(kind), kind, dialogKind: kind, isModal: true, isChildModal: true,
-        riskLevel: 'high', requiresHumanHandoff: true, requiresHumanConfirmation: true,
-        immediateHandoff: true, handoffReason: kind,
-      };
-    }
-  }
   const isConfirmOverwrite =
     !hasShellDefView &&
     !hasFileDialogInput &&
@@ -1714,9 +1690,6 @@ export function classifySaveDialogButton(control, dialogClassification = null) {
   const rawName = normalized.name;
   const cType = normalized.controlType;
   const dialogKind = cleanText(dialogClassification?.kind ?? dialogClassification?.dialogKind ?? '').toLowerCase();
-  if (isUserChoiceDialog(dialogKind)) {
-    return { role: 'other', requiresHumanHandoff: true, shouldRegisterArtifact: false, reason: dialogKind };
-  }
   const rec = dialogClassification?.recommendedControls ?? null;
   const matched = dialogClassification?.matchedControls ?? null;
 
@@ -1793,9 +1766,6 @@ export function classifySaveDialogAction({ action, args = {}, control = null, di
   const act = cleanText(action).replace(/^(?:mcp__[^_]+__|web:)?windows_computer_use_/, '').toLowerCase();
   const safeArgs = args && typeof args === 'object' ? args : {};
   const dialogKind = cleanText(dialogClassification?.kind ?? dialogClassification?.dialogKind ?? '').toLowerCase();
-  if (isUserChoiceDialog(dialogKind)) {
-    return { role: 'other', requiresHumanHandoff: true, shouldRegisterArtifact: false, reason: dialogKind };
-  }
 
   if (act === 'keypress') {
     const rawKeys = Array.isArray(safeArgs.keys)
@@ -1926,16 +1896,8 @@ function isOverwriteConfirmKind(dialogKind) {
   return dialogKind === 'confirm_overwrite' || dialogKind === 'overwrite_confirm';
 }
 
-export function isUserChoiceDialog(kind) {
-  return kind === 'confirm_choice' || kind === 'confirm_exit';
-}
-
-function requiresConfirmation(kind) {
-  return isOverwriteConfirmKind(kind) || isUserChoiceDialog(kind);
-}
-
 function suggestedActionForDialogKind(dialogKind) {
-  if (dialogKind === 'external_protocol' || requiresConfirmation(dialogKind)) {
+  if (dialogKind === 'external_protocol' || isOverwriteConfirmKind(dialogKind)) {
     return 'human_handoff_required';
   }
   if (dialogKind === 'print_dialog') {
@@ -1945,12 +1907,12 @@ function suggestedActionForDialogKind(dialogKind) {
 }
 
 function requiresHandoffForDialogKind(dialogKind) {
-  return dialogKind === 'external_protocol' || requiresConfirmation(dialogKind) || dialogKind === 'print_dialog';
+  return dialogKind === 'external_protocol' || isOverwriteConfirmKind(dialogKind) || dialogKind === 'print_dialog';
 }
 
 function snapshotModalEntry(entry) {
-  const needsConfirmation = requiresConfirmation(entry.dialogKind);
-  const immediateHandoff = needsConfirmation || entry.dialogKind === 'external_protocol';
+  const isOverwrite = isOverwriteConfirmKind(entry.dialogKind);
+  const immediateHandoff = isOverwrite || entry.dialogKind === 'external_protocol';
   const localPdfSafe = entry.dialogKind === 'print_dialog' && entry.localPdfOutputSafe === true;
   return {
     active: true,
@@ -1967,7 +1929,7 @@ function snapshotModalEntry(entry) {
     updatedAt: entry.updatedAt,
     expiresAt: entry.expiresAt,
     requiresHumanHandoff: localPdfSafe ? false : requiresHandoffForDialogKind(entry.dialogKind),
-    ...(needsConfirmation ? { requiresHumanConfirmation: true } : {}),
+    ...(isOverwrite ? { requiresHumanConfirmation: true } : {}),
     ...(immediateHandoff ? { immediateHandoff: true } : {}),
     ...(entry.virtualPdfPrinterDetected ? { virtualPdfPrinterDetected: true, localPdfOutputSafe: true } : {}),
     ...(entry.printToPdfStageTwo ? { printToPdfStageTwo: true } : {}),
@@ -2220,7 +2182,7 @@ export function createActiveModalRelay({ ttlMs = DEFAULT_MODAL_RELAY_TTL_MS, now
     }
 
     if (!matched) return { blocked: false };
-    const needsConfirmation = requiresConfirmation(matched.dialogKind);
+    const isOverwrite = isOverwriteConfirmKind(matched.dialogKind);
     const localPdfSafe = matched.dialogKind === 'print_dialog' && matched.localPdfOutputSafe === true;
     return {
       blocked: true,
@@ -2231,7 +2193,7 @@ export function createActiveModalRelay({ ttlMs = DEFAULT_MODAL_RELAY_TTL_MS, now
       dialogTitle: matched.dialogTitle,
       ownerWindowHandle: matched.ownerWindowHandle,
       requiresHumanHandoff: localPdfSafe ? false : requiresHandoffForDialogKind(matched.dialogKind),
-      ...(needsConfirmation ? { requiresHumanConfirmation: true, immediateHandoff: true } : {}),
+      ...(isOverwrite ? { requiresHumanConfirmation: true, immediateHandoff: true } : {}),
       ...(matched.virtualPdfPrinterDetected ? { virtualPdfPrinterDetected: true, localPdfOutputSafe: true } : {}),
       ...(matched.printToPdfStageTwo ? { printToPdfStageTwo: true, defaultExtension: matched.defaultExtension || '.pdf' } : {}),
       suggestedAction: localPdfSafe ? 'handle_os_dialog_on_desktop' : suggestedActionForDialogKind(matched.dialogKind),
@@ -2394,7 +2356,7 @@ export function createActiveModalRelay({ ttlMs = DEFAULT_MODAL_RELAY_TTL_MS, now
     const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
 
     const candidates = sortedEntries(entry => {
-      if (!requiresConfirmation(entry.dialogKind) && entry.dialogKind !== 'external_protocol') {
+      if (!isOverwriteConfirmKind(entry.dialogKind) && entry.dialogKind !== 'external_protocol') {
         return false;
       }
       if (sid && entry.sessionId !== sid) return false;
@@ -2414,7 +2376,7 @@ export function createActiveModalRelay({ ttlMs = DEFAULT_MODAL_RELAY_TTL_MS, now
       canonicalKind: isOverwrite ? 'confirm_overwrite' : hit.dialogKind,
       dialogTitle: hit.dialogTitle,
       ownerWindowHandle: hit.ownerWindowHandle,
-      requiresHumanConfirmation: isOverwrite || isUserChoiceDialog(hit.dialogKind),
+      requiresHumanConfirmation: isOverwrite,
       requiresHumanHandoff: true,
       suggestedAction: 'human_handoff_required',
       modal: snapshotModalEntry(hit),

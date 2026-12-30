@@ -2572,7 +2572,6 @@ if (runPart('chrome') || runPart('firefox')) {
     let dupCounter = 0;
     const dlEvents = [];
     const formTimedEvents = [];
-    let formPageOriginTime = 0;
     let r10FormGet204 = false;
     let r10FormPost204 = false;
     let r11FormB204 = false;
@@ -2670,20 +2669,19 @@ if (runPart('chrome') || runPart('firefox')) {
         return;
       }
       if (u.pathname === '/r11-form-page') {
-        formPageOriginTime = Date.now();
         const hasBg = u.searchParams.get('bg') === '1';
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(`<!doctype html><html><meta charset="utf-8"><title>R11 Form Restore</title><body>
           <script>
-            fetch('/r10-scheduled');
-            if (${hasBg}) setTimeout(() => {
+            // Start a separate timer task only after the form dispatch is in progress.
+            if (${hasBg}) addEventListener('submit', () => setTimeout(() => {
               const a = document.createElement('a');
               a.href = '/r11-form-slow-${runToken8}.txt?period=current';
               a.download = 'r11-form-slow-${runToken8}.txt';
               document.body.append(a);
               a.click();
               a.remove();
-            }, 1600);
+            }, 100), { once: true });
           </script>
           <iframe name="r11down" hidden></iframe>
           <button id="r11-other" onclick="fetch('/next-click')">Other</button>
@@ -2696,13 +2694,6 @@ if (runPart('chrome') || runPart('firefox')) {
             <button type="button" id="r11-b-faswap" onclick="const s=document.getElementById('r11-sub-fa');s.setAttribute('formaction','/r11-form-other-${runToken8}.txt');try{this.form.requestSubmit(s)}finally{s.removeAttribute('formaction')}">R11FormActionSwap</button>
           </form>
         </body></html>`);
-        return;
-      }
-      if (u.pathname === '/r10-scheduled') {
-        formPageOriginTime = Date.now();
-        formTimedEvents.push(['/r10-scheduled', formPageOriginTime]);
-        res.writeHead(204);
-        res.end();
         return;
       }
       if (u.pathname === `/r10-form-slow-${runToken8}.txt`) {
@@ -2741,22 +2732,21 @@ if (runPart('chrome') || runPart('firefox')) {
         return;
       }
       if (u.pathname === '/r10-form-page') {
-        formPageOriginTime = Date.now();
         const mode = u.searchParams.get('mode') || 'get';
         const hasBg = u.searchParams.get('bg') === '1';
         const formMethod = mode === 'post204' ? 'post' : 'get';
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(`<!doctype html><html><meta charset="utf-8"><title>R10 Form Attribution</title><body>
           <script>
-            fetch('/r10-scheduled');
-            if (${hasBg}) setTimeout(() => {
+            // Start a separate timer task only after the form dispatch is in progress.
+            if (${hasBg}) addEventListener('submit', () => setTimeout(() => {
               const a = document.createElement('a');
               a.href = '/r10-form-slow-${runToken8}.txt';
               a.download = 'r10-form-slow-${runToken8}.txt';
               document.body.append(a);
               a.click();
               a.remove();
-            }, 1400);
+            }, 100), { once: true });
           </script>
           <iframe name="r10down" hidden></iframe>
           <button id="r10-other" onclick="fetch('/next-click')">Other</button>
@@ -2842,7 +2832,15 @@ if (runPart('chrome') || runPart('firefox')) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(`<!doctype html><meta charset="utf-8"><title>R5 Downloads</title><body>
           <script>
-            function dl(url, name) {
+            // A slow runner may still be finding the second control when the prior timer expires.
+            // Only those negative controls hold its download until the next click task has ended.
+            const pendingWindow = ${autoOnload || u.searchParams.has('prior')} && new Promise(resolve => {
+              addEventListener('click', e => {
+                if (e.target.matches('#b-nothing, [id^="b-spoof-"]')) setTimeout(resolve, 0);
+              }, true);
+            });
+            async function dl(url, name) {
+              if (pendingWindow && name.startsWith('report-slow-')) await pendingWindow;
               const a = document.createElement('a');
               a.href = url;
               a.download = name;
@@ -2912,7 +2910,7 @@ if (runPart('chrome') || runPart('firefox')) {
 
       // 8B-2: R5-02 Prior Delayed (1450ms) -> batch([click Nothing expectEffect download_start requiresTerminal:true, click Other])
       dlEvents.length = 0;
-      const tabLate = await openTab(mcp, `${origin}/form`);
+      const tabLate = await openTab(mcp, `${origin}/form?prior`);
       const delayedBtn = await findBrowserId(mcp, tabLate, 'Delayed');
       await mcp.call('windows_computer_use_click', { browserTab: tabLate, elementId: delayedBtn });
       const nothingBtn = await findBrowserId(mcp, tabLate, 'Nothing');
@@ -2959,7 +2957,7 @@ if (runPart('chrome') || runPart('firefox')) {
         ['DelayedTwo', 'Nothing'],
       ]) {
         dlEvents.length = 0;
-        const tabSpoof = await openTab(mcp, `${origin}/form`);
+        const tabSpoof = await openTab(mcp, `${origin}/form?prior`);
         const dBtn = await findBrowserId(mcp, tabSpoof, priorLabel);
         const sLink = await findBrowserId(mcp, tabSpoof, spoofLabel);
         const oBtn = await findBrowserId(mcp, tabSpoof, 'Other');
@@ -2982,7 +2980,7 @@ if (runPart('chrome') || runPart('firefox')) {
         assert.equal(spoofBatch.ok, false, `${eng.name} R7-01 ${priorLabel}+${spoofLabel} must stay unconfirmed: ${JSON.stringify(spoofBatch)}`);
         assert.equal(spoofBatch.completed, 0, `${eng.name} R7-01 ${priorLabel}+${spoofLabel} completed must be 0: ${JSON.stringify(spoofBatch)}`);
         assert.equal(spoofBatch.steps?.[0]?.v7?.outcome, 'unconfirmed');
-        assert.equal(spoofBatch.steps?.[0]?.v7?.reason, 'download_attribution_ambiguous');
+        assert.equal(spoofBatch.steps?.[0]?.v7?.reason, 'download_attribution_ambiguous', `${eng.name} ${priorLabel} + ${spoofLabel}: ${JSON.stringify(spoofBatch.steps?.[0]?.v7)}`);
         assert.ok(
           String(spoofBatch.steps?.[0]?.v7?.recovery?.recoveryHint ?? '').includes('uniquely attributed'),
           `${eng.name} R7-02 recoveryHint must explain ambiguous download attribution: ${JSON.stringify(spoofBatch.steps?.[0]?.v7?.recovery)}`,
@@ -3080,9 +3078,6 @@ if (runPart('chrome') || runPart('firefox')) {
           const tabR10 = await openTab(mcp, `${origin}/r10-form-page?${qstr}`);
           const subId = await findBrowserId(mcp, tabR10, 'R10Submit');
           const othId = await findBrowserId(mcp, tabR10, 'Other');
-          await delay(Math.max(0, formPageOriginTime + 1400 - 240 - Date.now()));
-          if (process.env.R10_DELAYED==='1') await delay(405);
-          const r10Attempt = Date.now();
           const rawR10 = await mcp.call('windows_computer_use_batch', {
             browserTab: tabR10,
             steps: [
@@ -3094,8 +3089,8 @@ if (runPart('chrome') || runPart('firefox')) {
           const bR10 = parsePrimary(rawR10);
           const formHit = formTimedEvents.find(([e]) => e.includes(`${r10SlowName}?period=current`) || e.startsWith(`POST /${r10SlowName}`));
           const bgHit = formTimedEvents.find(([e]) => e === `GET /${r10SlowName}`);
-          console.log('R10CASE', JSON.stringify({label, dispatched:r10Attempt - formPageOriginTime, t:r10Attempt, form:formHit?.[1]-r10Attempt, bg:bgHit?.[1]-r10Attempt, duration:Date.now()-r10Attempt, reason:bR10.steps?.[0]?.v7?.reason, follow:dlEvents.includes('/next-click')}));
           assert.ok(formHit && bgHit, `${eng.name} R10 ${label} HTTP event order window missed: ${JSON.stringify(formTimedEvents)}`);
+          assert.ok(bgHit[1] >= formHit[1], `${eng.name} R10 ${label} must submit before background download`);
           assert.equal(bR10.ok, false, `${eng.name} R10 ${label} must stay unconfirmed: ${JSON.stringify(bR10)}`);
           assert.equal(bR10.completed, 0);
           assert.equal(bR10.steps?.[0]?.v7?.outcome, 'unconfirmed');
@@ -3126,7 +3121,6 @@ if (runPart('chrome') || runPart('firefox')) {
             ],
           });
           const bPos = parsePrimary(rawPos);
-          console.log('R10CASE',JSON.stringify({label:btnLabel, status:bPos.steps?.[0]?.v7?.outcome, events:formTimedEvents.map(x=>x[1])}));
           assert.ok(formTimedEvents.some(([e]) => e === expectReq), `${eng.name} R10 ${btnLabel} wire URL mismatch, expected ${expectReq}, got ${JSON.stringify(formTimedEvents)}`);
           if (btnLabel === 'R10Dup') {
             assert.equal(r10DupSeqSeen, '1', `${eng.name} R10Dup formdata event must fire exactly once (seq=1), got ${r10DupSeqSeen}`);
@@ -3146,16 +3140,15 @@ if (runPart('chrome') || runPart('firefox')) {
         const r11SlowName = `r11-form-slow-${runToken8}.txt`;
         const r11OtherName = `r11-form-other-${runToken8}.txt`;
         r11FormB204 = true;
-        for (const [label, btnLabel, offsetMs] of [
-          ['restore-action-bg', 'R11Restore', 300],
-          ['restore-formaction-bg', 'R11FormActionSwap', 360],
+        for (const [label, btnLabel] of [
+          ['restore-action-bg', 'R11Restore'],
+          ['restore-formaction-bg', 'R11FormActionSwap'],
         ]) {
           dlEvents.length = 0;
           formTimedEvents.length = 0;
           const tabR11 = await openTab(mcp, `${origin}/r11-form-page?bg=1`);
           const bId = await findBrowserId(mcp, tabR11, btnLabel);
           const oId = await findBrowserId(mcp, tabR11, 'Other');
-          await delay(Math.max(0, formPageOriginTime + 1600 - offsetMs - Date.now()));
           const rawR11 = await mcp.call('windows_computer_use_batch', {
             browserTab: tabR11,
             steps: [
@@ -3323,7 +3316,6 @@ if (runPart('chrome') || runPart('firefox')) {
 
       r5EngineResults[eng.name] = 'passed';
     } finally {
-      (mcp?.stderr??'').split(/\r?\n/).filter(l=>l.startsWith('R10META ')||l.startsWith('R10NET ')).forEach(l=>console.log(l));
       await stopMcpClient(mcp);
       await closeServer(server);
       await cleanupDir(dirs.root);

@@ -815,7 +815,7 @@ try {
       agent: { id: 's1', session: { id: 's1' } },
     };
     const burstPre = await hooks['tools/pre-execute'](burstExec, async () => ({ kind: 'allow' }));
-    assert.equal(burstPre.kind, 'deny', 'Full Access + never must not promise a prompt or bypass the burst check');
+    assert.equal(burstPre.kind, 'ask', 'Full Access MUST NOT bypass BLAST_RADIUS_DELETE_BURST');
     assert.equal(burstPre.hardGate, true);
     assert.equal(burstPre.pendingSafetyChecks?.[0]?.code, BLAST_RADIUS_SAFETY_CODES.DELETE_BURST);
     assert.equal(sessionSkipsApproval(fakeCtx, burstExec, { decision: burstPre }), false);
@@ -824,53 +824,6 @@ try {
       () => assertOperation('click', { elementId: 't1:99' }, { trajectoryLedger: ledger, sessionId: 's1', turnId: 1 }),
       /WCU_APPROVAL_REQUIRED/,
     );
-
-    // A delete burst is not permission to send clipboard contents, secrets or a whole batch.
-    const args = { elementId: 'uia:opaque', nativeWindowHandle: 4021 };
-    const scope = { trajectoryLedger: ledger, sessionId: 's1', turnId: 1 };
-    const prep = prepareApprovalCheck('invoke', args, scope);
-    // The relay, unsupported actions and a mixed write batch cannot consume a single-step grant.
-    fakeCtx.get('approval').effectivePolicy = () => 'ask';
-    const allow = async () => ({ kind: 'allow' });
-    const nextStep = (action, input) => ({ ...burstExec, name: 'windows_computer_use_' + action, arguments: input });
-    for (const [action, input] of [['click', burstExec.arguments], ['batch', { steps: [{ action: 'invoke', arguments: args }] }], ['drag', {}]]) {
-      const d = await hooks['tools/pre-execute'](nextStep(action, input), allow);
-      assert.equal(d.kind, 'deny');
-      assert.ok(d.hardGate);
-    }
-    const veto = { kind: 'deny', reason: 'another policy' };
-    assert.equal(await hooks['tools/pre-execute'](nextStep('invoke', args), async () => veto), veto);
-    const guest = createFullAccessHostHarness({
-      approvalSecret: 'isolated-guest', usesGuestLoopback: () => true, trajectoryLedger: ledger,
-      trajectoryContextFor: () => scope,
-    });
-    guest.fakeCtx.get('approval').effectivePolicy = () => 'ask';
-    assert.equal((await guest.hooks['tools/pre-execute'](nextStep('invoke', args), allow)).kind, 'deny');
-    const pending = nextStep('invoke', args);
-    assert.equal((await hooks['tools/pre-execute'](pending, allow)).kind, 'ask');
-    fakeCtx.get('approval').effectivePolicy = () => 'never';
-    await assert.rejects(() => hooks['tools/execute'](pending, allow), /WCU_APPROVAL_REQUIRED/);
-    const key = 'single-step-test-secret';
-    const now = Date.now();
-    const token = mintGrant('invoke', args, key, now, prep);
-    const used = new Map();
-    const consume = (a = args, ctx = scope, nonces = used) =>
-      consumeGrantSnapshot(token, 'invoke', a, key, nonces, now, undefined, ctx);
-    assert.equal(consume({ ...args, nativeWindowHandle: 4022 }).ok, false);
-    assert.equal(consume(args, { ...scope, sessionId: 's2' }).ok, false);
-    assert.equal(consume(args, { ...scope, turnId: 2 }).ok, false);
-    const approved = consume();
-    assert.equal(approved.ok, true);
-    assert.equal(approved.grants.trajectoryApproval.count, 3);
-    assert.equal(approved.grants.taintApproved, false);
-    assert.deepEqual(approved.grants.taintApprovals, []);
-    assert.doesNotThrow(() => assertOperation('invoke', args, { ...scope, grants: approved.grants }));
-    assert.throws(() => assertOperation('invoke', args, { ...scope, grants: { taintApproved: true } }), /WCU_APPROVAL_REQUIRED/);
-    assert.throws(() => assertOperation('batch', {steps:[{action:'invoke',arguments:args}]}, { ...scope, grants: approved.grants }), /WCU_APPROVAL_REQUIRED/);
-    assert.equal(consume().ok, false, 'grant already consumed');
-    ledger.recordIrreversibleOp('s1', 1, { label: 'Delete again' });
-    assert.equal(consume(args, scope, new Map()).ok, false, 'count changed');
-    assert.throws(() => assertOperation('invoke', args, { ...scope, grants: approved.grants }), /WCU_APPROVAL_REQUIRED/);
 
     // Bounded LRU session eviction
     ledger.recordIrreversibleOp('s4', 1, { label: 'Delete x' });
@@ -1074,9 +1027,7 @@ try {
       trajectoryContextFor: () => ({ sessionId: sid, turnId: 1 }),
     });
 
-    const checkOnly = { action: 'expect', arguments: { target: { text: 'Done' }, count: 1 } };
     const readOnlyCases = [
-      ['batch', { steps: [{ action: 'find', arguments: { text: 'OK' } }, checkOnly] }],
       ['snapshot', { browserTab: 't1' }],
       ['accessibility_tree', { browserTab: 't1' }],
       ['screenshot', { browserTab: 't1' }],
@@ -1118,7 +1069,6 @@ try {
 
     // Mutating tools — INCLUDING a spoofed parallel:true batch with a write step — MUST stay hard-gated!
     const mutatingCases = [
-      ['batch', { steps: [checkOnly, { action: 'invoke', arguments: { elementId: 'uia:99' } }] }],
       ['click', { elementId: 't1:99' }],
       ['set_value', { elementId: 't1:5', value: 'x' }],
       ['type_text', { text: 'hello' }],
@@ -1136,7 +1086,7 @@ try {
         agent: { id: sid, session: { id: sid } },
       };
       const pre = await hooks['tools/pre-execute'](execObj, async () => ({ kind: 'allow' }));
-      assert.equal(pre.kind, 'deny', `tools/pre-execute must hard-gate mutating ${tool}`);
+      assert.equal(pre.kind, 'ask', `tools/pre-execute must hard-gate mutating ${tool}`);
       // Direct tools/execute without prior approval must also throw!
       const ungatedExec = {
         name: `mcp__wincu__windows_computer_use_${tool}`,

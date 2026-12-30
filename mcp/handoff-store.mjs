@@ -103,7 +103,6 @@ export const HANDOFF_OPS = Object.freeze([
   'focus',
   'complete',
   'stop',
-  'stop_verify',
   'approve_once',
   'disable_privacy_curtain',
 ]);
@@ -143,8 +142,6 @@ export const DESKTOP_CLASS_A_REASONS = Object.freeze([
   'password_manager',
   'lock_screen',
   'confirm_overwrite',
-  'confirm_exit',
-  'confirm_choice',
   'print_dialog',
   'os_print_dialog',
 ]);
@@ -274,8 +271,6 @@ export const CLASS_A_REASONS = Object.freeze([
   'password_manager',
   'lock_screen',
   'confirm_overwrite',
-  'confirm_exit',
-  'confirm_choice',
   'print_dialog',
   'os_print_dialog',
 ]);
@@ -1295,7 +1290,7 @@ export function createHandoffStore({
       syncWatchRef();
 
       if (typeof onStopTurn === 'function') {
-        try { onStopTurn(sanitizePublicRecord(stoppedRecord), { source: effectiveSource, overrodeResume, verificationOnly: input.op === 'stop_verify' }); } catch {}
+        try { onStopTurn(sanitizePublicRecord(stoppedRecord), { source: effectiveSource, overrodeResume }); } catch {}
       }
 
       const resolution = {
@@ -1821,18 +1816,6 @@ export function createHandoffStore({
     const hasRevision = input.revision !== undefined && input.revision !== null;
     if (hasRevision && (!Number.isSafeInteger(input.revision) || input.revision < 0)) {
       return { ok: false, applied: false, error: 'INVALID_REVISION' };
-    }
-
-    // The inline button belongs to one verification, never to resolved history
-    // or a later task. Check and stop synchronously, preserving emergency Stop.
-    if (op === 'stop_verify') {
-      if (context.channel !== 'http') return { ok: false, applied: false, error: 'UNTRUSTED_SOURCE' };
-      if (!current || state !== 'resuming_verify' || handoffId !== current.handoffId ||
-          input.revision !== current.revision || !current.sessionId || input.sessionId !== current.sessionId ||
-          !Number.isSafeInteger(current.turn) || input.turn !== current.turn) {
-        return { ok: false, applied: false, error: 'STALE_REVISION' };
-      }
-      return applyStop({ handoffId, source, input, context });
     }
 
     // STOP always takes absolute precedence over revision races, while still enforcing session/handoff authorization.
@@ -2975,7 +2958,7 @@ export function createHandoffHttpHandler(
       const parsed = await readJsonBody(request);
       if (!parsed.ok) return sendJson(parsed.status, { ok: false, error: parsed.error });
       const body = parsed.body;
-      if (!exactKeys(body, body?.op === 'stop_verify' ? [...ALLOWED_POST_KEYS, 'turn'] : ALLOWED_POST_KEYS)) {
+      if (!exactKeys(body, ALLOWED_POST_KEYS)) {
         return sendJson(400, { ok: false, error: 'INVALID_BODY' });
       }
       if (typeof body.op !== 'string' || !HANDOFF_OPS.includes(body.op)) {

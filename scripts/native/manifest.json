@@ -5,8 +5,8 @@
     "helpers":  {
                     "native":  {
                                    "file":  "wcu-native-netfx.dll",
-                                   "sourceHash":  "e00f1ead7fc3e419",
-                                   "sha256":  "9607634221056667201d66622393d6d63918330fd298f239cf834cbad955789d"
+                                   "sourceHash":  "f914568d76adb955",
+                                   "sha256":  "c332c9820e9477c2dc5a43eeb19d7f933624c0ac3f3306a7beb5b868ca89d868"
                                },
                     "ocr":  {
                                 "file":  "wcu-ocr-netfx.dll",

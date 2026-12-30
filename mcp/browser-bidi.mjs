@@ -2054,7 +2054,6 @@ export class BidiBrowserLane {
       }
     }
     const redirectChainUrls = Array.isArray(reqRec?.redirectChainUrls) ? [...reqRec.redirectChainUrls] : (dlUrl ? [dlUrl] : []);
-    if (dlUrl.includes('/r10-form-')) console.error('R10NET',JSON.stringify({ev:'begin',t:now,req:!!reqRec,obs:!!tab.downloadStartWatchers?.size,method:reqRec?.initialMethod,ts:p.timestamp}));
     const duplicateIndependentRequest = Boolean(reqRec?.duplicateIndependentRequest);
     const wfCtx = reqRec?.workflowRunId ? { runId: reqRec.workflowRunId, stepNumber: reqRec.producerStep } : (tab._activeWorkflowContext ?? null);
     const requestInitiatedObserved = Boolean(reqRec && Number.isFinite(reqRec.startedAt));
@@ -2401,7 +2400,6 @@ export class BidiBrowserLane {
             }
             if (reqMap.size >= 64 && !reqMap.has(reqUrl)) reqMap.delete(reqMap.keys().next().value);
             reqMap.set(reqUrl, { pending: list.slice(-8) });
-            if(reqUrl.includes('/r10-form-')) console.error('R10NET',JSON.stringify({ev:'request',t:nowReq,ts:p.timestamp,method:initialMethod,n:list.length}));
           }
           reqTab.requests.onRequestWillBeSent({
             requestId: p.request.request,
