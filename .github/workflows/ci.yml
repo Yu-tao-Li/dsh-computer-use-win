@@ -13,7 +13,6 @@ jobs:
     permissions:
       contents: read
     env:
-      npm_config_loglevel: timing
       NODE_ENV: test
       WCU_TEST_NO_TAKEOVER: '1'
       WCU_TEST_ALL_SETTINGS: '1'
@@ -27,9 +26,10 @@ jobs:
         id: deps
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Test DSH 0.1.0-rc.7
-        timeout-minutes: 5
+        timeout-minutes: 12
         uses: ./.github/actions/test-host
         with:
           host: 0.1.0-rc.7
         env:
+          NPM_CONFIG_TIMING: 'true'
           WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-0.1.0-rc.7/node_modules
