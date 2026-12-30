@@ -2134,9 +2134,22 @@ export function sanitizeDownloadDetail(item) {
   return detail;
 }
 
-export function reportDownloads(tab) {
-  const items = tab.downloads.map(sanitizeDownloadDetail);
-  tab.downloads = tab.downloads.filter(item => item.state === 'inProgress');
+// Progress updates can replace an extension record. Two transfers may
+// have the same name, so only compare the records and their stable IDs.
+function predatesAction(item, prior) {
+  return prior?.some(old => old === item
+    || (old.guid && old.guid === item.guid)
+    || (old.recordId && old.recordId === item.recordId)
+    || (Number.isInteger(old.chromeDownloadId) && old.chromeDownloadId === item.chromeDownloadId));
+}
+
+export function reportDownloads(tab, prior) {
+  const items = [];
+  tab.downloads = tab.downloads.filter(item => {
+    if (predatesAction(item, prior)) return true; // Keep for the next tab read.
+    items.push(sanitizeDownloadDetail(item));
+    return item.state === 'inProgress';
+  });
   return items;
 }
 
@@ -19901,6 +19914,7 @@ export class BrowserLane {
     const actionChecks = {};
     const actionDowngraded = [];
     const actionStartedAt = Date.now();
+    const priorDownloads = tab.downloads?.length ? tab.downloads.slice() : undefined;
     const diagErrBefore = tab._diagErrSeq ?? 0;
     let target;
     const coordinatePoint = args.x !== undefined ? await this.viewportPoint(tab, args) : null;
@@ -22254,7 +22268,7 @@ export class BrowserLane {
         }
       }
       // A download the action started is given a moment to finish.
-      for (let wait = Date.now() + 3000; tab.downloads.some(item => item.state === 'inProgress') && Date.now() < wait;) await sleep(100);
+      for (let wait = Date.now() + 3000; tab.downloads.some(item => item.state === 'inProgress' && !predatesAction(item, priorDownloads)) && Date.now() < wait;) await sleep(100);
       if (this._downloadVerifyTasks.size > 0) await this.flushDownloadVerifications();
     } finally {
       tab.acting--;
@@ -22289,7 +22303,7 @@ export class BrowserLane {
       detail.blockedNavigation = blockedNavigation;
       notes.push(blockedNavigation);
     }
-    const reportedDownloads = reportDownloads(tab);
+    const reportedDownloads = reportDownloads(tab, priorDownloads);
     const downloads = reportedDownloads.length ? reportedDownloads : (navTriggeredDownload?.downloads ?? []);
     if (downloads.length) {
       detail.downloads = downloads;
