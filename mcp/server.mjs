@@ -22022,23 +22022,21 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         && foundModalCache?.classification?.virtualPdfPrinterDetected === true
         && foundModalCache?.classification?.localPdfOutputSafe === true
         && foundModalCache?.classification?.requiresHumanHandoff === false;
-      if (MODAL_CLASS_A_KINDS.has(dialogKind) && !isSafeVirtualPdfPrint) {
-        const guardRes = checkDesktopModalActionGuard('click', { nativeWindowHandle: dialogHwndNum });
-        const normalizedHandoffKind = (dialogKind === 'confirm_overwrite' || dialogKind === 'overwrite_confirm') ? 'overwrite_confirm' : dialogKind;
-        request.batchHandoffResult = guardRes || handoffBlockedResponse(
+      const pauseForDialog = (hwnd, kind) => {
+        const dialogKind = kind === 'confirm_overwrite' ? 'overwrite_confirm' : kind;
+        request.batchHandoffResult = checkDesktopModalActionGuard('click', { nativeWindowHandle: hwnd }) || handoffBlockedResponse(
           {
-            reason: normalizedHandoffKind,
-            riskLevel: 'high',
-            riskClass: 'A',
-            privacyCurtain: true,
-            immediateHandoff: true,
-            dialogKind: normalizedHandoffKind,
-            where: { surface: 'desktop', nativeWindowHandle: String(dialogHwndNum) },
+            reason: dialogKind, riskLevel: 'high', riskClass: 'A', privacyCurtain: true,
+            immediateHandoff: true, dialogKind,
+            where: { surface: 'desktop', nativeWindowHandle: String(hwnd) },
           },
-          `WORKFLOW_HANDOFF_REQUIRED: native ${normalizedHandoffKind} dialog requires human confirmation.`,
+          `WORKFLOW_HANDOFF_REQUIRED: native ${dialogKind} dialog requires human confirmation.`,
         );
-        steps.push({ index: index + 1, action: 'bridge_wait_dialog', ok: false, handoffSuspend: true, immediateHandoff: true, dialogKind: normalizedHandoffKind });
+        steps.push({ index: index + 1, action: 'bridge_wait_dialog', ok: false, handoffSuspend: true, immediateHandoff: true, dialogHandle: hwnd, dialogKind });
         return 'handoff';
+      };
+      if (MODAL_CLASS_A_KINDS.has(dialogKind) && !isSafeVirtualPdfPrint) {
+        return pauseForDialog(dialogHwndNum, dialogKind);
       }
       if (spec.expectedKind && dialogKind !== spec.expectedKind) {
         steps.push({ index: index + 1, action: 'bridge_wait_dialog', ok: false, dialogKind, error: `BRIDGE_DIALOG_KIND_MISMATCH: expected '${spec.expectedKind}' but observed '${dialogKind}'.` });
@@ -22387,21 +22385,8 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         }
         if (immediateOverwriteInfo) {
           const owHwnd = Number(normalizeHwndKey(immediateOverwriteInfo.hwnd ?? immediateOverwriteInfo.nativeWindowHandle ?? dialogHwndNum)) || dialogHwndNum;
-          const guardRes = checkDesktopModalActionGuard('click', { nativeWindowHandle: owHwnd });
-          request.batchHandoffResult = guardRes || handoffBlockedResponse(
-            {
-              reason: 'overwrite_confirm',
-              riskLevel: 'high',
-              riskClass: 'A',
-              privacyCurtain: true,
-              immediateHandoff: true,
-              dialogKind: 'overwrite_confirm',
-              where: { surface: 'desktop', nativeWindowHandle: String(owHwnd) },
-            },
-            'WORKFLOW_HANDOFF_REQUIRED: Save As triggered an overwrite confirmation dialog; human confirmation is required.',
-          );
-          steps.push({ index: index + 1, action: 'bridge_wait_dialog', ok: false, handoffSuspend: true, immediateHandoff: true, dialogHandle: owHwnd, dialogKind: 'overwrite_confirm' });
-          return 'handoff';
+          const kind = immediateOverwriteInfo.kind;
+          return pauseForDialog(owHwnd, MODAL_CLASS_A_KINDS.has(kind) ? kind : 'confirm_choice');
         }
         if (!modalClosed) {
           // H04: Allow one bounded 40ms check_hwnds recheck before overwrite/still-open determination.
@@ -22425,26 +22410,11 @@ async function runBatch(args, request, deferredBatchTaint = null) {
               postConfirmDialogGone = true;
             }
           }
-          const overwriteModal = activeModalRelay.listActive().find(m =>
-            m && (m.dialogKind === 'confirm_overwrite' || m.dialogKind === 'overwrite_confirm')
+          const prompt = activeModalRelay.listActive().find(m =>
+            m && (isUserChoiceDialog(m.dialogKind) || m.dialogKind === 'confirm_overwrite' || m.dialogKind === 'overwrite_confirm')
           );
-          if (overwriteModal) {
-            const owHwnd = Number(normalizeHwndKey(overwriteModal.dialogHandle)) || dialogHwndNum;
-            const guardRes = checkDesktopModalActionGuard('click', { nativeWindowHandle: owHwnd });
-            request.batchHandoffResult = guardRes || handoffBlockedResponse(
-              {
-                reason: 'overwrite_confirm',
-                riskLevel: 'high',
-                riskClass: 'A',
-                privacyCurtain: true,
-                immediateHandoff: true,
-                dialogKind: 'overwrite_confirm',
-                where: { surface: 'desktop', nativeWindowHandle: String(owHwnd) },
-              },
-              'WORKFLOW_HANDOFF_REQUIRED: Save As triggered an overwrite confirmation dialog; human confirmation is required.',
-            );
-            steps.push({ index: index + 1, action: 'bridge_wait_dialog', ok: false, handoffSuspend: true, immediateHandoff: true, dialogHandle: owHwnd, dialogKind: 'overwrite_confirm' });
-            return 'handoff';
+          if (prompt) {
+            return pauseForDialog(Number(normalizeHwndKey(prompt.dialogHandle)) || dialogHwndNum, prompt.dialogKind);
           }
           if (postConfirmDialogGone) {
             modalClosed = true;
@@ -25320,7 +25290,12 @@ async function backendText(action, args, timeoutMs, request, desk) {
     const isDestructiveKey = action === 'keypress'
       && Array.isArray(args?.keys)
       && args.keys.some(k => /^(?:delete|del)$/i.test(String(k ?? '').trim()));
-    const isDestructiveLabel = isDestructiveBurstLabel(deskTraceName);
+    // A navigation pattern on this exact UIA element did not invoke its command.
+    // Keep ordinary clicks, InvokePattern, shortcuts and ambiguous receipts guarded.
+    const navigated = action === 'invoke' && result.ok === true && args?.elementId
+      && result.elementId === args.elementId
+      && /^(?:ExpandCollapse(?:\.(?:Expand|Collapse)| \(already (?:expanded|collapsed)\))?|ScrollItem\.ScrollIntoView)$/.test(result.method);
+    const isDestructiveLabel = isDesktopWriteAction && !navigated && isDestructiveBurstLabel(deskTraceName);
     if (isDestructiveKey || isDestructiveLabel) {
       try {
         trajectoryInvariantLedger.recordIrreversibleOp(deskSessionId, deskTurnId, {
