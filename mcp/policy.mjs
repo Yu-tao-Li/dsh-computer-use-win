@@ -3908,6 +3908,7 @@ const TRAJECTORY_READ_ONLY_ACTIONS = new Set([
   'wait',
   'health',
   'wait_for',
+  'expect',
 ]);
 
 function isTrajectoryReadOnlyOperation(name, args = {}) {
@@ -3921,7 +3922,7 @@ function isTrajectoryReadOnlyOperation(name, args = {}) {
     return steps.every(step => {
       if (!step || typeof step !== 'object') return false;
       const stepAction = short(step.action ?? step.tool);
-      return TRAJECTORY_READ_ONLY_ACTIONS.has(stepAction) || stepAction === 'expect';
+      return TRAJECTORY_READ_ONLY_ACTIONS.has(stepAction);
     });
   }
   return false;

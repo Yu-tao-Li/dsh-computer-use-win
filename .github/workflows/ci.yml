@@ -4,17 +4,12 @@ on:
 permissions:
   contents: read
 jobs:
-  mixed:
+  baseline:
     runs-on: windows-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        shell: [powershell.exe, pwsh.exe]
-        shift: [0,1,2]
+    timeout-minutes: 18
     env:
-      WINDOWS_CU_POWERSHELL: ${{ matrix.shell }}
-      SHIFT: ${{ matrix.shift }}
+      WCU_BROWSER_HEADLESS: '1'
+      WCU_INDICATOR: '0'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,11 +18,90 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
-      - name: Record DSH candidates
-        if: matrix.shift == 0 && matrix.shell == 'pwsh.exe'
+      - run: |
+          "WCU_DATA_DIR=$env:RUNNER_TEMP\wcu-acceptance" | Add-Content $env:GITHUB_ENV
+          "DSH_HOME=$env:RUNNER_TEMP\dsh-acceptance" | Add-Content $env:GITHUB_ENV
+      - name: Restore main production files only
         run: |
-          npm view @deepseek-ai/dsh dist-tags --json
-          npm view @deepseek-ai/dsh versions --json
-          npm view @deepseek-ai/dsh-mcp-client dist-tags --json
-          npm view dsh-computer-use-win dist-tags --json
-      - run: node test/probe-pair.mjs
+          git fetch --depth 1 https://github.com/Yu-tao-Li/dsh-computer-use-win.git fbc37d3c99721d1b454ec36c7670a7084fab6134
+          git restore --source=fbc37d3c99721d1b454ec36c7670a7084fab6134 -- mcp scripts
+          if (git diff --name-only fbc37d3c99721d1b454ec36c7670a7084fab6134 -- mcp scripts) { throw 'wrong baseline' }
+      - name: Control against unchanged main
+        run: |
+          foreach ($case in 'v7-w5-qa-dialog-and-ime','v7-iter5-w06-bgd-security','v7-w5-os-dialog-relay'){
+            node test/$case.mjs
+            Write-Host "CONTROL $case $LASTEXITCODE"
+          }
+          exit 0
+  candidate:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      WCU_BROWSER_HEADLESS: '1'
+      WCU_INDICATOR: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - run: |
+          "WCU_DATA_DIR=$env:RUNNER_TEMP\wcu-acceptance" | Add-Content $env:GITHUB_ENV
+          "DSH_HOME=$env:RUNNER_TEMP\dsh-acceptance" | Add-Content $env:GITHUB_ENV
+      - name: Rebuild the native helper from reviewed sources only
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $root='scripts/native'
+          $old=Get-Content "$root/manifest.json" -Raw | ConvertFrom-Json
+          npm run build:native
+          if ($LASTEXITCODE -ne 0) { throw 'native compilation failed' }
+          $new=Get-Content "$root/manifest.json" -Raw | ConvertFrom-Json
+          $old.helpers.native=$new.helpers.native
+          git restore -- scripts/native/wcu-clipboard-netfx.dll scripts/native/wcu-ocr-netfx.dll scripts/native/wcu-takeover-netfx.dll
+          if ($LASTEXITCODE -ne 0) {throw 'unrelated helpers'}
+          $raw=($old | ConvertTo-Json -Depth 8).Replace([string][char]13+[char]10,[string][char]10)
+          [IO.File]::WriteAllText("$pwd/$root/manifest.json",$raw+[char]10,[Text.UTF8Encoding]::new($false))
+          powershell.exe -NoProfile -File scripts/build-native.ps1 -Check
+          if ($LASTEXITCODE -ne 0) { throw 'native integrity failed' }
+          git hash-object scripts/native/manifest.json scripts/native/wcu-native-netfx.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewed-native
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            scripts/native/manifest.json
+            scripts/native/wcu-native-netfx.dll
+      - name: v7-w5-qa-dialog-and-ime.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-w5-qa-dialog-and-ime.mjs
+      - name: v7-w5-os-dialog-relay.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-w5-os-dialog-relay.mjs
+      - name: v7-iter5-w06-bgd-security.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter5-w06-bgd-security.mjs
+      - name: v7-iter1-os-dialog-relay.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter1-os-dialog-relay.mjs
+      - name: v7-iter3-w13-server-ultra.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter3-w13-server-ultra.mjs
+      - name: v7-iter6-w04-desktop-ps1.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter6-w04-desktop-ps1.mjs
+      - name: v7-iter4-w09-artifact-dialog.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter4-w09-artifact-dialog.mjs
+      - name: v7-iter5-w07-snippet-dialog.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter5-w07-snippet-dialog.mjs
+      - name: v7-w6-security-redteam.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-w6-security-redteam.mjs
+      - name: Package verification
+        if: ${{ !cancelled() }}
+        run: node scripts/check-build.mjs --pack

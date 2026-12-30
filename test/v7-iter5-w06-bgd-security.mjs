@@ -1027,7 +1027,9 @@ try {
       trajectoryContextFor: () => ({ sessionId: sid, turnId: 1 }),
     });
 
+    const checkOnly = { action: 'expect', arguments: { target: { text: 'Done' }, count: 1 } };
     const readOnlyCases = [
+      ['batch', { steps: [{ action: 'find', arguments: { text: 'OK' } }, checkOnly] }],
       ['snapshot', { browserTab: 't1' }],
       ['accessibility_tree', { browserTab: 't1' }],
       ['screenshot', { browserTab: 't1' }],
@@ -1069,6 +1071,7 @@ try {
 
     // Mutating tools — INCLUDING a spoofed parallel:true batch with a write step — MUST stay hard-gated!
     const mutatingCases = [
+      ['batch', { steps: [checkOnly, { action: 'invoke', arguments: { elementId: 'uia:99' } }] }],
       ['click', { elementId: 't1:99' }],
       ['set_value', { elementId: 't1:5', value: 'x' }],
       ['type_text', { text: 'hello' }],

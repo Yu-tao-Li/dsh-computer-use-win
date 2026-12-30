@@ -1349,7 +1349,13 @@ public static class WindowsComputerUseNative {
       info.Kind = "file_legacy";
       info.FileNameEditHwnd = edit1148 != 0 ? edit1148 : edit1152;
     } else if (ownerIsDialog && !hasDefView && (hasDirectUI || (btn6 != 0 && btn7 != 0))) {
-      info.Kind = "confirm_overwrite";
+      // A nested Yes/No prompt can ask whether to keep user data. IDs alone
+      // do not identify an overwrite or make "No" a safe cancellation.
+      var caption = new System.Text.StringBuilder(128);
+      GetWindowText(hwnd, caption, caption.Capacity);
+      string title = caption.ToString().Trim();
+      info.Kind = title.Equals("Confirm Save As", StringComparison.OrdinalIgnoreCase) || title == "确认另存为"
+        ? "confirm_overwrite" : "confirm_choice";
     } else {
       info.Kind = "modal_dialog";
     }
@@ -18039,7 +18045,7 @@ function Resolve-NativeDialogControls {
     $c = & $registerControl $dlg.FileTypeComboHwnd $null -IncludeState
     if ($null -ne $c -and $c.automationId -ne 'FileNameControlHost') { $controls['fileTypeCombo'] = $c }
   }
-  # 3. Overwrite confirmation buttons (CommandButton_6/7 or Win32 ID=6/7).
+  # 3. Yes/No controls identify buttons, not their consequences.
   if ($dlg.YesButtonHwnd) {
     $c = & $registerControl $dlg.YesButtonHwnd $null
     if ($null -ne $c) { $controls['yesButton'] = $c }
@@ -18081,7 +18087,9 @@ function Resolve-NativeDialogControls {
   if ($dlg.Kind -in @('file_open','file_save','file_legacy') -and $controls.Contains('fileNameInput') -and $controls.Contains('confirmButton')) {
     $out['recommendedFlow'] = 'Use set_value on nativeDialog.controls.fileNameInput with a full absolute path, then invoke nativeDialog.controls.confirmButton.'
   } elseif ($dlg.Kind -eq 'confirm_overwrite') {
-    $out['recommendedFlow'] = 'Overwrite confirmation dialog detected; verify whether overwriting is intended before invoking yesButton or noButton.'
+    $out['recommendedFlow'] = 'Ask the user to confirm file replacement. Do not confirm automatically.'
+  } elseif ($dlg.Kind -eq 'confirm_choice') {
+    $out['recommendedFlow'] = 'Read the question in this dialog. Let the user decide. Neither Yes nor No is a safe default.'
   }
   return $out
 }

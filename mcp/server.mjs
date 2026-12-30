@@ -20,7 +20,7 @@ import { createStateGraph, STATE_CYCLE_DETECTED, DEAD_END_ACTION_BLOCKED, isDest
 import { ARTIFACT_ERROR_CODES, ARTIFACT_REF_PREFIX, ARTIFACT_REF_RE, CLOUD_PLACEHOLDER_ERROR_CODE, createArtifactBridge, resolveDefaultArtifactAllowedRoots, resolveWindowsKnownFolders, SNIPPET_REF_PREFIX, SNIPPET_REF_RE, SNIPPET_ERROR_CODES, detectSpreadsheetFormulaInjection } from './artifact-bridge.mjs';
 import * as crossLaneGuardMod from './cross-lane-guard.mjs';
 const { buildDesktopV7, computeDesktopBusinessFingerprint, createCrossLaneLoopGuard, createTrajectoryInvariantLedger, validateBatchScopeEnvelope, SCOPE_ENVELOPE_VIOLATION_CODE, BLAST_RADIUS_SAFETY_CODES, CROSS_LANE_LOOP_BREAKER_CODE, DESKTOP_LOOP_BREAKER_CODE } = crossLaneGuardMod;
-import { BROWSER_OS_DIALOG_OPEN_CODE, buildSaveAsCandidatePaths, classifyOsDialogWindow, createActiveModalRelay, detectOfficeBackstageSaveAs, NATIVE_DIALOG_PATH_DENIED_CODE, OFFICE_BACKSTAGE_F12_GUIDANCE, resolveSaveAsCandidateSnapshot, validateNativeDialogPath, WPS_CLOUD_TO_LOCAL_GUIDANCE } from './os-dialog-relay.mjs';
+import { BROWSER_OS_DIALOG_OPEN_CODE, buildSaveAsCandidatePaths, classifyOsDialogWindow, createActiveModalRelay, detectOfficeBackstageSaveAs, isUserChoiceDialog, NATIVE_DIALOG_PATH_DENIED_CODE, OFFICE_BACKSTAGE_F12_GUIDANCE, resolveSaveAsCandidateSnapshot, validateNativeDialogPath, WPS_CLOUD_TO_LOCAL_GUIDANCE } from './os-dialog-relay.mjs';
 import { sanitizeDesktopErrorText, sanitizeDesktopObservation, stripBenignBidiMarks } from './invisible-text-guard.mjs';
 
 function isGeckoExecutableFast(executable) {
@@ -7519,11 +7519,11 @@ function classifyDesktopWindowDialog(win, children = []) {
       : metaKind === 'wps_file_save' ? 'file_save'
       : metaKind === 'wps_file_open' ? 'file_open'
       : metaKind);
-  if (isQtOr32770 && ['file_open', 'file_save', 'confirm_overwrite', 'external_protocol', 'print_dialog'].includes(normalizedMetaKind)) {
+  if (isQtOr32770 && MODAL_HIGH_RISK_KINDS.has(normalizedMetaKind)) {
     return {
       kind: normalizedMetaKind,
       isModal: true,
-      requiresHumanHandoff: normalizedMetaKind === 'confirm_overwrite' || normalizedMetaKind === 'external_protocol' || normalizedMetaKind === 'print_dialog',
+      requiresHumanHandoff: MODAL_CLASS_A_KINDS.has(normalizedMetaKind),
       handoffReason: normalizedMetaKind === 'external_protocol' ? 'external_protocol_dialog' : normalizedMetaKind,
       recommendedControls: { filenameInputId: null, confirmButtonId: null, cancelButtonId: null },
       reason: `dialog_meta_${normalizedMetaKind}`,
@@ -7888,7 +7888,7 @@ function rebuildModalEntryFallback(hwndKey, knownWin = null) {
       classification: {
         kind: relayEntry.dialogKind,
         isModal: true,
-        requiresHumanHandoff: ['external_protocol', 'confirm_overwrite', 'print_dialog'].includes(relayEntry.dialogKind),
+        requiresHumanHandoff: MODAL_CLASS_A_KINDS.has(relayEntry.dialogKind),
         recommendedControls: { filenameInputId: null, confirmButtonId: null, cancelButtonId: null },
         reason: 'active_modal_relay_fallback',
       },
@@ -7943,8 +7943,8 @@ function resolveModalCacheEntry(hwndKey, entry, now = Date.now()) {
   return null;
 }
 
-const MODAL_CLASS_A_KINDS = new Set(['external_protocol', 'confirm_overwrite', 'overwrite_confirm', 'print_dialog']);
-const MODAL_HIGH_RISK_KINDS = new Set(['external_protocol', 'confirm_overwrite', 'overwrite_confirm', 'print_dialog', 'file_open', 'file_save']);
+const MODAL_CLASS_A_KINDS = new Set(['external_protocol', 'confirm_overwrite', 'overwrite_confirm', 'confirm_exit', 'confirm_choice', 'print_dialog']);
+const MODAL_HIGH_RISK_KINDS = new Set([...MODAL_CLASS_A_KINDS, 'file_open', 'file_save']);
 
 function hasScopedDesktopActiveModal({ sessionId = 'default', hwndKey = '', targetPid = 0 } = {}) {
   const normSid = normalizeValidSessionId(sessionId) || '';
@@ -8448,11 +8448,20 @@ function isSafeDesktopModalEscapeKeypress(actionName, args) {
   if (Array.isArray(args?.thenKeys) && args.thenKeys.length > 0) return false;
   if (!Array.isArray(args?.keys) || args.keys.length !== 1) return false;
   if (!/^(?:esc|escape)$/i.test(String(args.keys[0] ?? '').trim())) return false;
-  return Boolean(resolveTargetModalEntry(args, { allowActiveHighRiskFallback: false }));
+  const modal = resolveTargetModalEntry(args, { allowActiveHighRiskFallback: false });
+  return !!modal && !isUserChoiceDialog(modal.classification?.kind);
+}
+
+function isKnownHiddenModal(modal, ownerWindowHandle) {
+  if (backgroundDesktop) return true;
+  if (modal.window?.desktop) return modal.window.desktop === 'background';
+  const handles = [modal.hwndKey, normalizeHwndKey(ownerWindowHandle)].filter(Boolean);
+  return (followsHidden() && handles.includes(normalizeHwndKey(lastWindow.handle)))
+    || (Date.now() - hiddenList.at < 1000 && hiddenList.windows.some(w => handles.includes(normalizeHwndKey(w.nativeWindowHandle))));
 }
 
 function checkDesktopModalActionGuard(actionName, args) {
-  if (!['click', 'double_click', 'invoke', 'keypress'].includes(actionName)) return null;
+  if (!['click', 'double_click', 'invoke', 'keypress', 'close_window'].includes(actionName)) return null;
   let modal = resolveTargetModalEntry(args, { allowActiveHighRiskFallback: true });
   if (!modal) return null;
   let kind = modal.classification?.kind;
@@ -8474,13 +8483,15 @@ function checkDesktopModalActionGuard(actionName, args) {
     }
   }
   if (!MODAL_CLASS_A_KINDS.has(kind)) return null;
+  const choice = isUserChoiceDialog(kind);
+  if (actionName === 'close_window' && !choice) return null;
   // Virtual PDF printers (Microsoft Print to PDF / WPS PDF) write to a local file via stage-2 Save As
   // and do NOT require physical-print Class-A handoff when os-dialog-relay explicitly marks them safe.
   if (kind === 'print_dialog' && modal.classification?.virtualPdfPrinterDetected === true && modal.classification?.localPdfOutputSafe === true && modal.classification?.requiresHumanHandoff === false) {
     return null;
   }
-  if (
-    actionName === 'keypress'
+  if (!choice
+    && actionName === 'keypress'
     && Array.isArray(args.keys)
     && args.keys.length === 1
     && /^(?:esc|escape)$/i.test(String(args.keys[0]))
@@ -8501,14 +8512,24 @@ function checkDesktopModalActionGuard(actionName, args) {
       modal.nativeDialogControls?.noButton?.elementId,
     ].filter(id => typeof id === 'string' && id.trim().length > 0),
   );
-  if (typeof args.elementId === 'string' && allowedCancelIds.has(args.elementId)) {
+  if (!choice && typeof args.elementId === 'string' && allowedCancelIds.has(args.elementId)) {
     return null;
   }
   const title = modal.window?.name ?? modal.window?.title ?? '';
   const { ownerWindowHandle, parentBrowserTab } = resolveModalOwnerContext(modal);
+  if (isKnownHiddenModal(modal, ownerWindowHandle)) {
+    const code = 'WCU_BACKGROUND_DESKTOP_LIMIT';
+    return { isError: true, content: [{ type: 'text', text: safeJson({
+      ok: false, code, sourceCode: 'HIGH_RISK_CLASS_A', riskClass: 'A', privacyCurtain: true,
+      outcomeState: 'not_dispatched', dialogKind: kind, allowApproveOnce: false,
+      error: 'This action was not sent. The user cannot see the background dialog. ' + HIDDEN_DIALOG_GUIDANCE,
+      v7: buildDesktopV7({ backend: 'uia_background', action: actionName, verification: 'blocked',
+        errorCode: code, reason: kind, recovery: { retryable: false, suggestedAction: 'stop' } }),
+    }) }] };
+  }
   const reason = kind === 'external_protocol'
     ? 'external_protocol_dialog'
-    : (kind === 'print_dialog' ? 'print_dialog' : 'confirm_overwrite');
+    : kind === 'overwrite_confirm' ? 'confirm_overwrite' : kind;
   const fallbackVerifyTarget = parentBrowserTab
     ? { surface: 'browser', browserTab: parentBrowserTab }
     : (ownerWindowHandle ? { surface: 'desktop', nativeWindowHandle: String(ownerWindowHandle) } : null);
@@ -8528,7 +8549,12 @@ function checkDesktopModalActionGuard(actionName, args) {
       ...(parentBrowserTab ? { parentBrowserTab } : {}),
     },
     ...(fallbackVerifyTarget ? { fallbackVerifyTarget } : {}),
-    whatToDo: {
+    whatToDo: choice ? {
+      headline: kind === 'confirm_exit' ? '是否退出？' : '请确认对话框中的选项',
+      instruction: kind === 'confirm_exit'
+        ? '请先检查未保存的内容。决定是否退出后，再继续任务。'
+        : '请阅读问题并自行选择。“否”也可能删除已有设置。处理完再继续任务。',
+    } : {
       headline: kind === 'external_protocol'
         ? '检测到浏览器外部协议启动确认弹窗，已交由人工确认'
         : kind === 'print_dialog'
@@ -11916,6 +11942,7 @@ let takeoverSetup = Promise.resolve();
 // A window on a hidden desktop takes UI Automation and window messages only:
 // Windows delivers real pointer and keyboard input to the desktop on screen.
 const HIDDEN_LIMIT = 'WCU_BACKGROUND_DESKTOP_LIMIT: This window is on a hidden desktop. Only UI Automation, window messages and window screenshots can work here. Real keys, clicks and clipboard paste cannot reach it. If real input is needed, keep any unsaved work open and use a separate copy on desktop:"current" when the user wants to continue there.';
+const HIDDEN_DIALOG_GUIDANCE = 'Check the existing window first. Do not repeat the action or relaunch the app. Use desktop:"current" only if the user wants a new visible task.';
 const HIDDEN_TEXT_UNCONFIRMED = 'The background action was sent, but the text change or save was not confirmed. Inspect the field and verify the saved file before reporting success or repeating input. If the app needs real keys or paste, use a separate copy on desktop:"current" with the user\'s permission.';
 async function runBackend(action, args = {}, timeoutMs = 30000, request) { return runBackendOn(undefined, action, args, timeoutMs, request); }
 let backendScriptCapabilityCache = null;
@@ -15168,7 +15195,8 @@ async function observationText(action, args, request, { explicitMaxWidth = false
     const rootHwnd = result.tree.nativeWindowHandle ?? window?.hwnd ?? args.nativeWindowHandle;
     const rootKey = normalizeHwndKey(rootHwnd);
     const rootCls = classifyDesktopWindowDialog(
-      { ...result.tree, nativeWindowHandle: rootHwnd, processId: result.tree.processId ?? window?.processId },
+      { ...result.tree, nativeWindowHandle: rootHwnd, processId: result.tree.processId ?? window?.processId,
+        ...(isUserChoiceDialog(result.nativeDialog?.kind) ? { dialogMeta: result.nativeDialog } : {}) },
       result.tree.children ?? [],
     );
     const nativeCtrls = result.nativeDialog?.controls && typeof result.nativeDialog.controls === 'object'
@@ -15219,7 +15247,7 @@ async function observationText(action, args, request, { explicitMaxWidth = false
           } : {}),
         };
       }
-      const ownerHwnd = result.tree.dialogMeta?.ownerHwnd ?? result.tree.ownerWindowHandle ?? window?.ownerWindowHandle ?? null;
+      const ownerHwnd = result.tree.dialogMeta?.ownerHwnd ?? result.nativeDialog?.ownerHwnd ?? result.tree.ownerWindowHandle ?? window?.ownerWindowHandle ?? null;
       const browserTab = findBrowserTabForPid(result.tree.processId ?? window?.processId);
       activeModalRelay.registerModal({
         dialogHandle: rootHwnd,
@@ -15234,7 +15262,7 @@ async function observationText(action, args, request, { explicitMaxWidth = false
         classification: mergedCls,
         ...(nativeCtrls ? { nativeDialogControls: nativeCtrls } : {}),
         ...(effectiveCurrentDir ? { currentDirectory: effectiveCurrentDir } : {}),
-        window: { nativeWindowHandle: rootHwnd, processId: result.tree.processId ?? window?.processId, name: result.tree.name ?? window?.title ?? '', className: result.tree.className ?? '', ...(ownerHwnd ? { ownerWindowHandle: ownerHwnd } : {}) },
+        window: { nativeWindowHandle: rootHwnd, desktop: window?.desktop ?? result.tree.desktop ?? result.desktop, processId: result.tree.processId ?? window?.processId, name: result.tree.name ?? window?.title ?? '', className: result.tree.className ?? '', ...(ownerHwnd ? { ownerWindowHandle: ownerHwnd } : {}) },
         ownerWindowHandle: ownerHwnd,
         parentBrowserTab: browserTab,
         updatedAt: Date.now(),
@@ -21989,7 +22017,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         && foundModalCache?.classification?.virtualPdfPrinterDetected === true
         && foundModalCache?.classification?.localPdfOutputSafe === true
         && foundModalCache?.classification?.requiresHumanHandoff === false;
-      if (['external_protocol', 'confirm_overwrite', 'overwrite_confirm', 'print_dialog'].includes(dialogKind) && !isSafeVirtualPdfPrint) {
+      if (MODAL_CLASS_A_KINDS.has(dialogKind) && !isSafeVirtualPdfPrint) {
         const guardRes = checkDesktopModalActionGuard('click', { nativeWindowHandle: dialogHwndNum });
         const normalizedHandoffKind = (dialogKind === 'confirm_overwrite' || dialogKind === 'overwrite_confirm') ? 'overwrite_confirm' : dialogKind;
         request.batchHandoffResult = guardRes || handoffBlockedResponse(
@@ -25275,6 +25303,10 @@ async function backendText(action, args, timeoutMs, request, desk) {
     }
   }
 
+  if (isDesktopWriteAction && (effectiveDesk === 'background' || backgroundDesktop)
+      && (result.modalDialogDetected || result.openedDialog || result.blockedByModalDialog || result.inProcessDialogOpened)) {
+    result.verificationNote = 'A background dialog is blocking this window. Completion is unconfirmed. ' + HIDDEN_DIALOG_GUIDANCE;
+  }
   desktopTurnTracer.record(action, args, result, request);
   if (result?.ok !== false) {
     const deskSessionId = resolveActiveSessionId(request) || 'default';
