@@ -7,7 +7,7 @@ inputs:
 runs:
   using: composite
   steps:
-    # Only reuse the dependency resolution. Each version still installs and tests a fresh host.
+    # Cache only the lock. Key by exact version and installer logic, not the list of other hosts.
     - name: Cache host dependency lock
       uses: actions/cache@v4
       with:
