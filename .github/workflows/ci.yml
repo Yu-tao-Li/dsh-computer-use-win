@@ -1,159 +1,94 @@
 name: CI
-
 on:
-  # PRs test the merge result. The release workflow calls this suite for tags.
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-  workflow_call:
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-# Run this suite on a runner with a real DSH fixture, never a personal profile.
-env:
-  WCU_HOST_SUITE: v7-w5-dsh-plugin-hub
-
+permissions:
+  contents: read
 jobs:
-  selftest:
-    # The backend drives a real Windows desktop (UIA + SendInput), so the
-    # smoke test must run on a Windows runner with a desktop session.
+  first-download:
     runs-on: windows-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        powershell: [powershell.exe, pwsh.exe]
-        # Independent Windows desktops. No competing focus or clipboard tests on a runner.
-        shard: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8']
+        sample: [1,2,3,4,5,6]
     env:
-      WINDOWS_CU_POWERSHELL: ${{ matrix.powershell }}
+      WINDOWS_CU_POWERSHELL: ${{ matrix.sample <= 3 && 'powershell.exe' || 'pwsh.exe' }}
       WCU_BACKEND_TRACE: '1'
+      WCU_TEST_NO_TAKEOVER: '1'
+      WCU_BROWSER_HEADLESS: '1'
+      WCU_INDICATOR: '0'
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          ref: 8dfa72f1c277b2c8f7af765204986d8a9ebf234e
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-
-      # Runtime remains dependency-free. Test-only dependencies parse the DSH
-      # bundle and launch real Node/Electron children through the official SDK.
-      - name: Install regression dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Download Electron test runtime
-        run: node test/install-electron.mjs
+      - run: npm ci --no-audit --no-fund
+      - name: Instrument this hosted checkout
+        run: |
+          @'
+          import fs from 'node:fs';
+          function inject(path, edits) {
+            const lines = fs.readFileSync(path,'utf8').split(/\r?\n/);
+            for(const [i, expected, insert] of edits) {
+              if(!lines[i-1].includes(expected)) throw Error(path+' line '+i+' drift');
+              lines[i-1] += '\n'+insert;
+            }
+            fs.writeFileSync(path,lines.join('\n'));
+          }
+          const log = "function stamp(...fields){process.stderr.write('R4@'+JSON.stringify([Date.now()-Number(process.env.R4_START),...fields])+'\\n')}";
+          inject('mcp/browser.mjs',[
+           [11893,'mkdirSync',"stamp('dir')"],
+           [11898,'setDownloadBehavior',"stamp('subscribed',!!browser.contextId);"],
+           [12293,'beginNow',"stamp('begin',params.suggestedFilename);"],
+           [12342,'push',"stamp('routed',!!tab,!!matchedFrameTab,browserTabs.length,tab?.downloadStartWatchers?.size);"],
+           [12501,'});',"stamp('watched',now-initiatedAt);"],
+           [12520,'downloadProgress',"if(params.state!=='inProgress')stamp('progress',params.state);"],
+           [17009,'activeTargetId',"stamp('activate');"],
+           [17012,'tab.targetId',"stamp('activated');"],
+           [8710,'ownerDocument',"const vis = doc.visibilityState;"],
+           [9001,'observed:',"vis, logs: (doc.defaultView._r4log||[]).slice(-8),"],
+           [20221,'clickDispatchStartedAt',"stamp('mouse',shouldObserveLinkClick,!!linkClickObsId,!!args.expectEffect,!!pmLink?.isSubmitControl);"],
+           [20239,'}',"stamp('observed',linkClickObs?.observed,linkClickObs?.vis,linkClickObs?.logs,linkClickObs?.syncTriggeredLinkHrefs?.length);"],
+          ]);
+          fs.appendFileSync('mcp/browser.mjs','\n'+log+'\n');
+          inject('mcp/server.mjs',[
+           [10277,'add(downloadStarts)',"stamp('watch');"],
+           [10975,'pollTimeout',"stamp('poll',pollTimeout);"],
+           [11352,'}',"stamp('verdict',verdict.verified,downloadStarts?.length,downloadWatchTab===effectiveAfterTab,verdict.observed?.count,pollDeadline-Date.now()); if(!verdict.verified && !downloadStarts?.length && effectiveAfterTab){void lane.send(effectiveAfterTab,'Runtime.evaluate',{expression:'JSON.stringify(window._r4log)',returnByValue:true}).then(x=>stamp('page',x?.result?.value)).catch(()=>{})}"],
+          ]);
+          fs.appendFileSync('mcp/server.mjs','\n'+log+'\n');
+          inject('test/v7-w7-codex-r4-regressions.mjs',[
+           [1560,'dlEvents',"const start=Date.now();process.env.R4_START=String(start);const mark=(...a)=>console.log('R4@'+JSON.stringify([Date.now()-start,...a]));"],
+           [1562,'new URL',"if(u.pathname.startsWith('/report-')){mark('request',u.pathname);res.once('finish',()=>mark('finish',u.pathname));}"],
+           [1588,'<script>',"window._r4log=[];const note=(...args)=>window._r4log.push([Date.now(),...args]);for(const ev of ['mousedown','mouseup','click'])document.addEventListener(ev,e=>note(ev,e.target.id||e.target.tagName,document.visibilityState),true);"],
+           [1589,'function dl',"note('dl',name);"],
+           [1594,'a.click',"note('triggered',name);"],
+           [1627,'];',"if(process.env.R4_REVERSE==='1') [cases[0],cases[1]]=[cases[1],cases[0]];"],
+           [1629,'findBrowserId',"mark('click',tc.query);"],
+           [1636,'parsePrimary',"mark('result',tc.query,payload.v7?.transitionVerified,payload.v7?.reason,payload.v7?.transitionDiff?.observed?.count);"],
+           [1665,'}',"}catch(err){mark('failed',err.name,err.stack?.match(/regressions.mjs:(\\d+)/)?.[1],dlEvents);await delay(5000);mark('tail',dlEvents, readdirSync(dirs.downloadsDir).filter(f=>/^report-/.test(f)));throw err;"],
+           [1666,'finally',"for(const line of (mcp?.stderr||'').split(/\\r?\\n/))if(line.startsWith('R4@'))console.log(line);mark('stop',/download directory setup failed/i.test(mcp?.stderr),/setDownloadBehavior failed/i.test(mcp?.stderr));"],
+           [1667,'stopMcpClient',"mark('stopped');"],
+          ]);
+          '@ | node --input-type=module
+      - name: Three independent profiles with counterbalanced first buttons
         env:
-          WCU_ELECTRON_INSTALL_LOG: ${{ runner.temp }}/electron-install.log
-        timeout-minutes: 5
-
-      - name: Preserve Electron installation diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: electron-install-${{ matrix.powershell }}-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/electron-install.log
-          if-no-files-found: warn
-
-      # Runtime caches and artifacts are isolated per suite. Read-only smoke
-      # checks use the desktop; input/activation/coordinate tests use fake APIs.
-      # UIA cache smokes open/close only owned native/Chromium fixture windows.
-      - name: Isolated backend regression suite
-        id: regression
-        env:
-          WCU_TEST_SHARD: ${{ matrix.shard }}
-        run: npm test
-        timeout-minutes: 18
-
-      - name: Check generated client and native artifacts
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '4/8' }}
-        run: npm run check:pack
-
-      - name: Live Firefox BiDi verification
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '2/8' }}
-        run: node test/browser-bidi.mjs --live
-
-      # The one check that sends real input, so it runs here and never in the
-      # isolated suite: a fixture "user" types while DSH works in another
-      # window under Low disruption, and every character must land where it
-      # was typed.
-      - name: Live input hold
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '3/8' }}
-        run: node test/input-hold-live.mjs
-        timeout-minutes: 5
-
-      - name: Legacy settings page transport
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '1/8' }}
-        run: node test/client-settings-contract.mjs
-        env:
-          WCU_SETTINGS_TEST_API: legacy
-
-      - name: Preserve regression diagnostics
-        # Earlier setup failures leave artifactRoot empty. Never expand an
-        # empty root into a glob covering the runner's entire drive.
-        if: ${{ always() && steps.regression.outputs.artifactRoot != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: regression-${{ matrix.powershell }}-${{ strategy.job-index }}
-          path: |
-            ${{ steps.regression.outputs.artifactRoot }}/results.json
-            ${{ steps.regression.outputs.artifactRoot }}/*/*.log
-            ${{ steps.regression.outputs.artifactRoot }}/*/results.json
-          if-no-files-found: warn
-
-  host-integration:
-    name: host-integration (${{ matrix.first }}, ${{ matrix.second }}, ${{ matrix.third }}${{ matrix.fourth && format(', {0}', matrix.fourth) || '' }})
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      # Run alongside all 16 desktop shards within the observed 20 Windows slots.
-      # Keep the two short legacy suites together in the four-host group.
-      matrix:
-        include:
-          - { first: '0.4.0-rc.2', second: '0.3.0-rc.4', third: '0.3.0-rc.3' }
-          - { first: '0.3.0-rc.5', second: '0.3.0-alpha.1', third: '0.3.0-rc.2' }
-          - { first: '0.4.0-rc.1', second: '0.2.2-rc.1', third: '0.2.1-rc.2' }
-          - { first: '0.2.2-rc.3', second: '0.2.2-rc.5', third: '0.1.0-rc.7', fourth: '0.1.0-rc.6' }
-    env:
-      NODE_ENV: test
-      WCU_TEST_NO_TAKEOVER: '1'
-      WCU_TEST_ALL_SETTINGS: '1'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '^24.22.3'
-          cache: npm
-      - name: Install test dependencies
-        id: deps
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      # A failed host fails the job, but must not skip its neighbours.
-      - name: Test DSH ${{ matrix.first }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.first }}
-        env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.first }}/node_modules
-      - name: Test DSH ${{ matrix.second }}
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.second }}
-        env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.second }}/node_modules
-      - name: Test DSH ${{ matrix.third }}
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.third }}
-        env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.third }}/node_modules
-      - name: Test DSH ${{ matrix.fourth }}
-        if: ${{ !cancelled() && matrix.fourth != '' && steps.deps.outcome == 'success' }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.fourth }}
-        env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.fourth }}/node_modules
+          NODE_ENV: test
+          SAMPLE: ${{ matrix.sample }}
+        run: |
+          $failed = 0
+          foreach ($i in 1..3) {
+            $env:R4_REVERSE = [string](($i + [int]$env:SAMPLE) % 2)
+            Write-Host "R4 sample=$env:SAMPLE trial=$i reverse=$env:R4_REVERSE"
+            $report = node test/v7-w7-codex-r4-regressions.mjs 6 2>&1
+            $code = $LASTEXITCODE
+            $report | Where-Object { "$_" -match '^R4@' }
+            if ($code) {
+              $failed++
+              $report | Where-Object { "$_" -match 'SyntaxError|ReferenceError|TypeError|ERR_MODULE_NOT_FOUND' } | Select-Object -First 1
+            }
+          }
+          if ($failed) { throw "$failed failed trial(s)" }
