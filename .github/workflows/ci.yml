@@ -4,7 +4,7 @@ on:
 permissions:
   contents: read
 jobs:
-  menu:
+  candidate:
     runs-on: windows-latest
     timeout-minutes: 18
     env:
@@ -21,49 +21,66 @@ jobs:
       - run: |
           "WCU_DATA_DIR=$env:RUNNER_TEMP\wcu-acceptance" | Add-Content $env:GITHUB_ENV
           "DSH_HOME=$env:RUNNER_TEMP\dsh-acceptance" | Add-Content $env:GITHUB_ENV
-      - name: Hosted policy and signed MCP request with real WPF controls
-        run: node test/menu-probe.mjs
-  scope:
-    runs-on: windows-latest
-    timeout-minutes: 18
-    env:
-      WCU_BROWSER_HEADLESS: '1'
-      WCU_INDICATOR: '0'
-    steps:
-      - uses: actions/checkout@v4
+      - run: powershell.exe -NoProfile -File scripts/build-native.ps1 -Check
+      - name: Rebuild client and report the Git blob
+        run: |
+          npm run build:client
+          if ($LASTEXITCODE -ne 0) { throw "Client build failed" }
+          git hash-object mcp/client.js
+      - name: Download Electron test runtime
+        run: node test/install-electron.mjs
+        env:
+          WCU_ELECTRON_INSTALL_LOG: ${{ runner.temp }}/electron-install.log
+      - uses: actions/upload-artifact@v4
         with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - run: npm ci --no-audit --no-fund
-      - run: |
-          "WCU_DATA_DIR=$env:RUNNER_TEMP\wcu-acceptance" | Add-Content $env:GITHUB_ENV
-          "DSH_HOME=$env:RUNNER_TEMP\dsh-acceptance" | Add-Content $env:GITHUB_ENV
-      - name: v7-iter5-w06-bgd-security.mjs
+          name: client-artifact
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            mcp/client.js
+
+      - name: handoff-store.mjs
         if: ${{ !cancelled() }}
-        run: node test/v7-iter5-w06-bgd-security.mjs
-      - name: v7-iter4-w06-policy-taint.mjs
+        run: node test/handoff-store.mjs
+      - name: v7-w5-qa-dialog-and-ime.mjs
         if: ${{ !cancelled() }}
-        run: node test/v7-iter4-w06-policy-taint.mjs
-      - name: v7-w6-security-redteam.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-w6-security-redteam.mjs
-      - name: v7-iter4-w11-dsh-host.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-iter4-w11-dsh-host.mjs
+        run: node test/v7-w5-qa-dialog-and-ime.mjs
       - name: v7-iter3-w13-server-ultra.mjs
         if: ${{ !cancelled() }}
         run: node test/v7-iter3-w13-server-ultra.mjs
-      - name: v7-w5-desktop-policy-and-handoff.mjs
+      - name: v7-client-workbench.mjs
         if: ${{ !cancelled() }}
-        run: node test/v7-w5-desktop-policy-and-handoff.mjs
-      - name: v7-iter6-w05-security-ifc-decouple.mjs
+        run: node test/v7-client-workbench.mjs
+      - name: v7-w5-os-dialog-relay.mjs
         if: ${{ !cancelled() }}
-        run: node test/v7-iter6-w05-security-ifc-decouple.mjs
-      - name: policy.mjs
+        run: node test/v7-w5-os-dialog-relay.mjs
+      - name: v7-iter4-w09-artifact-dialog.mjs
         if: ${{ !cancelled() }}
-        run: node test/policy.mjs
+        run: node test/v7-iter4-w09-artifact-dialog.mjs
+      - name: v7-iter5-w06-bgd-security.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter5-w06-bgd-security.mjs
+      - name: v7-w6-handoff-security.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-w6-handoff-security.mjs
       - name: ui-copy.mjs
         if: ${{ !cancelled() }}
         run: node test/ui-copy.mjs
+      - name: v7-iter4-w11-dsh-host.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter4-w11-dsh-host.mjs
+      - name: v7-w5-dsh-plugin-hub.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-w5-dsh-plugin-hub.mjs
+      - name: v7-iter4-w10-handoff-decouple.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter4-w10-handoff-decouple.mjs
+      - name: v7-w5-takeover-handoff-sync.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-w5-takeover-handoff-sync.mjs
+      - name: v7-iter5-w09-handoff-activity.mjs
+        if: ${{ !cancelled() }}
+        run: node test/v7-iter5-w09-handoff-activity.mjs
+      - name: Verify tarball contents
+        if: ${{ !cancelled() }}
+        run: node scripts/check-build.mjs --pack

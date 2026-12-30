@@ -2773,8 +2773,8 @@ export function createHandoffExecuteMiddleware({
     if (!record) {
       record = handoffStore.requestHandoff({
         ...suspendPayload,
-        sessionId: suspendPayload.sessionId || sessionId || undefined,
-        turn: suspendPayload.turn ?? turn,
+        sessionId: sessionId || suspendPayload.sessionId || undefined,
+        turn: turn ?? suspendPayload.turn,
       });
     }
     const resolution = await handoffStore.awaitResolution(record.handoffId, exec.signal);

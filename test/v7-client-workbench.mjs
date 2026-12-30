@@ -1098,9 +1098,19 @@ function electronRunner() {
     await evalJs("window.__verifyFailure=false;window.__setVerification('sess-verify',43,true)");
     await waitFor("document.querySelector('.wcu-verify-stop button')?.textContent === 'Stop'");
     assert.match(await evalJs("document.querySelector('.wcu-verify-stop button').title"), /undo/i);
-    await evalJs("document.querySelector('.wcu-verify-stop button').click()");
+    await evalJs(`(() => {
+      const input = document.createElement('input');
+      input.id = 'verify-origin';
+      document.body.appendChild(input);
+      input.focus();
+      const b = document.querySelector('.wcu-verify-stop button');
+      b.focus();
+      b.click();
+    })()`);
     await waitFor("!document.querySelector('.wcu-verify-stop')");
     assert.equal(await evalJs("window.__apiCalls.filter(x=>x.body?.op==='stop_verify').length"), 2);
+    assert.equal(await evalJs("document.activeElement.id"), 'verify-origin');
+    await evalJs("document.querySelector('#verify-origin').remove()");
 
     // Suite 7: SeriesRow offline HTML turn-report export button
     // =========================================================================

@@ -29,6 +29,7 @@ import { buildServerInstructions } from '../mcp/settings.mjs';
 import { createArtifactBridge } from '../mcp/artifact-bridge.mjs';
 import {
   mintGrant,
+  installHostPolicy,
   signTraceScope,
   PURE_OBSERVATION_TOLERATED_KEY_SET,
   canonicalizeDesktopActionArgsForPolicy,
@@ -337,6 +338,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     id = $id; ok = $true; action = $action; args = $a
     verification = $(if ($st -and $st.actionVerification) { [string]$st.actionVerification } else { 'sent' })
     windowObservation = @{ hwnd = $obsHwnd; title = $title; processId = 4100 }
+  }
+  if ($st -and $st.invokeMethod -and $action -eq 'invoke') {
+    $res.elementId = $a.elementId
+    $res.traceMeta = @{ controlType = 'MenuItem'; name = 'Delete item' }
+    $res.method = $st.invokeMethod
+    $res.focusChanged = $true
   }
   if ($st -and $st.returnObservedDiff -eq $true) {
     $res.verification = 'observed'
@@ -927,6 +934,52 @@ try {
       assert.equal(handoffLog.filter(e => e.action === 'click').length, 1, 'step 1 No button must pass cancel exemption while step 2 Yes is blocked pre-PS');
       const releaseAfterHandoff = handoffLog.find(e => e.action === 'release_input' && e.args?._wcuBatchStep === true && e.args?._wcuBatchIntermediate === false);
       assert.ok(releaseAfterHandoff, `B15 P1-4: finally MUST send release_input after handoffSuspend, log=${JSON.stringify(handoffLog.map(x => x.action))}`);
+
+      // Feed real stdio responses back through the host policy. The observation
+      // budget, proof of navigation and the single-use signature must all survive.
+      {
+        const { createHostTaintBridge } = await import('../mcp/dsh-plugin.mjs');
+        const host = createHostTaintBridge();
+        const sid = 'w13-navigation-receipts';
+        const agent = { phase: { kind: 'running', turn: 2 }, session: { id: sid } };
+        host.syncPreStep({ sessionId: sid, turn: 2, humanPrompt: 'Check the menu' });
+        const hooks = {};
+        installHostPolicy({ on(k, f) { hooks[k] = f; } }, { approvalSecret, trajectoryLedger: host.trajectoryLedger, locale: 'zh' });
+        const allow = async () => ({ kind: 'allow' });
+        const args = { nativeWindowHandle: 420, elementId: 'uia:rt:420-1' };
+        const prepare = () => ({ name: PFX + 'invoke', arguments: { ...args }, agent });
+        const run = async exec => {
+          const res = await hooks['tools/execute'](exec, () => sbSec.call('invoke', exec.arguments));
+          host.recordToolResult(exec, args, res);
+          assert.ok(!res.isError, res.content?.[0]?.text);
+          return parsePrimary(res);
+        };
+        const windows = [{ nativeWindowHandle: 420, processId: 4100, className: 'Window', name: 'Menu' }];
+        await sbSec.setMockState({ windows, invokeMethod: 'ExpandCollapse' });
+        await sbSec.call('list_windows', {});
+        await sbSec.clearLog();
+        for (const method of ['ExpandCollapse', 'Invoke']) {
+          await sbSec.setMockState({ windows, invokeMethod: method });
+          for (let i = 1; i <= 3; i++) {
+            const exec = prepare();
+            assert.equal((await hooks['tools/pre-execute'](exec, allow)).kind, 'allow');
+            const receipt = await run(exec);
+            assert.equal(receipt.v7.pendingSafetyChecks?.[0]?.count, method === 'Invoke' && i === 3 ? 3 : undefined);
+          }
+        }
+        const stale = prepare();
+        const approved = prepare();
+        for (const exec of [stale, approved]) {
+          const prompt = await hooks['tools/pre-execute'](exec, allow);
+          assert.equal(prompt.kind, 'ask');
+          assert.match(prompt.displayReason, /3 次/);
+        }
+        assert.equal((await run(approved)).v7.pendingSafetyChecks[0].count, 4);
+        await assert.rejects(() => run(stale), /risk count changed/);
+        assert.equal((await sbSec.readLog()).filter(e => e.action === 'invoke').length, 7);
+        host.onTurnEnd(sid, 2);
+        assert.deepEqual(host.trajectoryLedger.getPendingSafetyChecks(sid, 2), []);
+      }
 
       // On a wizard's nested Yes/No prompt "No" may remove saved settings.
       // Even with a native noButton reference it is not a safe cancellation.
