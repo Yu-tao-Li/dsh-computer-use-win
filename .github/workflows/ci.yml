@@ -10,16 +10,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [split, shared]
-        sample: [1, 2]
+        sample: [1, 2, 3, 4]
     env:
-      VARIANT: ${{ matrix.variant }}
       NODE_ENV: test
       WCU_INDICATOR: '0'
       WCU_TEST_NO_TAKEOVER: '1'
       WCU_BROWSER_HEADLESS: '1'
       WCU_HOST_SUITE: v7-w5-dsh-plugin-hub
-      WINDOWS_CU_POWERSHELL: powershell.exe
+      WINDOWS_CU_POWERSHELL: ${{ matrix.sample <= 2 && 'powershell.exe' || 'pwsh.exe' }}
       WCU_BACKEND_TRACE: '1'
     steps:
       - uses: actions/checkout@v4
@@ -30,56 +28,33 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
-      - name: Instrument the isolated disposable fixture
+      - name: Ordinary attach with real disposable Chrome and delayed mock consent checks
         run: |
           @'
           import fs from 'node:fs';
-          const f='test/browser-reconnect.mjs';
-          const baseline=fs.readFileSync(f,'utf8');
-          const alt=process.env.VARIANT==='shared';
-          const edits = [["    browser = spawn(","    // One readiness deadline covers both the port file and the version response.\n    const deadline = performance.now() + 13_000;\n    browser = spawn("],["    for (let i = 0; i < 100 && !port; i++) {\n      await delay(100);","    while (!port && performance.now() < deadline) {\n      assert.ok(browser.exitCode === null && browser.signalCode === null, 'Disposable browser exited before exposing CDP');\n      await delay(Math.min(100, Math.max(1, deadline - performance.now())));"],["      const version = await fetch(candidate + '/json/version', { signal: AbortSignal.timeout(3000) });","      const remaining = Math.floor(deadline - performance.now());\n      assert.ok(remaining > 0, 'Disposable browser did not expose CDP in time');\n      const version = await fetch(candidate + '/json/version', { signal: AbortSignal.timeout(remaining) });"]];
-          const change=(s,a,b)=>{if(s.split(a).length!==2)throw Error('anchor '+a);return s.replace(a,()=>b)};
-          let s=baseline;
-          if(alt)for(const [a,b] of edits)s=change(s,a,b);
-          s=change(s,'let browser;',`let browser;
-          let at,stage='launch',elapsed=()=>Math.round(performance.now()-at);
-          const mode=process.env.CASE;
-          const timedVersion=async (u,opts)=>{
-            stage='version';
-            const lag=mode==='lateVersion'?3400:mode==='overBudget'?15000:0;
-            if(lag)try{await delay(lag,null,{signal:opts.signal})}catch(e){throw opts.signal.reason??e}
-            const res=await fetch(u,opts);
-            console.log('READY '+mode+' '+elapsed());stage='mcp';return res;
-          };`);
-          s=change(s,'    browser = spawn(', "    at=performance.now();stage='port';browser = spawn(");
-          s=change(s,'    port = await readFile(', "    if(mode==='latePort' && elapsed()<10700)continue; port = await readFile(");
-          s=change(s,"await fetch(candidate + '/json/version'", "await timedVersion(candidate + '/json/version'");
-          s=change(s,"} finally {\n  for (const client",`} catch(e) {
-            console.log('REJECT '+mode+' '+stage+' '+elapsed()+' '+e.name);
-            throw e;
-          } finally {
-            for (const client`);
-          fs.writeFileSync(f,s);
-          '@ | node --input-type=module
-      - name: Exercise delayed readiness and deadline rejection
-        run: |
-          $bad = 0
-          $cases = if (${{ matrix.sample }} -eq 1) { 'normal','latePort','lateVersion','overBudget' } else { 'normal','lateVersion','latePort','overBudget' }
-          foreach ($case in $cases) {
-            $env:CASE = $case
-            $out = node test/browser-reconnect.mjs 2>&1
-            $code = $LASTEXITCODE
-            $out | Where-Object { "$_" -match '^(READY|REJECT)' }
-            $expected = 'success'
-            if ($case -eq 'overBudget' -or ($case -eq 'lateVersion' -and $env:VARIANT -eq 'split')) { $expected = 'version' }
-            if ($case -eq 'latePort' -and $env:VARIANT -eq 'split') { $expected = 'port' }
-            if ($expected -eq 'success') {
-              $ok = $code -eq 0 -and [bool]($out -match '"passed":true')
-            } else {
-              $ok = $code -ne 0 -and [bool]($out -match "^REJECT $case $expected [0-9]+ (TimeoutError|AssertionError)")
-            }
-            Write-Host "BUDGET $case $expected $ok"
-            if (!$ok) { $bad++; $out | Select-Object -First 6 }
-            $global:LASTEXITCODE = 0
+          import {spawnSync} from 'node:child_process';
+          const f='test/browser-attach-user.mjs';
+          const original=fs.readFileSync(f,'utf8');
+          const edits=[["import net from 'node:net';","import net from 'node:net';\nimport { once } from 'node:events';"],["  const pending = lane.run('set_value', args, {});\n  await new Promise(r => setTimeout(r, 70));","  // Wait until the fixture actually accepts the connection before testing\n  // concurrency or cancellation. A failed attach must also end the wait.\n  async function startAttach(request) {\n    const accepted = once(held, 'connection', { signal: AbortSignal.timeout(5000) });\n    const result = lane.run('set_value', args, request);\n    await Promise.race([accepted, result]);\n    return { result };\n  }\n  const { result: pending } = await startAttach({});"],["  const cancelled = lane.run('set_value', args, request);\n  await new Promise(r => setTimeout(r, 60)); request.cancelled = true;","  const { result: cancelled } = await startAttach(request);\n  assert.equal(handshakes, 3, 'Cancellation exercises a pending handshake');\n  request.cancelled = true;"]];
+          let candidate=original;
+          for(const [a,b] of edits){
+            if(candidate.split(a).length!==2)throw Error('anchor '+a);
+            candidate=candidate.replace(a,()=>b);
           }
-          if ($bad) { throw "Unexpected outcomes $bad" }
+          const lag=(s)=>s.replace('  const key = listed.browsers[0].id, args =',`  const originalRun = lane.run.bind(lane);
+            let calls = 0;
+            lane.run = async (...params) => {
+              if ([1,4].includes(++calls)) await new Promise(resolve=>setTimeout(resolve,120));
+              return originalRun(...params);
+            };
+            const key = listed.browsers[0].id, args =`).split('// A real, task-owned')[0]+"\nconsole.log('mock complete');";
+          let bad=0;
+          for(const [name,src] of [['ordinary',candidate],['delayed-split',lag(original)],['delayed-event',lag(candidate)]]) {
+            fs.writeFileSync(f,src);
+            const r=spawnSync(process.execPath,['--unhandled-rejections=strict',f],{encoding:'utf8',timeout:95000});
+            const ok=name==='delayed-split'?r.status===1&&r.stderr.includes('0 !== 1')&&r.stderr.includes('browser-attach-user.mjs:'):r.status===0&&r.stdout.includes(name==='ordinary'?'"userBrowserSurvives":true':'mock complete');
+            console.log('ATTACH',name,ok,r.status);
+            if(!ok){bad++;console.error(r.stderr.slice(0,600))}
+          }
+          if(bad)process.exitCode=1;
+          '@ | node --input-type=module
