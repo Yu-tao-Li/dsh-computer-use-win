@@ -1258,6 +1258,8 @@ const FALLBACK_APPS = ['chrome', 'edge'];
 // flushing Cookies/LocalStorage (first-run Edge profiles can take ~6-7 s).
 const CLOSE_MS = 3000;
 const SHUTDOWN_CLOSE_MS = 10000;
+const BROWSER_PIPE_START_MS = 20000;
+const KEPT_GUARD_START_MS = 10000;
 // The process id of the server that runs the browser of a kept profile.
 const OWNER_FILE = 'dsh-server-pid';
 const HOST_META_FILE = 'dsh-host-meta.json';
@@ -1837,18 +1839,24 @@ async function hostKeptProfile(configFile) {
   });
 
   try {
-    await sendInternal('Browser.getVersion', {}, undefined, 15000);
+    await sendInternal('Browser.getVersion', {}, undefined, BROWSER_PIPE_START_MS);
     if (siteGuard) {
       await sendInternal('Target.setAutoAttach', {
         autoAttach: true,
         waitForDebuggerOnStart: true,
         flatten: true,
         filter: [{ type: 'page', exclude: false }, { type: 'iframe', exclude: false }, { exclude: true }],
-      }, undefined, 10000);
+      }, undefined, KEPT_GUARD_START_MS);
     }
   } catch (error) {
+    // A timeout or CDP rejection leaves the pipe open. No client owns this
+    // unpublished profile yet. Reap only the child we just spawned.
     if (!settledReady) {
       settledReady = true;
+      cdpPipe.close();
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.kill(); } catch { }
+      }
       writeReady({ error: `BROWSER_LANE_UNAVAILABLE: ${error.message}` });
     }
     shutdownHost();
@@ -11744,6 +11752,8 @@ export class BrowserLane {
       host.once('error', error => { hostExited = error.message; });
       host.unref();
       let ready = null;
+      // Allow the host to finish both handshakes and report its own failure.
+      const readyMs = BROWSER_PIPE_START_MS + (sharedAllowlist || site ? KEPT_GUARD_START_MS : 0) + 5000;
       const started = Date.now();
       try {
         while (!ready) {
@@ -11752,9 +11762,9 @@ export class BrowserLane {
             try { ready = JSON.parse(readFileSync(readyFile, 'utf8')); break; } catch { }
             fail('BROWSER_LANE_UNAVAILABLE', `${executable.name} exited during startup (${hostExited}); if a window of the kept DSH profile (${profile}) is open without DSH, close it and try again`);
           }
-          if (Date.now() - started > 20000) {
+          if (Date.now() - started > readyMs) {
             try { host.kill(); } catch { }
-            fail('BROWSER_LANE_UNAVAILABLE', `${executable.name} did not open its DevTools pipe within 20 s`);
+            fail('BROWSER_LANE_UNAVAILABLE', `${executable.name} did not open its DevTools pipe within ${readyMs / 1000} s`);
           }
           await sleep(50);
         }
@@ -11838,7 +11848,7 @@ export class BrowserLane {
     });
     child.once('error', error => { this.agentChildren.delete(child); processEnd.resolve({ processError: error.code ?? 'spawn error' }); });
     try {
-      browser = await this.connect({ url, cdp: pipeCdp, name: browserLabel, source: 'agent', child, isolated: true, fs: this.inWsl ? 'linux' : 'win32', pidNs: this.pidNs }, 20000);
+      browser = await this.connect({ url, cdp: pipeCdp, name: browserLabel, source: 'agent', child, isolated: true, fs: this.inWsl ? 'linux' : 'win32', pidNs: this.pidNs }, BROWSER_PIPE_START_MS);
       browser.headless = headless;
       browser.tempProfileDir = profile;
       browser.agentSlot = slotKey;
