@@ -502,12 +502,12 @@ async function main() {
       return true;
     };
 
-    window.renderComposer = (lang = 'zh') => {
+    window.renderComposer = (lang = 'zh', owner = \${JSON.stringify(sessionId)}) => {
       const t = (key) => window.dictionary?.[lang]?.[key] ?? key;
       window.composerRoot.render(
         window.__React.createElement(window.composerEntry.comp, {
-          sessionId: \${JSON.stringify(sessionId)},
-          useSession: (sel) => sel({ id: \${JSON.stringify(sessionId)}, openState: 'open', locked: false }),
+          sessionId: owner,
+          useSession: (sel) => sel({ id: owner, openState: 'open', locked: false }),
           useInput: (sel) => sel({ text: '', locked: false }),
           t,
         }),
@@ -897,7 +897,7 @@ async function main() {
 
       await until(
         \`Boolean(document.querySelector('[data-wincu-handoff-dock] [data-wincu-handoff]')) &&
-         document.querySelector('[data-wincu-handoff-dock] [data-wincu-handoff]')?.getAttribute('data-state') === 'paused_by_user' &&
+         document.querySelector('[data-wincu-handoff-dock] [data-wincu-handoff]')?.getAttribute('data-state') === 'awaiting_human' &&
          document.querySelector('[data-wincu-handoff-dock] [data-wincu-handoff-privacy]')?.getAttribute('data-wincu-handoff-privacy') === 'on' &&
          document.querySelector('[data-wincu-handoff-dock]').hidden === false\`,
         'handoff-dock-live-sse-pause',
@@ -941,6 +941,7 @@ async function main() {
       await recordTelemetry('flow3_handoff_409_cas', casMs, opsCount, { round });
 
       // Send resume from real HandoffDock UI button -> real POST /api/handoff
+      await evaluate("(() => {\\n      window.verifyAdds = 0;\\n      window.stopObserver?.disconnect();\\n      window.stopObserver=new MutationObserver((rs)=>{\\n        for(const m of rs) for (const n of m.addedNodes)\\n          if(n.matches?.('.wcu-verify-stop') || n.querySelector?.('.wcu-verify-stop')) window.verifyAdds++;\\n      });\\n      window.stopObserver.observe(document.querySelector('#composer'),{childList:true,subtree:true});\\n    })()"); 
       const tResume = performance.now();
       await evaluate(\`document.querySelector('[data-wincu-handoff-dock] [data-wincu-handoff-action="complete"]').click(); void 0;\`);
       await until(
@@ -959,17 +960,34 @@ async function main() {
       assert.equal(serverSnapRes.state, 'resuming_verify', 'UI resume POST must transition HandoffStore to resuming_verify');
       assert.equal(serverSnapRes.privacyCurtain, false, 'privacyCurtain must lift after UI resume');
 
-      const resetRes = await benchPost('/__bench/handoff-reset', {
-        handoffId: activeHandoff.handoffId,
-        sessionId,
-      });
-      assert.equal(resetRes.ok, true);
-      assert.equal(resetRes.data.status, 200);
-      await until(
-        \`window.__wcuTestHooks?.handoffClientStore?.getSnapshot()?.state === 'idle'\`,
-        'handoff-store-returned-idle',
-      );
-
+      assert.equal(serverSnapRes.current.sessionId,sessionId);
+      assert.equal(serverSnapRes.current.turn,round);
+      if (round===1) {
+        const done = await benchPost('/__bench/observed',{});
+        assert.equal(done.ok,true);
+        await until("window.__wcuTestHooks.handoffClientStore.getSnapshot().state==='idle'",'brief verification settled');
+        await new Promise(done => setTimeout(done,1720));
+        assert.equal(await evaluate('window.verifyAdds'),0,'no Stop flash on quick verification');
+      } else {
+        await until("document.querySelector('#composer .wcu-verify-stop button')",'verification takes longer than expected, show Stop');
+        assert.equal(await evaluate('window.verifyAdds'),1);
+        if (round===2) {
+          await evaluate("window.renderComposer('zh','another-session'); void 0;");
+          await until("!document.querySelector('.wcu-verify-stop')",'verification hidden in other session');
+          await new Promise(done=>setTimeout(done,1720));
+          assert.equal(await evaluate('window.verifyAdds'),1,'stop remains hidden for another session');
+          await evaluate("window.renderComposer('zh'); void 0;");
+          await until("document.querySelector('.wcu-verify-stop button')",'verification available again in owner');
+        } else {
+          const next=await benchPost('/__bench/advance',{});assert.ok(next.ok);
+        }
+        await evaluate("(() => {const item=document.querySelector('.wcu-verify-stop button'); item.click(); item.click();})()"); 
+        await until("window.__wcuTestHooks.handoffClientStore.getSnapshot().state==='idle' && !document.querySelector('.wcu-verify-stop')",'server acknowledged scoped stop');
+      }
+      const stoppedByButton = (await benchGet('/__bench/stats')).data.stopped;
+      assert.deepEqual(stoppedByButton, round===2 ? [['current','user',true]] : []);
+      roundReport.verification = {round, insertions:await evaluate('window.verifyAdds'),cancelled:stoppedByButton.length};
+      
       roundReport.flow3 = {
         passed: true,
         handoffId: activeHandoff.handoffId,
@@ -1424,6 +1442,15 @@ async function runBenchmark() {
     const routes = new Map();
     const registeredCommands = new Map();
     const hooks = new Map();
+    const stopped = [];
+    let verifyAgents = [];
+    const agentFor = (label, id, turn) => ({ id, session: {id}, phase: {kind:'running', turn},
+      cancel(why,opts){ stopped.push([label, why.kind, opts.keepInbox]); } });
+    const middleware = () => {
+      const mw = (hooks.get('tools/execute') || []).find(fn=>String(fn).includes('classifyResumingVerifyCall'));
+      assert.ok(mw,'registered handoff middleware');
+      return mw;
+    };
     const handoffStateEvents = [];
     const handoffFocusEvents = [];
 
@@ -1527,7 +1554,7 @@ async function runBenchmark() {
             const reportFiles = existsSync(reportsDir) ? await readdir(reportsDir).catch(() => []) : [];
             return sendJson(res, 200, {
               ok: true,
-              ...httpMetrics,
+              ...httpMetrics, stopped,
               evictDeadBrowserFileExists: Boolean(liveCtrlDir && existsSync(path.join(liveCtrlDir, 'evict-dead-browser.json'))),
               handoffStateEventsCount: handoffStateEvents.length,
               handoffFocusEventsCount: handoffFocusEvents.length,
@@ -1576,14 +1603,26 @@ async function runBenchmark() {
           }
           if (pathname === '/__bench/handoff-pause' && method === 'POST') {
             const body = await readJsonBody(req);
-            const wincuCmd = registeredCommands.get('wincu');
-            assert.ok(wincuCmd && typeof wincuCmd.handler === 'function', 'dsh-plugin /wincu command must be registered');
-            const out = await wincuCmd.handler({
-              rawInput: 'pause ' + String(body?.instruction || 'B5 live SSE pause'),
-              sessionId: String(body?.sessionId || SESSION_ID),
-              agent: { id: String(body?.sessionId || SESSION_ID), session: { id: String(body?.sessionId || SESSION_ID) } },
-            });
-            return sendJson(res, 200, { ok: true, result: out });
+            const round = body.round;
+            stopped.length = 0;
+            verifyAgents = [agentFor('current',SESSION_ID,round),agentFor('other','another-session',round),
+                            agentFor('next',SESSION_ID,round+1)];
+            const pending = middleware()({name:'windows_computer_use_invoke',agent:verifyAgents[0],arguments:{}},
+              async()=>({handoffSuspend:true,handoff:{ state:'awaiting_human',reason:'confirm_choice',
+                whatToDo:{instruction:'Choose whether to keep settings.'} }}));
+            pending.catch((err)=>{console.error('HANDOFF middleware failed:',err.name);process.exitCode=1;});
+            return sendJson(res,200,{ok:true});
+          }
+          if (pathname === '/__bench/observed' && method === 'POST') {
+            await readJsonBody(req);
+            await middleware()({name:'windows_computer_use_accessibility_tree',agent:verifyAgents[0],arguments:{}},
+              async()=>({ok:true,content:[{type:'text',text:'{"ok":true,"tree":"Done"}'}]}));
+            return sendJson(res,200,{ok:true});
+          }
+          if (pathname === '/__bench/advance' && method === 'POST') {
+            await readJsonBody(req);
+            verifyAgents.shift();
+            return sendJson(res,200,{ok:true});
           }
           if (pathname === '/__bench/handoff-cas-probe' && method === 'POST') {
             const body = await readJsonBody(req);
@@ -1729,7 +1768,7 @@ async function runBenchmark() {
       fiber: { entry: { options: { id: 'mcp-dsh-computer-use-win', config: storedCfg } } },
       get: (serviceName) => {
         if (serviceName === 'profileContext') return { home: dshHome, dir: dshHome, name: 'desktop' };
-        if (serviceName === 'agents') return { list: () => [] };
+        if (serviceName === 'agents') return { list: () => verifyAgents };
         return undefined;
       },
       effect: (fn) => {
@@ -1949,6 +1988,7 @@ async function runBenchmark() {
     assert.equal(electronResult.consoleErrorsCount, 0, `Expected 0 console errors, got ${electronResult.consoleErrorsCount}`);
     assert.equal(electronResult.pageErrorsCount, 0, `Expected 0 page errors, got ${electronResult.pageErrorsCount}`);
     assert.equal(electronResult.roundsCompleted, cli.rounds);
+    console.log("HANDOFF_RESULTS",JSON.stringify(electronResult.rounds.map(r=>r.verification)));
 
     // 8. Final server sample + strict 0-orphan process assertion via Win32 Toolhelp32
     await telemetry.sampleGroup('http_server', [process.pid], { ops: electronResult.totalOps });
