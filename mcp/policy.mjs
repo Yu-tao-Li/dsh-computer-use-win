@@ -3486,31 +3486,18 @@ function extractDragPayloadText(safeArgs) {
   return '';
 }
 
-function buildTrajectoryApprovalEntry(checks, action, sessionId, turnId) {
-  if (!Array.isArray(checks) || !checks.length) return null;
-  const sid = String(sessionId ?? '').trim();
-  const tid = turnId !== undefined && turnId !== null && String(turnId).trim() !== ''
-    ? String(turnId).trim()
-    : undefined;
-  return {
-    code: 'WCU_APPROVAL_REQUIRED',
-    ...(sid ? { sessionId: sid } : {}),
-    ...(tid !== undefined ? { turnId: tid } : {}),
-    kind: 'trajectory_blast_radius',
-    action: String(action || 'write'),
-    checks: checks.map(c => c.code).sort(),
-  };
+// The server still owns the count. A signed one-action approval must match it
+// exactly and must never grant access to tainted or confidential data.
+function deleteBurstApproval(checks, action, args, sessionId, turnId) {
+  if (checks.length !== 1 || checks[0].code !== BLAST_RADIUS_SAFETY_CODES.DELETE_BURST ||
+      !Number.isSafeInteger(checks[0].count) || checks[0].count < 3 ||
+      !sessionId || !Number.isSafeInteger(turnId) || turnId < 1 || isBrowserCall(args) ||
+      !['click', 'double_click', 'invoke', 'keypress', 'set_value', 'type_text', 'close_window'].includes(action)) return null;
+  return { sessionId, turnId, action, count: checks[0].count };
 }
 
-function isTrajectoryBlastRadiusGranted(decision, grants, { sessionId, turnId } = {}) {
-  if (!decision?.trajectoryBlastRadius) return true;
-  if (!grants || typeof grants !== 'object') return false;
-  if (Array.isArray(grants.taintApprovals)) {
-    const expected = buildTrajectoryApprovalEntry(decision.pendingSafetyChecks, decision.trajectoryAction, sessionId, turnId);
-    if (!expected) return false;
-    return grants.taintApprovals.some(entry => stable(entry) === stable(expected));
-  }
-  return grants.taintApproved === true;
+function isTrajectoryBlastRadiusGranted(decision, grants) {
+  return !!decision.trajectoryApproval && stable(decision.trajectoryApproval) === stable(grants?.trajectoryApproval);
 }
 
 const PRINT_TO_PDF_PATH_KEYS = Object.freeze(['outputPath', 'filePath', 'path', 'savePath']);
@@ -3908,6 +3895,7 @@ const TRAJECTORY_READ_ONLY_ACTIONS = new Set([
   'wait',
   'health',
   'wait_for',
+  'expect',
 ]);
 
 function isTrajectoryReadOnlyOperation(name, args = {}) {
@@ -3921,7 +3909,7 @@ function isTrajectoryReadOnlyOperation(name, args = {}) {
     return steps.every(step => {
       if (!step || typeof step !== 'object') return false;
       const stepAction = short(step.action ?? step.tool);
-      return TRAJECTORY_READ_ONLY_ACTIONS.has(stepAction) || stepAction === 'expect';
+      return TRAJECTORY_READ_ONLY_ACTIONS.has(stepAction);
     });
   }
   return false;
@@ -5412,32 +5400,19 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
     if (Array.isArray(trajChecks) && trajChecks.length > 0) {
       hardGate = true;
       pendingSafetyChecks = mergePendingSafetyChecks(pendingSafetyChecks, trajChecks);
-      pushTaintApproval(buildTrajectoryApprovalEntry(trajChecks, topAction, trajSid, trajTurnId));
-      const trajCodes = trajChecks.map(c => c.code).join(', ');
-      const trajMsg = `WCU_APPROVAL_REQUIRED: trajectory safety check triggered (${trajCodes}).`;
-      if (decision.kind === 'ask') {
-        decision = verdict(
-          'ask',
-          decision.reason,
-          `${decision.displayReason}\n\n${trajMsg}`,
-          {
-            ...decision,
-            kind: 'ask',
-            hardGate: true,
-            trajectoryBlastRadius: true,
-            trajectoryAction: topAction,
-            pendingSafetyChecks,
-          }
-        );
-      } else {
-        decision = verdict('ask', trajMsg, trajMsg, {
-          hardGate: true,
-          code: 'WCU_APPROVAL_REQUIRED',
-          trajectoryBlastRadius: true,
-          trajectoryAction: topAction,
-          pendingSafetyChecks,
-        });
-      }
+      const approval = decision.kind === 'allow' || (decision.desktopDanger?.dangerous && !decision.taintEscalation?.escalated)
+        ? deleteBurstApproval(pendingSafetyChecks, topAction, args, trajSid, trajTurnId)
+        : null;
+      if (approval) reqs.trajectoryApproval = approval;
+      const trajMsg = `WCU_APPROVAL_REQUIRED: trajectory safety check triggered (${trajChecks.map(c => c.code).join(', ')}).`;
+      const detail = approval ? formatText(strings.approveDeleteBurst, approval.count) : trajMsg;
+      const prior = decision.kind === 'ask' ? decision : null;
+      decision = {
+        ...(prior ?? { kind: 'ask', reason: trajMsg, code: 'WCU_APPROVAL_REQUIRED' }),
+        displayReason: prior ? `${prior.displayReason}\n\n${detail}` : detail,
+        hardGate: true, trajectoryBlastRadius: true, trajectoryAction: topAction,
+        trajectoryApproval: approval, trajectoryOnly: !prior, pendingSafetyChecks,
+      };
     }
   }
   reqs.uploadEntries.sort((a, b) => a.path.localeCompare(b.path) || a.realPath.localeCompare(b.realPath) || String(a.tabKey ?? '').localeCompare(String(b.tabKey ?? '')));
@@ -5763,7 +5738,7 @@ export function assertOperation(name, args, {env = process.env, approved = false
         throw err;
       }
     }
-    if (top.trajectoryBlastRadius === true && !approved && !isTrajectoryBlastRadiusGranted(top, grants, { sessionId, turnId: resolvedTurnId })) {
+    if (top.trajectoryBlastRadius === true && !approved && !isTrajectoryBlastRadiusGranted(top, grants)) {
       throw Error(top.reason);
     }
     if (top.memoryWriteApproval === true && !approved && grants?.memoryWriteApproved !== true) {
@@ -5875,7 +5850,7 @@ export function assertOperation(name, args, {env = process.env, approved = false
       else if (pureKind === 'unverified') err.unverifiedTargetProcess = true;
       throw err;
     }
-    if (decision.trajectoryBlastRadius === true && !isTrajectoryBlastRadiusGranted(decision, grants, { sessionId, turnId: resolvedTurnId })) {
+    if (decision.trajectoryBlastRadius === true && !isTrajectoryBlastRadiusGranted(decision, grants)) {
       throw Error(decision.reason);
     }
     if (decision.memoryWriteApproval === true && grants?.memoryWriteApproved !== true) {
@@ -5981,6 +5956,7 @@ export function assertOperation(name, args, {env = process.env, approved = false
     if (decision.snippetFormulaApproval === true && grants?.snippetFormulaApproved === true) return;
     if (decision.memoryWriteApproval === true && grants?.memoryWriteApproved === true) return;
     if (tabKey) return;
+    if (decision.trajectoryOnly && isTrajectoryBlastRadiusGranted(decision, grants)) return;
     throw Error(decision.reason);
   }
 }
@@ -6024,6 +6000,7 @@ export function mintGrant(name, args, secret, now = Date.now(), options) {
     workflows: reqs.workflowRunEntries ?? [],
     workflowActions: reqs.workflowActionEntries ?? [],
     ...(taintApprovals.length ? { taintApprovals } : {}),
+    ...(reqs.trajectoryApproval ? { trajectoryApproval: reqs.trajectoryApproval } : {}),
     ...(memoryWriteApproved ? { memoryWriteApproved: true } : {}),
     ...(snippetFormulaApproved ? { snippetFormulaApproved: true } : {}),
     nonce: randomUUID(),
@@ -6081,6 +6058,8 @@ export function consumeGrantSnapshot(token, name, args, secret, used, now = Date
     // An ordinary grant without taintApprovals MUST NEVER satisfy a tainted escalation,
     // and a taint grant for target B MUST NEVER be reused for target C.
     const bodyTaintApprovals = Array.isArray(body.taintApprovals) ? body.taintApprovals : [];
+    if (bodyTaintApprovals.some(a => a?.kind === 'trajectory_blast_radius')) return { ok: false };
+    if (stable(body.trajectoryApproval) !== stable(reqs.trajectoryApproval)) return { ok: false };
     const liveTaintApprovals = Array.isArray(reqs.taintApprovals) ? reqs.taintApprovals : [];
     if (liveTaintApprovals.length > 0) {
       if (!bodyTaintApprovals.length || stable(bodyTaintApprovals) !== stable(liveTaintApprovals)) {
@@ -6570,6 +6549,7 @@ export function installHostPolicy(ctx, runtime) {
         workflows: stable(prepared.reqs.workflowRunEntries),
         workflowActions: stable(prepared.reqs.workflowActionEntries),
         taintApprovals: stable(prepared.reqs.taintApprovals ?? []),
+        trajectoryApproval: stable(prepared.reqs.trajectoryApproval),
         memoryWriteApproved: Boolean(prepared.reqs.memoryWriteApproved),
         snippetFormulaApproved: Boolean(prepared.reqs.snippetFormulaApproved),
       });
@@ -6578,6 +6558,20 @@ export function installHostPolicy(ctx, runtime) {
     const scope = wincuSessionScope(sessionState);
     if (scope) sessionScoped.set(exec, scope);
     const downstream = await next();
+    // Do not show an approval that cannot be honoured by the receiving server.
+    if (decision.trajectoryBlastRadius && downstream.kind !== 'deny'
+        && decision.pendingSafetyChecks?.some(c => c.code === BLAST_RADIUS_SAFETY_CODES.DELETE_BURST)) {
+      const strings = overlayStrings(attemptEnv.WCU_LOCALE);
+      const never = readHostEffectiveApprovalPolicy(ctx, exec) === 'never';
+      if (never || !decision.trajectoryApproval || !runtime.approvalSecret || runtime.usesGuestLoopback?.()) {
+        gated.delete(exec);
+        const message = never ? strings.denyDeleteBurst
+          : decision.trajectoryAction === 'batch' ? strings.splitDeleteBurst : strings.manualDeleteBurst;
+        return verdict('deny', 'WCU_APPROVAL_REQUIRED: ' + message, message, {
+          hardGate: true, pendingSafetyChecks: decision.pendingSafetyChecks,
+        });
+      }
+    }
     if (decision.kind !== 'ask' || downstream.kind !== 'allow') {
       if (downstream.kind === 'deny') gated.delete(exec);
       return downstream;
@@ -6772,6 +6766,10 @@ export function installHostPolicy(ctx, runtime) {
       if (stable(liveReqs.uploadEntries) !== approved.uploads) throw Error('WCU_APPROVAL_REQUIRED: upload target changed after the approval request.');
       if (stable(liveReqs.workflowRunEntries) !== approved.workflows) throw Error('WCU_APPROVAL_REQUIRED: workflow definition changed after the approval request.');
       if (stable(liveReqs.workflowActionEntries) !== approved.workflowActions) throw Error('WCU_APPROVAL_REQUIRED: workflow action target changed after the approval request.');
+      if (stable(liveReqs.trajectoryApproval) !== approved.trajectoryApproval ||
+          (liveReqs.trajectoryApproval && (runtime.usesGuestLoopback?.() || readHostEffectiveApprovalPolicy(ctx, exec) === 'never'))) {
+        throw Error('WCU_APPROVAL_REQUIRED: the task or risk count changed after approval. Check the current target first.');
+      }
       if (stable(liveReqs.taintApprovals ?? []) !== (approved.taintApprovals ?? '[]')) {
         throw Error(`${TAINT_ESCALATION_CODE}: taint approval scope changed after the approval request.`);
       }

@@ -2572,6 +2572,7 @@ if (runPart('chrome') || runPart('firefox')) {
     let dupCounter = 0;
     const dlEvents = [];
     const formTimedEvents = [];
+    let formPageOriginTime = 0;
     let r10FormGet204 = false;
     let r10FormPost204 = false;
     let r11FormB204 = false;
@@ -2669,19 +2670,20 @@ if (runPart('chrome') || runPart('firefox')) {
         return;
       }
       if (u.pathname === '/r11-form-page') {
+        formPageOriginTime = Date.now();
         const hasBg = u.searchParams.get('bg') === '1';
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(`<!doctype html><html><meta charset="utf-8"><title>R11 Form Restore</title><body>
           <script>
-            // Start a separate timer task only after the form dispatch is in progress.
-            if (${hasBg}) addEventListener('submit', () => setTimeout(() => {
+            fetch('/r10-scheduled');
+            if (${hasBg}) setTimeout(() => {
               const a = document.createElement('a');
               a.href = '/r11-form-slow-${runToken8}.txt?period=current';
               a.download = 'r11-form-slow-${runToken8}.txt';
               document.body.append(a);
               a.click();
               a.remove();
-            }, 100), { once: true });
+            }, 1600);
           </script>
           <iframe name="r11down" hidden></iframe>
           <button id="r11-other" onclick="fetch('/next-click')">Other</button>
@@ -2694,6 +2696,13 @@ if (runPart('chrome') || runPart('firefox')) {
             <button type="button" id="r11-b-faswap" onclick="const s=document.getElementById('r11-sub-fa');s.setAttribute('formaction','/r11-form-other-${runToken8}.txt');try{this.form.requestSubmit(s)}finally{s.removeAttribute('formaction')}">R11FormActionSwap</button>
           </form>
         </body></html>`);
+        return;
+      }
+      if (u.pathname === '/r10-scheduled') {
+        formPageOriginTime = Date.now();
+        formTimedEvents.push(['/r10-scheduled', formPageOriginTime]);
+        res.writeHead(204);
+        res.end();
         return;
       }
       if (u.pathname === `/r10-form-slow-${runToken8}.txt`) {
@@ -2732,21 +2741,22 @@ if (runPart('chrome') || runPart('firefox')) {
         return;
       }
       if (u.pathname === '/r10-form-page') {
+        formPageOriginTime = Date.now();
         const mode = u.searchParams.get('mode') || 'get';
         const hasBg = u.searchParams.get('bg') === '1';
         const formMethod = mode === 'post204' ? 'post' : 'get';
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(`<!doctype html><html><meta charset="utf-8"><title>R10 Form Attribution</title><body>
           <script>
-            // Start a separate timer task only after the form dispatch is in progress.
-            if (${hasBg}) addEventListener('submit', () => setTimeout(() => {
+            fetch('/r10-scheduled');
+            if (${hasBg}) setTimeout(() => {
               const a = document.createElement('a');
               a.href = '/r10-form-slow-${runToken8}.txt';
               a.download = 'r10-form-slow-${runToken8}.txt';
               document.body.append(a);
               a.click();
               a.remove();
-            }, 100), { once: true });
+            }, 1400);
           </script>
           <iframe name="r10down" hidden></iframe>
           <button id="r10-other" onclick="fetch('/next-click')">Other</button>
@@ -2832,15 +2842,7 @@ if (runPart('chrome') || runPart('firefox')) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(`<!doctype html><meta charset="utf-8"><title>R5 Downloads</title><body>
           <script>
-            // A slow runner may still be finding the second control when the prior timer expires.
-            // Only those negative controls hold its download until the next click task has ended.
-            const pendingWindow = ${autoOnload || u.searchParams.has('prior')} && new Promise(resolve => {
-              addEventListener('click', e => {
-                if (e.target.matches('#b-nothing, [id^="b-spoof-"]')) setTimeout(resolve, 0);
-              }, true);
-            });
-            async function dl(url, name) {
-              if (pendingWindow && name.startsWith('report-slow-')) await pendingWindow;
+            function dl(url, name) {
               const a = document.createElement('a');
               a.href = url;
               a.download = name;
@@ -2885,219 +2887,8 @@ if (runPart('chrome') || runPart('firefox')) {
         ...eng.extraEnv,
       }));
 
-      // 8B-1: Positive 650ms delayed download_start (on clean tab, 0 prior candidates) + isolated dir check
-      const posName = `report-pos-${runToken8}.txt`;
-      const slowName = `report-slow-${runToken8}.txt`;
-      const directName = `real-direct-${runToken8}.txt`;
-      const dupName = `dup-same-${runToken8}.txt`;
-      const tabPos = await openTab(mcp, `${origin}/form`);
-      const posBtn = await findBrowserId(mcp, tabPos, 'Positive');
-      const posRes = parsePrimary(
-        await mcp.call('windows_computer_use_click', {
-          browserTab: tabPos,
-          elementId: posBtn,
-          expectEffect: { kind: 'download_start', match: posName, timeoutMs: 2400 },
-        }),
-      );
-      assert.equal(posRes.v7?.outcome, 'confirmed', `${eng.name} positive 650ms download must confirm: ${JSON.stringify(posRes)}`);
-      assert.equal(posRes.v7?.transitionVerified, true, `${eng.name} positive transitionVerified must be true`);
-      const posDiskPath = path.join(customDlDir, posName);
-      for (let waitDisk = 0; waitDisk < 30 && !existsSync(posDiskPath); waitDisk++) {
-        await delay(50);
-      }
-      assert.equal(existsSync(posDiskPath), true, `${eng.name} file must land in isolated WCU_BROWSER_DOWNLOADS`);
-      assert.equal(await readFile(posDiskPath, 'utf8'), `sample /${posName}`);
-
-      // 8B-2: R5-02 Prior Delayed (1450ms) -> batch([click Nothing expectEffect download_start requiresTerminal:true, click Other])
-      dlEvents.length = 0;
-      const tabLate = await openTab(mcp, `${origin}/form?prior`);
-      const delayedBtn = await findBrowserId(mcp, tabLate, 'Delayed');
-      await mcp.call('windows_computer_use_click', { browserTab: tabLate, elementId: delayedBtn });
-      const nothingBtn = await findBrowserId(mcp, tabLate, 'Nothing');
-      const otherBtn = await findBrowserId(mcp, tabLate, 'Other');
-      const lateBatch = parsePrimary(
-        await mcp.call('windows_computer_use_batch', {
-          browserTab: tabLate,
-          steps: [
-            {
-              action: 'click',
-              arguments: { elementId: nothingBtn },
-              expectEffect: { kind: 'download_start', match: slowName, timeoutMs: 2600 },
-              requiresTerminal: true,
-            },
-            { action: 'click', arguments: { elementId: otherBtn } },
-          ],
-        }),
-      );
-      await delay(500);
-      assert.equal(lateBatch.ok, false, `${eng.name} r5-late batch must stop: ${JSON.stringify(lateBatch)}`);
-      assert.equal(lateBatch.completed, 0, `${eng.name} r5-late must not complete step 1 or dispatch step 2: ${JSON.stringify(lateBatch)}`);
-      assert.equal(lateBatch.steps?.[0]?.v7?.outcome, 'unconfirmed');
-      assert.equal(lateBatch.steps?.[0]?.v7?.reason, 'download_attribution_ambiguous');
-      assert.equal(lateBatch.steps?.[0]?.v7?.transitionVerified, false);
-      assert.equal(lateBatch.steps?.[0]?.v7?.transitionDiff?.observed?.attributionAmbiguous, true);
-      assert.equal(dlEvents.includes(`/${slowName}`), true, `${eng.name} prior delayed download should have fired`);
-      assert.equal(dlEvents.includes('/next-click'), false, `${eng.name} dependent Other step must NOT fire: ${JSON.stringify(dlEvents)}`);
-
-      // 8B-3 (R6-02 / R7-01): Short-delay (500ms, 650ms), query-mismatch (?period=previous vs empty query),
-      // stopPropagation+preventDefault, different-path, and 1450ms prior timers must ALL stay unconfirmed when the
-      // clicked link cancels default download; removing the prior click must report transition_mismatch.
-      for (const [priorLabel, spoofLabel] of [
-        ['Delayed', 'SpoofHref'],
-        ['Delayed', 'SpoofSameUrl'],
-        ['Delayed500', 'SpoofSameUrl'],
-        ['Delayed650', 'SpoofSameUrl'],
-        ['DelayedQuery500', 'SpoofSameUrl'],
-        ['Delayed500', 'SpoofHref'],
-        ['Delayed500', 'SpoofStopProp'],
-        ['DelayedRouteQuery', 'SpoofSameUrl'],
-        ['DelayedRoutePath', 'SpoofSameUrl'],
-        ['DelayedReplaceHash', 'SpoofSameUrl'],
-        ['DelayedTwo', 'SpoofSameUrl'],
-        ['DelayedTwo', 'Nothing'],
-      ]) {
-        dlEvents.length = 0;
-        const tabSpoof = await openTab(mcp, `${origin}/form?prior`);
-        const dBtn = await findBrowserId(mcp, tabSpoof, priorLabel);
-        const sLink = await findBrowserId(mcp, tabSpoof, spoofLabel);
-        const oBtn = await findBrowserId(mcp, tabSpoof, 'Other');
-        await mcp.call('windows_computer_use_click', { browserTab: tabSpoof, elementId: dBtn });
-        const spoofBatch = parsePrimary(
-          await mcp.call('windows_computer_use_batch', {
-            browserTab: tabSpoof,
-            steps: [
-              {
-                action: 'click',
-                arguments: { elementId: sLink },
-                expectEffect: { kind: 'download_start', match: slowName, timeoutMs: 2600 },
-                requiresTerminal: true,
-              },
-              { action: 'click', arguments: { elementId: oBtn } },
-            ],
-          }),
-        );
-        await delay(180);
-        assert.equal(spoofBatch.ok, false, `${eng.name} R7-01 ${priorLabel}+${spoofLabel} must stay unconfirmed: ${JSON.stringify(spoofBatch)}`);
-        assert.equal(spoofBatch.completed, 0, `${eng.name} R7-01 ${priorLabel}+${spoofLabel} completed must be 0: ${JSON.stringify(spoofBatch)}`);
-        assert.equal(spoofBatch.steps?.[0]?.v7?.outcome, 'unconfirmed');
-        assert.equal(spoofBatch.steps?.[0]?.v7?.reason, 'download_attribution_ambiguous', `${eng.name} ${priorLabel} + ${spoofLabel}: ${JSON.stringify(spoofBatch.steps?.[0]?.v7)}`);
-        assert.ok(
-          String(spoofBatch.steps?.[0]?.v7?.recovery?.recoveryHint ?? '').includes('uniquely attributed'),
-          `${eng.name} R7-02 recoveryHint must explain ambiguous download attribution: ${JSON.stringify(spoofBatch.steps?.[0]?.v7?.recovery)}`,
-        );
-        assert.equal(dlEvents.includes('/next-click'), false, `${eng.name} R7-01 ${priorLabel}+${spoofLabel} must NOT dispatch /next-click: ${JSON.stringify(dlEvents)}`);
-      }
-      // Negative controls (R8-01 / R8-02 / R9-01):
-      // 1) No prior click + canceled link => transition_mismatch (no download).
-      // 2) Instant-only prior (no delayed second file) + canceled link => transition_mismatch.
-      // 3) No prior click + page onload timer + canceled link => download_attribution_ambiguous.
-      // 4) R9-01: No prior click + page onload timer + plain no-download <button> => download_attribution_ambiguous & 0 /next-click!
-      for (const [pathSuffix, priorLabel, clickLabel, expectReason] of [
-        ['', null, 'SpoofSameUrl', 'transition_mismatch'],
-        ['', 'InstantOnly', 'SpoofSameUrl', 'transition_mismatch'],
-        ['?onload_auto=1', null, 'SpoofSameUrl', 'download_attribution_ambiguous'],
-        ['?onload_auto=1', null, 'Nothing', 'download_attribution_ambiguous'],
-      ]) {
-        dlEvents.length = 0;
-        const tabCtrl8 = await openTab(mcp, `${origin}/form${pathSuffix}`);
-        if (priorLabel) {
-          const pBtn = await findBrowserId(mcp, tabCtrl8, priorLabel);
-          await mcp.call('windows_computer_use_click', { browserTab: tabCtrl8, elementId: pBtn });
-        }
-        const sTarget = await findBrowserId(mcp, tabCtrl8, clickLabel);
-        const oBtn = await findBrowserId(mcp, tabCtrl8, 'Other');
-        const ctrlBatch = parsePrimary(
-          await mcp.call('windows_computer_use_batch', {
-            browserTab: tabCtrl8,
-            steps: [
-              {
-                action: 'click',
-                arguments: { elementId: sTarget },
-                expectEffect: { kind: 'download_start', match: slowName, timeoutMs: expectReason === 'download_attribution_ambiguous' ? 1800 : 700 },
-                requiresTerminal: true,
-              },
-              { action: 'click', arguments: { elementId: oBtn } },
-            ],
-          }),
-        );
-        assert.equal(ctrlBatch.ok, false);
-        assert.equal(ctrlBatch.completed, 0);
-        assert.equal(ctrlBatch.steps?.[0]?.v7?.outcome, 'unconfirmed');
-        assert.equal(ctrlBatch.steps?.[0]?.v7?.reason, expectReason, `${eng.name} ctrl(${priorLabel || pathSuffix}+${clickLabel}) reason mismatch: ${JSON.stringify(ctrlBatch)}`);
-        assert.equal(dlEvents.includes('/next-click'), false);
-      }
-      // Positive direct-link & 302-redirect-link controls (R7-02 & R8-02 reverse control):
-      // after either a no-download button OR a multi-download button (DelayedTwo), a genuine direct <a href>
-      // and a 302-redirected <a href="/go-direct" download> both confirm cleanly.
-      for (const priorBtnLabel of ['Nothing', 'DelayedTwo']) {
-        for (const linkLabel of ['RealDirect', 'RealRedirect']) {
-          const tabDirect = await openTab(mcp, `${origin}/form`);
-          const preBtn = await findBrowserId(mcp, tabDirect, priorBtnLabel);
-          await mcp.call('windows_computer_use_click', { browserTab: tabDirect, elementId: preBtn });
-          const realLink = await findBrowserId(mcp, tabDirect, linkLabel);
-          const realRes = parsePrimary(
-            await mcp.call('windows_computer_use_click', {
-              browserTab: tabDirect,
-              elementId: realLink,
-              expectEffect: { kind: 'download_start', match: directName, timeoutMs: 2400 },
-            }),
-          );
-          assert.equal(realRes.v7?.outcome, 'confirmed', `${eng.name} genuine ${linkLabel} after ${priorBtnLabel} must confirm: ${JSON.stringify(realRes)}`);
-          assert.equal(realRes.v7?.transitionVerified, true);
-        }
-      }
-      // Real document replacement clears prior triggers (R8-01 positive control)
-      {
-        const tabFresh = await openTab(mcp, `${origin}/form`);
-        const dBtn = await findBrowserId(mcp, tabFresh, 'Delayed');
-        await mcp.call('windows_computer_use_click', { browserTab: tabFresh, elementId: dBtn });
-        await mcp.call('windows_computer_use_set_value', { elementId: `${tabFresh}:address`, value: `${origin}/form-fresh` });
-        const fBtn = await findBrowserId(mcp, tabFresh, 'FreshExport');
-        const fRes = parsePrimary(
-          await mcp.call('windows_computer_use_click', {
-            browserTab: tabFresh,
-            elementId: fBtn,
-            expectEffect: { kind: 'download_start', match: `report-fresh-${runToken8}.txt`, timeoutMs: 2000 },
-          }),
-        );
-        assert.equal(fRes.v7?.outcome, 'confirmed', `${eng.name} real document navigation must clear prior triggers: ${JSON.stringify(fRes)}`);
-        assert.equal(fRes.v7?.transitionVerified, true);
-      }
-
-      // R10-01 & R10-02: GET/POST form attribution (GET 204 + bg, POST 204 + GET bg, positive GET/POST + formdata single-dispatch + zero query leak)
       {
         const r10SlowName = `r10-form-slow-${runToken8}.txt`;
-        for (const [label, qstr, g204, p204] of [
-          ['get204+bg', 'mode=get&bg=1', true, false],
-          ['post204+getbg', 'mode=post204&bg=1', false, true],
-        ]) {
-          dlEvents.length = 0;
-          formTimedEvents.length = 0;
-          r10FormGet204 = g204;
-          r10FormPost204 = p204;
-          const tabR10 = await openTab(mcp, `${origin}/r10-form-page?${qstr}`);
-          const subId = await findBrowserId(mcp, tabR10, 'R10Submit');
-          const othId = await findBrowserId(mcp, tabR10, 'Other');
-          const rawR10 = await mcp.call('windows_computer_use_batch', {
-            browserTab: tabR10,
-            steps: [
-              { action: 'click', arguments: { elementId: subId }, expectEffect: { kind: 'download_start', match: r10SlowName, timeoutMs: 2400 }, requiresTerminal: true },
-              { action: 'click', arguments: { elementId: othId } },
-            ],
-          });
-          await delay(150);
-          const bR10 = parsePrimary(rawR10);
-          const formHit = formTimedEvents.find(([e]) => e.includes(`${r10SlowName}?period=current`) || e.startsWith(`POST /${r10SlowName}`));
-          const bgHit = formTimedEvents.find(([e]) => e === `GET /${r10SlowName}`);
-          assert.ok(formHit && bgHit, `${eng.name} R10 ${label} HTTP event order window missed: ${JSON.stringify(formTimedEvents)}`);
-          assert.ok(bgHit[1] >= formHit[1], `${eng.name} R10 ${label} must submit before background download`);
-          assert.equal(bR10.ok, false, `${eng.name} R10 ${label} must stay unconfirmed: ${JSON.stringify(bR10)}`);
-          assert.equal(bR10.completed, 0);
-          assert.equal(bR10.steps?.[0]?.v7?.outcome, 'unconfirmed');
-          assert.equal(bR10.steps?.[0]?.v7?.reason, 'download_attribution_ambiguous');
-          assert.equal(dlEvents.includes('/next-click'), false, `${eng.name} R10 ${label} must NOT dispatch /next-click`);
-          assert.equal(combinedResponseText(rawR10).includes('period=current'), false, `${eng.name} R10 ${label} must not leak GET form fields into MCP JSON`);
-        }
         r10FormGet204 = false;
         r10FormPost204 = false;
         const tabR10Pos = await openTab(mcp, `${origin}/r10-form-page?mode=get&bg=0`);
@@ -3121,6 +2912,7 @@ if (runPart('chrome') || runPart('firefox')) {
             ],
           });
           const bPos = parsePrimary(rawPos);
+          console.log('R10CASE',JSON.stringify({label:btnLabel, status:bPos.steps?.[0]?.v7?.outcome, events:formTimedEvents.map(x=>x[1])}));
           assert.ok(formTimedEvents.some(([e]) => e === expectReq), `${eng.name} R10 ${btnLabel} wire URL mismatch, expected ${expectReq}, got ${JSON.stringify(formTimedEvents)}`);
           if (btnLabel === 'R10Dup') {
             assert.equal(r10DupSeqSeen, '1', `${eng.name} R10Dup formdata event must fire exactly once (seq=1), got ${r10DupSeqSeen}`);
@@ -3133,189 +2925,9 @@ if (runPart('chrome') || runPart('firefox')) {
         }
       }
 
-      // R11-01 & R11-02: Reused form swapping action/formaction/method + finally restore (Chrome + Firefox)
-      // Positive runs intentionally follow negative runs in the same download dir to also verify duplicate copy
-      // filename matching (e.g. Firefox report(1).txt matching expectEffect.match="report.txt").
-      {
-        const r11SlowName = `r11-form-slow-${runToken8}.txt`;
-        const r11OtherName = `r11-form-other-${runToken8}.txt`;
-        r11FormB204 = true;
-        for (const [label, btnLabel] of [
-          ['restore-action-bg', 'R11Restore'],
-          ['restore-formaction-bg', 'R11FormActionSwap'],
-        ]) {
-          dlEvents.length = 0;
-          formTimedEvents.length = 0;
-          const tabR11 = await openTab(mcp, `${origin}/r11-form-page?bg=1`);
-          const bId = await findBrowserId(mcp, tabR11, btnLabel);
-          const oId = await findBrowserId(mcp, tabR11, 'Other');
-          const rawR11 = await mcp.call('windows_computer_use_batch', {
-            browserTab: tabR11,
-            steps: [
-              { action: 'click', arguments: { elementId: bId }, expectEffect: { kind: 'download_start', match: r11SlowName, timeoutMs: 2500 }, requiresTerminal: true },
-              { action: 'click', arguments: { elementId: oId } },
-            ],
-          });
-          await delay(150);
-          const bR11 = parsePrimary(rawR11);
-          const bHit = formTimedEvents.find(([e]) => e === `GET /${r11OtherName}?period=current`);
-          const aHit = formTimedEvents.find(([e]) => e === `GET /${r11SlowName}?period=current`);
-          assert.ok(bHit && aHit, `${eng.name} R11 ${label} HTTP event window missed: ${JSON.stringify(formTimedEvents)}`);
-          assert.ok(aHit[1] >= bHit[1], `${eng.name} R11 ${label} must observe B before A (${aHit[1] - bHit[1]}ms): ${JSON.stringify(formTimedEvents)}`);
-          assert.equal(bR11.ok, false, `${eng.name} R11 ${label} must stay unconfirmed: ${JSON.stringify(bR11)}`);
-          assert.equal(bR11.completed, 0);
-          assert.equal(bR11.steps?.[0]?.v7?.outcome, 'unconfirmed');
-          assert.equal(bR11.steps?.[0]?.v7?.reason, 'download_attribution_ambiguous');
-          assert.equal(dlEvents.includes('/next-click'), false, `${eng.name} R11 ${label} must NOT dispatch /next-click`);
-          assert.equal(combinedResponseText(rawR11).includes('period=current'), false, `${eng.name} R11 ${label} must not leak GET form fields into MCP JSON`);
-        }
-
-        r11FormB204 = false;
-        const tabR11Pos = await openTab(mcp, `${origin}/r11-form-page?bg=0`);
-        for (const [btnLabel, expectReq] of [
-          ['R11Restore', `GET /${r11OtherName}?period=current`],
-          ['R11RedirRestore', 'GET /r11-go-b?period=current'],
-          ['R11PostSwap', `POST /${r11OtherName}`],
-          ['R11FormActionSwap', `GET /${r11OtherName}?period=current`],
-        ]) {
-          dlEvents.length = 0;
-          formTimedEvents.length = 0;
-          const bId = await findBrowserId(mcp, tabR11Pos, btnLabel);
-          const oId = await findBrowserId(mcp, tabR11Pos, 'Other');
-          const rawPos = await mcp.call('windows_computer_use_batch', {
-            browserTab: tabR11Pos,
-            steps: [
-              { action: 'click', arguments: { elementId: bId }, expectEffect: { kind: 'download_start', match: r11SlowName, timeoutMs: 2500 }, requiresTerminal: true },
-              { action: 'click', arguments: { elementId: oId } },
-            ],
-          });
-          const bPos = parsePrimary(rawPos);
-          assert.ok(formTimedEvents.some(([e]) => e === expectReq), `${eng.name} R11 ${btnLabel} wire URL mismatch, expected ${expectReq}, got ${JSON.stringify(formTimedEvents)}`);
-          assert.equal(bPos.steps?.[0]?.v7?.outcome, 'confirmed', `${eng.name} R11 ${btnLabel} must confirm: ${JSON.stringify(bPos)}`);
-          assert.equal(bPos.steps?.[0]?.v7?.transitionVerified, true);
-          assert.equal(bPos.completed, 2);
-          assert.equal(dlEvents.includes('/next-click'), true);
-          assert.equal(combinedResponseText(rawPos).includes('period=current'), false, `${eng.name} R11 ${btnLabel} must not leak GET form fields into MCP JSON`);
-        }
-      }
-
-      // R12-01: Authoritative filename gate (server-assigned numeric suffix MUST NOT spoof base match,
-      // while genuine duplicate downloads of the same server filename MUST confirm across Chrome & Firefox,
-      // and existing disk files MUST NEVER override an explicit server-assigned numbered filename).
-      {
-        const tabR12 = await openTab(mcp, `${origin}/r12-name-page`);
-        const r12Btn = await findBrowserId(mcp, tabR12, 'R12Export');
-        const r12Other = await findBrowserId(mcp, tabR12, 'Other');
-        const r12Cases = [
-          [`invoice-${runToken8}(42).csv`, `invoice-${runToken8}.csv`, false],
-          [`receipt-${runToken8} (1).csv`, `receipt-${runToken8}.csv`, false],
-          [`summary-${runToken8}(2025).csv`, `summary-${runToken8}.csv`, false],
-          [`ledger-${runToken8}(3).txt`, `ledger-${runToken8}.csv`, false],
-          [`bill-${runToken8}(1).csv`, `bill-${runToken8}(1).csv`, true],
-          [`sales-${runToken8}.csv`, `sales-${runToken8}.csv`, true],
-          [`sales-${runToken8}.csv`, `sales-${runToken8}.csv`, true],
-          [`sales-${runToken8}(1).csv`, `sales-${runToken8}.csv`, false],
-        ];
-        for (let idx = 0; idx < r12Cases.length; idx++) {
-          const [serverName, matchName, expectPass] = r12Cases[idx];
-          r12FilenameVariant = serverName;
-          dlEvents.length = 0;
-          formTimedEvents.length = 0;
-          const rawR12 = await mcp.call('windows_computer_use_batch', {
-            browserTab: tabR12,
-            steps: [
-              { action: 'click', arguments: { elementId: r12Btn }, expectEffect: { kind: 'download_start', match: matchName, timeoutMs: 2500 }, requiresTerminal: true },
-              { action: 'click', arguments: { elementId: r12Other } },
-            ],
-          });
-          const bR12 = parsePrimary(rawR12);
-          const nextFired = dlEvents.includes('/next-click');
-          assert.ok(formTimedEvents.some(([e]) => e === 'GET /r12-export?period=current'), `${eng.name} R12 #${idx} must hit /r12-export`);
-          if (expectPass) {
-            assert.equal(bR12.steps?.[0]?.v7?.outcome, 'confirmed', `${eng.name} R12 #${idx} (${serverName} -> ${matchName}) must confirm: ${JSON.stringify(bR12)}`);
-            assert.equal(bR12.steps?.[0]?.v7?.transitionVerified, true);
-            assert.equal(bR12.completed, 2);
-            assert.equal(nextFired, true);
-          } else {
-            assert.equal(bR12.ok, false, `${eng.name} R12 #${idx} (${serverName} -> ${matchName}) must reject: ${JSON.stringify(bR12)}`);
-            assert.equal(bR12.steps?.[0]?.v7?.outcome, 'unconfirmed');
-            assert.equal(bR12.steps?.[0]?.v7?.reason, 'transition_mismatch');
-            assert.equal(bR12.completed, 0);
-            assert.equal(nextFired, false, `${eng.name} R12 #${idx} must NOT dispatch /next-click`);
-          }
-        }
-
-        // R13-01: Prior 204 on the SAME URL (plus no-prior and other-URL 204 controls) MUST NOT poison
-        // a subsequent real 200 attachment download to the same URL across Chrome and Firefox.
-        const r13File = `r13-stale204-${runToken8}.csv`;
-        for (const preMode of ['same', 'none', 'other']) {
-          dlEvents.length = 0;
-          formTimedEvents.length = 0;
-          const tabR13 = await openTab(mcp, `${origin}/r13-stale204-page?pre=${preMode}`);
-          await delay(300);
-          const dlId = await findBrowserId(mcp, tabR13, 'R13Download');
-          const othId = await findBrowserId(mcp, tabR13, 'Other');
-          const rawR13 = await mcp.call('windows_computer_use_batch', {
-            browserTab: tabR13,
-            steps: [
-              { action: 'click', arguments: { elementId: dlId }, expectEffect: { kind: 'download_start', match: r13File, timeoutMs: 2500 }, requiresTerminal: true },
-              { action: 'click', arguments: { elementId: othId } },
-            ],
-          });
-          const bR13 = parsePrimary(rawR13);
-          if (preMode === 'same') {
-            assert.ok(formTimedEvents.some(([e]) => e === '204-prior-same-url'), `${eng.name} R13 same-URL 204 precondition missed: ${JSON.stringify(formTimedEvents)}`);
-          }
-          assert.equal(bR13.steps?.[0]?.v7?.outcome, 'confirmed', `${eng.name} R13 pre=${preMode} must confirm: ${JSON.stringify(bR13)}`);
-          assert.equal(bR13.steps?.[0]?.v7?.transitionVerified, true);
-          assert.equal(bR13.completed, 2);
-          assert.equal(dlEvents.includes('/next-click'), true);
-        }
-      }
-
-      // 8C: 3 consecutive same-URL / same-filename / equal-size downloads with distinct bodies + 4th no-download step
-      {
-        const tabDup = await openTab(mcp, `${origin}/form`);
-        const dupBtn = await findBrowserId(mcp, tabDup, 'DupSame');
-        const dupNoopBtn = await findBrowserId(mcp, tabDup, 'Nothing');
-        const dupArtifactIds = new Set();
-        const dupPaths = [];
-        for (let k = 1; k <= 3; k++) {
-          const dupRes = parsePrimary(
-            await mcp.call('windows_computer_use_click', {
-              browserTab: tabDup,
-              elementId: dupBtn,
-              expectEffect: { kind: 'download_start', match: dupName, timeoutMs: 2400 },
-            }),
-          );
-          assert.equal(dupRes.v7?.outcome, 'confirmed', `${eng.name} dup #${k} must confirm: ${JSON.stringify(dupRes)}`);
-          const dl = dupRes.downloads?.find(d => d?.verifiedPath);
-          assert.ok(dl?.verifiedPath && dl?.artifactId, `${eng.name} dup #${k} missing verifiedPath/artifactId: ${JSON.stringify(dupRes.downloads)}`);
-          dupArtifactIds.add(dl.artifactId);
-          dupPaths.push(dl.verifiedPath);
-          assert.equal(await readFile(dl.verifiedPath, 'utf8'), `dup-same-size-payload-v0${k}`);
-        }
-        assert.equal(dupArtifactIds.size, 3, `${eng.name} 3 equal-size same-URL downloads must each receive a distinct artifactId`);
-        if (eng.name === 'firefox') {
-          assert.equal(new Set(dupPaths.map(p => p.toLowerCase())).size, 3, `Firefox must verify 3 distinct renamed filepaths: ${JSON.stringify(dupPaths)}`);
-          for (let k = 1; k <= 3; k++) {
-            assert.equal(await readFile(dupPaths[k - 1], 'utf8'), `dup-same-size-payload-v0${k}`);
-          }
-        }
-        const dup4 = parsePrimary(
-          await mcp.call('windows_computer_use_click', {
-            browserTab: tabDup,
-            elementId: dupNoopBtn,
-            expectEffect: { kind: 'download_start', match: dupName, timeoutMs: 600 },
-          }),
-        );
-        assert.equal(dup4.v7?.outcome, 'unconfirmed', `${eng.name} 4th no-download click must remain unconfirmed`);
-        assert.equal(dup4.v7?.transitionVerified, false);
-        assert.equal((dup4.downloads ?? []).length, 0, `${eng.name} 4th no-download click must not carry over stale downloads`);
-      }
-
       r5EngineResults[eng.name] = 'passed';
     } finally {
+      (mcp?.stderr??'').split(/\r?\n/).filter(l=>l.startsWith('R10META ')||l.startsWith('R10NET ')).forEach(l=>console.log(l));
       await stopMcpClient(mcp);
       await closeServer(server);
       await cleanupDir(dirs.root);

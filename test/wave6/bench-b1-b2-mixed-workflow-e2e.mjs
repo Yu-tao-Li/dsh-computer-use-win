@@ -2221,12 +2221,7 @@ try {
         orphanPids: orphanCheckResult?.orphans?.length ?? 0,
       },
     };
-    const json = JSON.stringify(finalReport, null, 2);
-    if (reportPath) {
-      await mkdir(path.dirname(reportPath), { recursive: true });
-      await writeFile(reportPath, json + '\n', 'utf8');
-    }
-    console.log(json);
+    console.log(JSON.stringify(finalReport, null, 2));
   }
 
   if (ownedTmp) {
