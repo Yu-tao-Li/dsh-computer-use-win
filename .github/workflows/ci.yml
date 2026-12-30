@@ -51,7 +51,7 @@ jobs:
            [8710,'ownerDocument',"const vis = doc.visibilityState;"],
            [9001,'observed:',"vis, logs: (doc.defaultView._r4log||[]).slice(-8),"],
            [20221,'clickDispatchStartedAt',"stamp('mouse',shouldObserveLinkClick,!!linkClickObsId,!!args.expectEffect,!!pmLink?.isSubmitControl);"],
-           [20239,'}',"stamp('observed',linkClickObs?.observed,linkClickObs?.vis,linkClickObs?.logs,linkClickObs?.syncTriggeredLinkHrefs?.length);"],
+           [20240,'}',"stamp('observed',linkClickObs?.observed,linkClickObs?.vis,linkClickObs?.logs,linkClickObs?.syncTriggeredLinkHrefs?.length);"],
           ]);
           fs.appendFileSync('mcp/browser.mjs','\n'+log+'\n');
           inject('mcp/server.mjs',[
