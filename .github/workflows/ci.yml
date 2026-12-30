@@ -4,7 +4,63 @@ on:
 permissions:
   contents: read
 jobs:
-  candidate:
+  compare-current:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      WCU_BROWSER_HEADLESS: '1'
+      WCU_INDICATOR: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - name: Match unmodified main on a separate VM
+        run: |
+          git fetch --depth=1 origin fbc37d3c99721d1b454ec36c7670a7084fab6134
+          if ($LASTEXITCODE -ne 0) { throw 'base fetch failed' }
+          git checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'base checkout failed' }
+      - name: Install real DSH host
+        run: |
+          node test/install-host-fixture.mjs '0.4.0-rc.2' "$env:RUNNER_TEMP/host"
+          if ($LASTEXITCODE -ne 0) { throw 'Host install failed' }
+          "WCU_HOST_MODULES=$env:RUNNER_TEMP/host/node_modules" | Add-Content $env:GITHUB_ENV
+      - name: Isolated suites powershell.exe
+        if: ${{ !cancelled() }}
+        env:
+          WCU_TEST_SUITES: 'v7-w5-takeover-handoff-sync,v7-w5-dsh-plugin-hub,v7-iter4-w10-handoff-decouple'
+          WINDOWS_CU_POWERSHELL: powershell.exe
+        run: node test/run-tests.mjs
+  compare-candidate:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      WCU_BROWSER_HEADLESS: '1'
+      WCU_INDICATOR: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - name: Install real DSH host
+        run: |
+          node test/install-host-fixture.mjs '0.4.0-rc.2' "$env:RUNNER_TEMP/host"
+          if ($LASTEXITCODE -ne 0) { throw 'Host install failed' }
+          "WCU_HOST_MODULES=$env:RUNNER_TEMP/host/node_modules" | Add-Content $env:GITHUB_ENV
+      - name: Isolated suites powershell.exe
+        if: ${{ !cancelled() }}
+        env:
+          WCU_TEST_SUITES: 'v7-w5-takeover-handoff-sync,v7-w5-dsh-plugin-hub,v7-iter4-w10-handoff-decouple'
+          WINDOWS_CU_POWERSHELL: powershell.exe
+        run: node test/run-tests.mjs
+  menu:
     runs-on: windows-latest
     timeout-minutes: 18
     env:
@@ -21,76 +77,56 @@ jobs:
       - run: |
           "WCU_DATA_DIR=$env:RUNNER_TEMP\wcu-acceptance" | Add-Content $env:GITHUB_ENV
           "DSH_HOME=$env:RUNNER_TEMP\dsh-acceptance" | Add-Content $env:GITHUB_ENV
-      - run: powershell.exe -NoProfile -File scripts/build-native.ps1 -Check
-      - name: Rebuild client and report the Git blob
-        run: |
-          npm run build:client
-          if ($LASTEXITCODE -ne 0) { throw "Client build failed" }
-          git hash-object mcp/client.js
+      - name: Hosted policy and signed MCP request with real WPF controls
+        run: node test/menu-probe.mjs
+      - run: node scripts/check-build.mjs --pack
+  policy:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      WCU_BROWSER_HEADLESS: '1'
+      WCU_INDICATOR: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - name: Isolated suites powershell.exe
+        if: ${{ !cancelled() }}
+        env:
+          WCU_TEST_SUITES: 'v7-iter3-w13-server-ultra,v7-iter5-w06-bgd-security,v7-w5-desktop-policy-and-handoff,v7-iter4-w11-dsh-host'
+          WINDOWS_CU_POWERSHELL: powershell.exe
+        run: node test/run-tests.mjs
+      - name: Isolated suites pwsh.exe
+        if: ${{ !cancelled() }}
+        env:
+          WCU_TEST_SUITES: 'v7-iter3-w13-server-ultra,v7-iter5-w06-bgd-security,v7-w5-desktop-policy-and-handoff,v7-iter4-w11-dsh-host'
+          WINDOWS_CU_POWERSHELL: pwsh.exe
+        run: node test/run-tests.mjs
+  client:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      WCU_BROWSER_HEADLESS: '1'
+      WCU_INDICATOR: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
       - name: Download Electron test runtime
         run: node test/install-electron.mjs
         env:
           WCU_ELECTRON_INSTALL_LOG: ${{ runner.temp }}/electron-install.log
-      - uses: actions/upload-artifact@v4
-        with:
-          name: client-artifact
-          retention-days: 3
-          if-no-files-found: error
-          path: |
-            mcp/client.js
-
-      - name: Use the same long temporary paths as the isolated suite
-        run: |
-          "TMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
-          "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
-      - name: handoff-store.mjs
+      - name: Isolated suites powershell.exe
         if: ${{ !cancelled() }}
-        run: node test/handoff-store.mjs
-      - name: v7-w5-qa-dialog-and-ime.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-w5-qa-dialog-and-ime.mjs
-      - name: v7-iter3-w13-server-ultra.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-iter3-w13-server-ultra.mjs
-      - name: v7-client-workbench.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-client-workbench.mjs
-      - name: v7-w5-os-dialog-relay.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-w5-os-dialog-relay.mjs
-      - name: v7-iter4-w09-artifact-dialog.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-iter4-w09-artifact-dialog.mjs
-      - name: v7-iter5-w06-bgd-security.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-iter5-w06-bgd-security.mjs
-      - name: v7-w6-handoff-security.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-w6-handoff-security.mjs
-      - name: ui-copy.mjs
-        if: ${{ !cancelled() }}
-        run: node test/ui-copy.mjs
-      - name: v7-iter4-w11-dsh-host.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-iter4-w11-dsh-host.mjs
-      - name: Install real DSH host
-        if: ${{ !cancelled() }}
-        run: |
-          node test/install-host-fixture.mjs '0.4.0-rc.2' "$env:RUNNER_TEMP/host"
-          if ($LASTEXITCODE -ne 0) { throw 'Host install failed' }
-          "WCU_HOST_MODULES=$env:RUNNER_TEMP/host/node_modules" | Add-Content $env:GITHUB_ENV
-      - name: v7-w5-dsh-plugin-hub.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-w5-dsh-plugin-hub.mjs
-      - name: v7-iter4-w10-handoff-decouple.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-iter4-w10-handoff-decouple.mjs
-      - name: v7-w5-takeover-handoff-sync.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-w5-takeover-handoff-sync.mjs
-      - name: v7-iter5-w09-handoff-activity.mjs
-        if: ${{ !cancelled() }}
-        run: node test/v7-iter5-w09-handoff-activity.mjs
-      - name: Verify tarball contents
-        if: ${{ !cancelled() }}
-        run: node scripts/check-build.mjs --pack
+        env:
+          WCU_TEST_SUITES: 'handoff-store,v7-client-workbench,ui-copy,v7-w5-qa-dialog-and-ime,v7-w5-os-dialog-relay,v7-iter4-w09-artifact-dialog,v7-iter5-w07-snippet-dialog,v7-w6-security-redteam'
+          WINDOWS_CU_POWERSHELL: powershell.exe
+        run: node test/run-tests.mjs

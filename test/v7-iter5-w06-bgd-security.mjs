@@ -815,7 +815,7 @@ try {
       agent: { id: 's1', session: { id: 's1' } },
     };
     const burstPre = await hooks['tools/pre-execute'](burstExec, async () => ({ kind: 'allow' }));
-    assert.equal(burstPre.kind, 'ask', 'Full Access MUST NOT bypass BLAST_RADIUS_DELETE_BURST');
+    assert.equal(burstPre.kind, 'deny', 'Full Access + never must not promise a prompt or bypass the burst check');
     assert.equal(burstPre.hardGate, true);
     assert.equal(burstPre.pendingSafetyChecks?.[0]?.code, BLAST_RADIUS_SAFETY_CODES.DELETE_BURST);
     assert.equal(sessionSkipsApproval(fakeCtx, burstExec, { decision: burstPre }), false);
@@ -829,6 +829,27 @@ try {
     const args = { elementId: 'uia:opaque', nativeWindowHandle: 4021 };
     const scope = { trajectoryLedger: ledger, sessionId: 's1', turnId: 1 };
     const prep = prepareApprovalCheck('invoke', args, scope);
+    // The relay, unsupported actions and a mixed write batch cannot consume a single-step grant.
+    fakeCtx.get('approval').effectivePolicy = () => 'ask';
+    const allow = async () => ({ kind: 'allow' });
+    const nextStep = (action, input) => ({ ...burstExec, name: 'windows_computer_use_' + action, arguments: input });
+    for (const [action, input] of [['click', burstExec.arguments], ['batch', { steps: [{ action: 'invoke', arguments: args }] }], ['drag', {}]]) {
+      const d = await hooks['tools/pre-execute'](nextStep(action, input), allow);
+      assert.equal(d.kind, 'deny');
+      assert.ok(d.hardGate);
+    }
+    const veto = { kind: 'deny', reason: 'another policy' };
+    assert.equal(await hooks['tools/pre-execute'](nextStep('invoke', args), async () => veto), veto);
+    const guest = createFullAccessHostHarness({
+      approvalSecret: 'isolated-guest', usesGuestLoopback: () => true, trajectoryLedger: ledger,
+      trajectoryContextFor: () => scope,
+    });
+    guest.fakeCtx.get('approval').effectivePolicy = () => 'ask';
+    assert.equal((await guest.hooks['tools/pre-execute'](nextStep('invoke', args), allow)).kind, 'deny');
+    const pending = nextStep('invoke', args);
+    assert.equal((await hooks['tools/pre-execute'](pending, allow)).kind, 'ask');
+    fakeCtx.get('approval').effectivePolicy = () => 'never';
+    await assert.rejects(() => hooks['tools/execute'](pending, allow), /WCU_APPROVAL_REQUIRED/);
     const key = 'single-step-test-secret';
     const now = Date.now();
     const token = mintGrant('invoke', args, key, now, prep);
@@ -1115,7 +1136,7 @@ try {
         agent: { id: sid, session: { id: sid } },
       };
       const pre = await hooks['tools/pre-execute'](execObj, async () => ({ kind: 'allow' }));
-      assert.equal(pre.kind, tool === 'type_text' ? 'deny' : 'ask', `tools/pre-execute must hard-gate mutating ${tool}`);
+      assert.equal(pre.kind, 'deny', `tools/pre-execute must hard-gate mutating ${tool}`);
       // Direct tools/execute without prior approval must also throw!
       const ungatedExec = {
         name: `mcp__wincu__windows_computer_use_${tool}`,

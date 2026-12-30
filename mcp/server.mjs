@@ -20382,6 +20382,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         && summary.fileChooser === undefined
         && summary.blockedNextWrite === undefined
         && summary.transitionMismatch === undefined
+        && !summary.v7.pendingSafetyChecks?.length
         && !summary.v7.recovery
         && !summary.v7.security
         && !summary.v7.expectEffect
@@ -23350,6 +23351,8 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       } catch { }
     }
     const batchCompletionHazards = collectSessionCompletionHazards(batchSessionId);
+    const pendingSafetyChecks = trajectoryInvariantLedger.getPendingSafetyChecks(batchSessionId, resolveTaintTurnId(request))
+      .filter(check => check.code === 'BLAST_RADIUS_DELETE_BURST');
     const summaryPayload = {
       ok: stopReason === 'completed',
       action: 'batch',
@@ -23364,6 +23367,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       ...(readBackResults ? { readBack: readBackResults } : {}),
       ...(batchSoftWarnings.length ? { warnings: batchSoftWarnings } : {}),
       ...(batchCompletionHazards.length > 0 ? { completionHazards: batchCompletionHazards } : {}),
+      ...(pendingSafetyChecks.length ? { pendingSafetyChecks } : {}),
       ...(collectMode !== 'none' ? { collectObservations: collectMode, collectedCount: collectedStepBlocks.length } : {}),
       steps,
       ...(message ? { message } : {}),
@@ -25296,7 +25300,8 @@ async function backendText(action, args, timeoutMs, request, desk) {
     const navigated = action === 'invoke' && result.ok === true && args?.elementId
       && result.elementId === args.elementId
       && /^(?:ExpandCollapse(?:\.(?:Expand|Collapse)| \(already (?:expanded|collapsed)\))?|ScrollItem\.ScrollIntoView)$/.test(result.method);
-    const isDestructiveLabel = isDesktopWriteAction && !navigated && isDestructiveBurstLabel(deskTraceName);
+    const isDestructiveLabel = ['click', 'double_click', 'invoke', 'keypress'].includes(action)
+      && !navigated && isDestructiveBurstLabel(deskTraceName);
     if (isDestructiveKey || isDestructiveLabel) {
       try {
         const recorded = trajectoryInvariantLedger.recordIrreversibleOp(deskSessionId, deskTurnId, {

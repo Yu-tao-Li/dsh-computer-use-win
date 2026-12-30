@@ -9500,6 +9500,10 @@ function Add-ActionMicroProbe {
   if ([string]::IsNullOrWhiteSpace($procName) -and $uwpCorePid -gt 0 -and $procId -gt 0) {
     $procName = Get-ProcessImageBaseName -ProcessId ([int]$procId)
   }
+  # The first focused item in a new menu or dialog is not the control just invoked.
+  if ($focusInPopup -or $newPopupObjs.Count -or $modalBlockedAfter -or $inProcDlgOpened -or $inProcOverlayOpened) {
+    $metaName = if ($null -ne $Baseline -and $null -ne $Baseline.elementMeta) { [string]$Baseline.elementMeta.name } else { '' }
+  }
   if ($metaName.Length -gt 80) {
     $metaName = if (Get-Command Trim-SafeUtf16 -ErrorAction SilentlyContinue) { Trim-SafeUtf16 -Text $metaName -MaxLength 80 -Suffix '...' } else { $c = 80; if ([char]::IsHighSurrogate($metaName[$c - 1])) { $c-- }; $metaName.Substring(0, $c) + '...' }
   }

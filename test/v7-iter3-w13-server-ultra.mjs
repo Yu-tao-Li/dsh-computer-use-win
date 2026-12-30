@@ -979,6 +979,24 @@ try {
         assert.equal((await sbSec.readLog()).filter(e => e.action === 'invoke').length, 7);
         host.onTurnEnd(sid, 2);
         assert.deepEqual(host.trajectoryLedger.getPendingSafetyChecks(sid, 2), []);
+
+        // A batch may itself reach the threshold. Do not replay its earlier steps.
+        agent.phase.turn = 3;
+        host.syncPreStep({ sessionId: sid, turn: 3 });
+        await sbSec.setMockState({ windows, invokeMethod: 'Invoke', returnObservedDiff: true });
+        for (let i = 0; i < 2; i++) await run(prepare());
+        const batch = { name: PFX + 'batch', agent, arguments: {
+          nativeWindowHandle: 420, finalObservation: 'none',
+          steps: [{ action: 'invoke', arguments: { elementId: args.elementId } }],
+        } };
+        const response = await hooks['tools/execute'](batch, () => sbSec.call('batch', batch.arguments));
+        host.recordToolResult(batch, {}, response);
+        const summary = parsePrimary(response);
+        assert.equal(summary.pendingSafetyChecks?.[0]?.count, 3, JSON.stringify(summary).slice(0, 600));
+        assert.equal(summary.steps[0].v7?.pendingSafetyChecks?.[0]?.count, 3);
+        assert.equal((await hooks['tools/pre-execute'](batch, allow)).kind, 'deny');
+        assert.equal((await hooks['tools/pre-execute'](prepare(), allow)).kind, 'ask');
+        host.onTurnEnd(sid, 3);
       }
 
       // On a wizard's nested Yes/No prompt "No" may remove saved settings.

@@ -3490,7 +3490,7 @@ function extractDragPayloadText(safeArgs) {
 // exactly and must never grant access to tainted or confidential data.
 function deleteBurstApproval(checks, action, args, sessionId, turnId) {
   if (checks.length !== 1 || checks[0].code !== BLAST_RADIUS_SAFETY_CODES.DELETE_BURST ||
-      !Number.isSafeInteger(checks[0].count) || checks[0].count < 1 ||
+      !Number.isSafeInteger(checks[0].count) || checks[0].count < 3 ||
       !sessionId || !Number.isSafeInteger(turnId) || turnId < 1 || isBrowserCall(args) ||
       !['click', 'double_click', 'invoke', 'keypress', 'set_value', 'type_text', 'close_window'].includes(action)) return null;
   return { sessionId, turnId, action, count: checks[0].count };
@@ -5400,7 +5400,9 @@ export function prepareApprovalCheck(name, args = {}, envOrOptions = process.env
     if (Array.isArray(trajChecks) && trajChecks.length > 0) {
       hardGate = true;
       pendingSafetyChecks = mergePendingSafetyChecks(pendingSafetyChecks, trajChecks);
-      const approval = deleteBurstApproval(pendingSafetyChecks, topAction, args, trajSid, trajTurnId);
+      const approval = decision.kind === 'allow' || (decision.desktopDanger?.dangerous && !decision.taintEscalation?.escalated)
+        ? deleteBurstApproval(pendingSafetyChecks, topAction, args, trajSid, trajTurnId)
+        : null;
       if (approval) reqs.trajectoryApproval = approval;
       const trajMsg = `WCU_APPROVAL_REQUIRED: trajectory safety check triggered (${trajChecks.map(c => c.code).join(', ')}).`;
       const detail = approval ? formatText(strings.approveDeleteBurst, approval.count) : trajMsg;
@@ -6556,10 +6558,19 @@ export function installHostPolicy(ctx, runtime) {
     const scope = wincuSessionScope(sessionState);
     if (scope) sessionScoped.set(exec, scope);
     const downstream = await next();
-    if (decision.trajectoryApproval && downstream.kind !== 'deny' && readHostEffectiveApprovalPolicy(ctx, exec) === 'never') {
-      gated.delete(exec);
-      const message = overlayStrings(attemptEnv.WCU_LOCALE).denyDeleteBurst;
-      return verdict('deny', 'WCU_APPROVAL_REQUIRED: ' + message, message, { hardGate: true });
+    // Do not show an approval that cannot be honoured by the receiving server.
+    if (decision.trajectoryBlastRadius && downstream.kind !== 'deny'
+        && decision.pendingSafetyChecks?.some(c => c.code === BLAST_RADIUS_SAFETY_CODES.DELETE_BURST)) {
+      const strings = overlayStrings(attemptEnv.WCU_LOCALE);
+      const never = readHostEffectiveApprovalPolicy(ctx, exec) === 'never';
+      if (never || !decision.trajectoryApproval || !runtime.approvalSecret || runtime.usesGuestLoopback?.()) {
+        gated.delete(exec);
+        const message = never ? strings.denyDeleteBurst
+          : decision.trajectoryAction === 'batch' ? strings.splitDeleteBurst : strings.manualDeleteBurst;
+        return verdict('deny', 'WCU_APPROVAL_REQUIRED: ' + message, message, {
+          hardGate: true, pendingSafetyChecks: decision.pendingSafetyChecks,
+        });
+      }
     }
     if (decision.kind !== 'ask' || downstream.kind !== 'allow') {
       if (downstream.kind === 'deny') gated.delete(exec);
@@ -6755,7 +6766,8 @@ export function installHostPolicy(ctx, runtime) {
       if (stable(liveReqs.uploadEntries) !== approved.uploads) throw Error('WCU_APPROVAL_REQUIRED: upload target changed after the approval request.');
       if (stable(liveReqs.workflowRunEntries) !== approved.workflows) throw Error('WCU_APPROVAL_REQUIRED: workflow definition changed after the approval request.');
       if (stable(liveReqs.workflowActionEntries) !== approved.workflowActions) throw Error('WCU_APPROVAL_REQUIRED: workflow action target changed after the approval request.');
-      if (stable(liveReqs.trajectoryApproval) !== approved.trajectoryApproval) {
+      if (stable(liveReqs.trajectoryApproval) !== approved.trajectoryApproval ||
+          (liveReqs.trajectoryApproval && (runtime.usesGuestLoopback?.() || readHostEffectiveApprovalPolicy(ctx, exec) === 'never'))) {
         throw Error('WCU_APPROVAL_REQUIRED: the task or risk count changed after approval. Check the current target first.');
       }
       if (stable(liveReqs.taintApprovals ?? []) !== (approved.taintApprovals ?? '[]')) {

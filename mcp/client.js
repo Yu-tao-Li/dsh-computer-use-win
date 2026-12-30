@@ -2414,6 +2414,7 @@ window.__ModuleLoader__.load({
       .wcu-handoff-inline-btn{height:24px;padding:0 9px;margin-left:6px;border-radius:7px;border:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.35));background:transparent;color:var(--dsw-alias-label-primary,CanvasText);font:500 11.5px/1 inherit;cursor:pointer}
       .wcu-verify-stop{display:inline-flex;align-items:center;flex-wrap:wrap;gap:2px;max-width:100%;font-size:12px;color:var(--dsw-alias-label-primary,CanvasText);--wcu-hf-accent:var(--dsw-alias-state-business-primary,Highlight)}
       .wcu-verify-stop button{white-space:nowrap}
+      .wcu-verify-stop button[aria-busy=true]{cursor:progress;opacity:.7}
       .wcu-handoff-inline-btn:hover:enabled{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12))}
       .wcu-handoff-note{margin-top:6px;font-size:11.5px;color:var(--dsw-alias-label-tertiary,#81858c)}
       .wcu-handoff-status{margin-top:6px;font-size:11.5px;line-height:1.45;color:var(--dsw-alias-label-secondary,#61666b)}
@@ -8578,6 +8579,12 @@ window.__ModuleLoader__.load({
         return undefined;
       }
       function VerificationStop({record,t}){
+        const button=React.useRef(null);
+        const priorFocus=React.useRef(null);
+        React.useLayoutEffect(()=>()=>{
+          const prior=priorFocus.current;
+          if(button.current===document.activeElement&&prior?.isConnected)prior.focus?.({preventScroll:true});
+        },[]);
         const [visible,show]=React.useState(false);
         const [error,report]=React.useState('');
         const [busy,setBusy]=React.useState(false);
@@ -8604,7 +8611,8 @@ window.__ModuleLoader__.load({
         return h('span',{className:'wcu-verify-stop'},
           h('style',null,handoffCss),
           h('span',{role:'status'},t(error||'handoffVerifyStatus')),
-          h('button',{type:'button',className:'wcu-handoff-inline-btn',disabled:busy,
+          h('button',{type:'button',ref:button,className:'wcu-handoff-inline-btn','aria-disabled':busy,
+            onFocus:e=>{priorFocus.current=e.relatedTarget;},'aria-busy':busy,
             title:t('handoffVerifyStopHint'),'aria-label':t('handoffVerifyStopHint'),onClick:stop},t('handoffVerifyStop')));
       }
       function ChatControls(props){
@@ -8625,7 +8633,7 @@ window.__ModuleLoader__.load({
           ?h(ComposerToggle,{...props,globalSnap,pendingContextItems})
           :pendingContextItems.length?h(ComposerInboxOnly,{...props,pendingContextItems}):null;
         const record=handoffSnap.state==='resuming_verify'?handoffSnap.current:null;
-        const verifying=record?.handoffId&&record.sessionId&&record.sessionId===props.sessionId;
+        const verifying=record?.handoffId&&Number.isSafeInteger(record.turn)&&record.sessionId&&record.sessionId===props.sessionId;
         return h(React.Fragment,null,controls,verifying?h(VerificationStop,{
           key:record.handoffId+':'+record.revision,record,t:props.t||t}):null);
       }
