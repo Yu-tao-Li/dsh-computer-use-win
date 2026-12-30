@@ -19,6 +19,7 @@ jobs:
           $failed = 0
           foreach ($i in 1..6) {
             $env:WCU_TEST_OUTPUT = Join-Path $env:RUNNER_TEMP "firefox-probe-$i"
+            New-Item -ItemType Directory -Path $env:WCU_TEST_OUTPUT | Out-Null
             Write-Host "Fresh profile $i"
             node test/browser-bidi.mjs --live
             if ($LASTEXITCODE -ne 0) { $failed += 1 }
