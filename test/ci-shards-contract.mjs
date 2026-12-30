@@ -132,9 +132,13 @@ assert.equal(groupLines.length, 4, 'host-integration must stay within 4 concurre
 
 const matrixHosts = [];
 for (const line of groupLines) {
-  const versions = [...line.matchAll(/\b(?:first|second|third|fourth)\s*:\s*'([^']+)'/g)].map((m) => m[1]);
-  assert.ok(versions.length >= 1, `Empty host-integration matrix row: ${line}`);
-  matrixHosts.push(...versions);
+  const slots = [...line.matchAll(/\b(first|second|third|fourth)\s*:\s*'([^']+)'/g)];
+  assert.deepEqual(slots.map((m) => m[1]), ['first', 'second', 'third', ...(slots.length === 4 ? ['fourth'] : [])], line);
+  for (const [, slot, version] of slots) {
+    assert.ok(hostSection.includes('host: ${{ matrix.' + slot + ' }}'), `Missing host step for ${slot}`);
+    assert.ok(hostSection.includes('WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.' + slot + ' }}/node_modules'), `Missing isolated fixture for ${slot}`);
+    matrixHosts.push(version);
+  }
 }
 assert.equal(new Set(matrixHosts).size, matrixHosts.length, 'host-integration matrix contains duplicate DSH versions');
 
