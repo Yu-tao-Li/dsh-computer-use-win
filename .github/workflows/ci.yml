@@ -1,23 +1,16 @@
-name: CI
+name: Isolated acknowledgement checks
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  observe:
-    runs-on: windows-latest
-    timeout-minutes: 17
+  reader:
     strategy:
       fail-fast: false
       matrix:
-        sample: [1,5,6,7,8]
-    env:
-      WINDOWS_CU_POWERSHELL: ${{ matrix.sample <= 4 && 'powershell.exe' || 'pwsh.exe' }}
-      FOCUS_SUITE: ${{ matrix.sample <= 4 && 'v7-w7-codex-r4-regressions-6' || 'v7-w5-continuous-e2e-experience' }}
-      WCU_BACKEND_TRACE: '1'
-      WCU_TEST_NO_TAKEOVER: '1'
-      WCU_BROWSER_HEADLESS: '1'
-      WCU_INDICATOR: '0'
+        os: [windows-2025,windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,82 +18,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: npm ci --no-audit --no-fund
-      - name: Restore preceding shard workload on the selected VMs
-        if: matrix.sample == 1 || matrix.sample == 2 || matrix.sample == 5 || matrix.sample == 6
-        env:
-          WCU_HOST_SUITE: v7-w5-dsh-plugin-hub
-          WCU_TEST_SHARD: ${{ matrix.sample <= 4 && '8/8' || '5/8' }}
-        run: |
-          node test/install-electron.mjs
-          if ($LASTEXITCODE) {throw 'Electron unavailable'}
-          $p = 'test/run-tests.mjs'
-          $src = Get-Content $p -Raw
-          $src = $src.Replace("tasks = bin.tasks;", "const pos = bin.tasks.findIndex(t=>t.name===process.env.FOCUS_SUITE); if(pos<0) throw Error('position'); tasks = bin.tasks.slice(0,pos);")
-          Set-Content $p -Value $src -Encoding utf8
-          node test/run-tests.mjs
-      - name: Instrument this hosted checkout
-        if: ${{ !cancelled() }}
-        run: |
-          @'
-          import fs from 'node:fs';
-          import {execFileSync} from 'node:child_process';
-          const runner=execFileSync('git',['show','HEAD:test/run-tests.mjs'],{encoding:'utf8'}).replace('tasks = bin.tasks;', "tasks = bin.tasks.filter(t=>t.name===process.env.FOCUS_SUITE); if(tasks.length!==1) throw Error('missing case')").replace("const attempts = process.env.CI ? 2 : 1;", 'const attempts = 1;').replace('const passed = result.status', "console.log((result.stdout||'').split(/\\r?\\n/).filter(s=>s.startsWith('R4@')).join('\\n'));const passed = result.status");
-          fs.writeFileSync('test/run-tests.mjs',runner);
-          function inject(path, edits) {
-            const lines = fs.readFileSync(path,'utf8').split(/\r?\n/);
-            for(const [i, expected, insert] of edits) {
-              if(!lines[i-1].includes(expected)) throw Error(path+' line '+i+' drift');
-              lines[i-1] += '\n'+insert;
-            }
-            fs.writeFileSync(path,lines.join('\n'));
-          }
-          const log="function stamp(...fields){process.stderr.write('R4@'+JSON.stringify([Date.now(),...fields])+'\\n')}";
-          inject('mcp/browser.mjs',[
-            [12249,'browser.guidDownloads',"stamp('subscribed',browser.name);"],
-            [12649,'beginNow',"stamp('begin',params.suggestedFilename);"],
-            [12852,'const watchers',"stamp('watchers',watchers?.size);"],
-            [12889,'downloadProgress',"if(params.state!=='inProgress')stamp('progress',params.state);"],
-          ]);
-          fs.appendFileSync('mcp/browser.mjs','\n'+log+'\n');
-          inject('mcp/server.mjs',[
-            [10303,'add(downloadStarts)',"stamp('watch');"],
-            [11009,'const pollDeadline',"stamp('poll',pollTimeout);"],
-            [11386,'}',"stamp('verdict',verdict.verified,downloadStarts?.length,downloadWatchTab===effectiveAfterTab,verdict.observed?.count,pollDeadline-Date.now());"],
-            [9131,'rawText =',"stamp('focusRead',rawText.length);"],
-            [9140,'catch',"stamp('badJson');"],
-            [9163,'unlinkSync',"stamp('focusRemoved',requestId);"],
-            [9176,'const writeFocusAck',"stamp('ack',requestId,result.focused,latestFocusByDir.get(dirKey)===ticket);"],
-            [9202,'renameSync',"stamp('ackRenamed',requestId);"],
-          ]);
-          const p='mcp/server.mjs';
-          fs.writeFileSync(p,fs.readFileSync(p,'utf8').replace("stamp('ackRenamed',requestId);\n    } catch {}", "stamp('ackRenamed',requestId);\n    } catch(e) {stamp('ackError',e.code)}")+'\n'+log+'\n');
-          inject('test/v7-w7-codex-r4-regressions.mjs',[
-            [1560,'dlEvents',"const mark=(...a)=>console.log('R4@'+JSON.stringify([Date.now(),...a]));"],
-            [1565,'new URL',"if(u.pathname.startsWith('/report-')){mark('request',u.pathname);res.once('finish',()=>mark('finish',u.pathname))}"],
-            [1638,'findBrowserId',"mark('click',tc.query);"],
-            [1645,'parsePrimary',"mark('result',tc.query,payload.v7?.transitionVerified,payload.v7?.reason,payload.v7?.transitionDiff?.observed?.count);"],
-            [1700,'sample /report-instant',"}catch(err){mark('failed',err.name,dlEvents);await delay(5000);mark('tail',dlEvents,readdirSync(dirs.downloadsDir).filter(f=>/^report-/.test(f)));throw err;"],
-            [1701,'finally',"for(const line of (mcp?.stderr||'').split(/\\r?\\n/))if(line.startsWith('R4@'))console.log(line);"],
-          ]);
-          inject('test/v7-w5-continuous-e2e-experience.mjs',[
-            [958,'waitFocusAck',"const mark=(...a)=>console.log('R4@'+JSON.stringify([Date.now(),...a]));mark('wait',expectedId);"],
-            [963,'parsed =',"if(parsed?.id===expectedId)mark('received',expectedId);"],
-            [968,'}',"mark('fail',existsSync(handoffFocusFile),existsSync(handoffFocusResultFile));await delay(5000);mark('tail',existsSync(handoffFocusFile),await readFile(handoffFocusResultFile,'utf8').then(s=>JSON.parse(s).id===expectedId).catch(()=>false));"],
-            [1154,'finally',"for(const line of (client?.stderr||'').split(/\\r?\\n/))if(line.startsWith('R4@'))console.log(line);"],
-          ]);
-          '@ | node --input-type=module
-      - name: Measure fresh private test roots after baseline or preceding suites
-        if: success()
-        env:
-          WCU_HOST_SUITE: v7-w5-dsh-plugin-hub
-          WCU_TEST_SHARD: ${{ matrix.sample <= 4 && '8/8' || '5/8' }}
-          SAMPLE: ${{ matrix.sample }}
-        run: |
-          $failed = 0
-          foreach ($i in 1..4) {
-            Write-Host "R4 sample=$env:SAMPLE trial=$i"
-            node test/run-tests.mjs
-            if ($LASTEXITCODE) { $failed++ }
-          }
-          if ($failed) { throw "$failed failed trial(s)" }
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - name: Compare absence of readers with an actual open file
+        run: node test/ack-owner.mjs
