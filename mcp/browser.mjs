@@ -1312,6 +1312,9 @@ function sanitizeStartupFacts(raw) {
   const exitCode = Number.isInteger(raw.exitCode) ? raw.exitCode : undefined;
   const signal = sanitizeStartupCode(raw.signal);
   const processError = sanitizeStartupCode(raw.processError);
+  const hasRawSignal = raw.signal != null && String(raw.signal).trim() !== '';
+  const hasRawProcessError = raw.processError != null && String(raw.processError).trim() !== '';
+  const contradictoryExit = out.reason === 'exit' && (hasRawSignal || hasRawProcessError);
   if (out.reason === 'exit') {
     if (exitCode !== undefined) out.exitCode = exitCode;
   } else if (out.reason === 'signal') {
@@ -1323,7 +1326,7 @@ function sanitizeStartupFacts(raw) {
     else if (exitCode !== undefined) out.exitCode = exitCode;
     else if (signal) out.signal = signal;
   }
-  if (typeof raw.handshakeSucceeded === 'boolean') out.handshakeSucceeded = raw.handshakeSucceeded;
+  if (typeof raw.handshakeSucceeded === 'boolean' && !contradictoryExit) out.handshakeSucceeded = raw.handshakeSucceeded;
   if (Number.isFinite(raw.timeoutSec) && raw.timeoutSec > 0 && raw.timeoutSec <= 3600) {
     out.timeoutSec = Math.round(raw.timeoutSec * 10) / 10;
   }
@@ -12024,21 +12027,21 @@ export class BrowserLane {
     const launchArgs = this.inWsl
       ? rawLaunchArgs
       : chromePlusLaunchArgs(executable.path, rawLaunchArgs, { cacheDir: path.join(profile, 'Cache') });
-      const createStartupFailureError = (startup, cause) => {
-        const serverElevated = typeof this.extensionListener?.serverElevated === 'boolean' ? this.extensionListener.serverElevated : undefined;
-        const formatted = formatChromiumStartupFailure({
-          appKey: executable.key ?? null,
-          appName: executable.name,
-          platform: process.platform,
-          inWsl: this.inWsl,
-          serverElevated,
-          startup,
-        });
-        const failure = new Error(formatted.message, cause ? { cause } : undefined);
-        failure.browserStartup = formatted.browserStartup;
-        return failure;
-      };
-      if (keepProfile) {
+    const createStartupFailureError = (startup, cause) => {
+      const serverElevated = typeof this.extensionListener?.serverElevated === 'boolean' ? this.extensionListener.serverElevated : undefined;
+      const formatted = formatChromiumStartupFailure({
+        appKey: executable.key ?? null,
+        appName: executable.name,
+        platform: process.platform,
+        inWsl: this.inWsl,
+        serverElevated,
+        startup,
+      });
+      const failure = new Error(formatted.message, cause ? { cause } : undefined);
+      failure.browserStartup = formatted.browserStartup;
+      return failure;
+    };
+    if (keepProfile) {
       // Commit cumulative shared-allowlist site history BEFORE spawning the host
       // so a write failure can never enable newly authorized domains without
       // persisting them into future subresource-isolation history (#142).

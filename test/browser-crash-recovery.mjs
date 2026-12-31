@@ -506,7 +506,7 @@ try {
   }
 
   // Issue #293 kept-profile startup diagnostics: EOF-before-exit race, immediate exit 0,
-  // pipe-closed without exit, siteGuard failure after handshake, and same-batch reply+EOF guard.
+  // pipe-closed without exit, siteGuard failure after handshake, close-before-publish during guard, and post-ready connect sanitization.
   {
     // 1. Pipe EOF arrives before child exit 0: host waits briefly and records real exitCode 0.
     const eofThenExit = `
@@ -748,6 +748,31 @@ try {
     assert.equal(browserBeatsHost.exitCode, 0);
     assert.equal('extra' in browserBeatsHost, false);
     assert.equal('processError' in browserBeatsHost, false, 'path-bearing raw processError must be stripped');
+    assert.equal('handshakeSucceeded' in browserBeatsHost, false, 'contradictory exit + processError must not keep handshakeSucceeded');
+
+    // Resolve -> format pipeline: clean early exit 0 keeps elevation hint, while contradictory exit + signal/processError degrades neutrally.
+    const cleanResolved = resolveKeptHostStartupFailure({
+      ready: { ok: false, startup: { stage: 'devtools', phase: 'Browser.getVersion', reason: 'exit', exitCode: 0, handshakeSucceeded: false } },
+      hostExit: { stage: 'host', phase: 'ready', reason: 'exit', exitCode: 0 },
+    });
+    const cleanFormatted = formatChromiumStartupFailure({
+      appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', inWsl: false, serverElevated: true, startup: cleanResolved,
+    });
+    assert.match(cleanFormatted.detail, /running elevated/i);
+    assert.ok(cleanFormatted.detail.length < 320);
+
+    for (const [label, contradictoryStartup] of [
+      ['resolve->format exit 0 + signal', { stage: 'devtools', phase: 'Browser.getVersion', reason: 'exit', exitCode: 0, handshakeSucceeded: false, signal: 'SIGTERM' }],
+      ['resolve->format exit 0 + processError', { stage: 'devtools', phase: 'Browser.getVersion', reason: 'exit', exitCode: 0, handshakeSucceeded: false, processError: 'ENOENT' }],
+    ]) {
+      const resolved = resolveKeptHostStartupFailure({ ready: { ok: false, startup: contradictoryStartup } });
+      const formatted = formatChromiumStartupFailure({
+        appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', inWsl: false, serverElevated: true, startup: resolved,
+      });
+      assert.equal(formatted.browserStartup.exitCode, 0, label);
+      assert.ok(!/administrator|elevated|de-elevat/i.test(formatted.detail), `${label} must not emit elevation hint: ${formatted.detail}`);
+      assert.ok(formatted.detail.length < 320, label);
+    }
 
     for (const [label, hostInput, expected] of [
       ['host exit 0', { hostExit: { stage: 'host', phase: 'ready', reason: 'exit', exitCode: 0 } }, { stage: 'host', exitCode: 0 }],
