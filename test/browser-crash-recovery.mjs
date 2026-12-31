@@ -9,7 +9,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { BrowserLane } from '../mcp/browser.mjs';
+import { BrowserLane, formatChromiumStartupFailure, resolveKeptHostStartupFailure } from '../mcp/browser.mjs';
 import { makePrivateTemp } from './private-temp.mjs';
 
 const executable = ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe']
@@ -454,22 +454,20 @@ try {
   }
 
   // Rejected first RPC on a still-live inherited pipe must leave neither
-  // the kept-profile host nor its child running. The fake never exits on EOF.
-  {
+  // the kept-profile host nor its child running, and must not leak raw CDP text.
+  const runHostFixture = async (fakeScript, { executableKey = 'edge', executableName = 'Microsoft Edge', siteGuard = null } = {}) => {
     const profile = await mkdtemp(path.join(tempRoot, 'failed-start-'));
     const config = path.join(profile, 'config.json');
     const readyFile = path.join(profile, 'ready.json');
-    const fake = `
-      const { Socket } = require('node:net');
-      const input = new Socket({ fd: 3, readable: true, writable: false });
-      const output = new Socket({ fd: 4, readable: false, writable: true });
-      input.once('data', () => {
-        output.write(JSON.stringify({ id: 1, error: { message: 'fixture-rejected-' + process.pid } }) + '\\0');
-      });
-      setTimeout(() => process.exit(1), 30000);
-    `;
+    const pidFile = path.join(profile, 'fake-child.pid');
     await writeFile(config, JSON.stringify({
-      executablePath: process.execPath, executableName: 'fixture', args: ['-e', fake], profile, readyFile,
+      executablePath: process.execPath,
+      executableName,
+      executableKey,
+      args: ['-e', fakeScript, pidFile],
+      profile,
+      readyFile,
+      ...(siteGuard ? { siteGuard } : {}),
     }));
     const host = spawn(process.execPath, [path.resolve(import.meta.dirname, '../mcp/browser.mjs'), '--host-kept-profile', config],
       { windowsHide: true, timeout: 12000, stdio: 'inherit' });
@@ -477,11 +475,222 @@ try {
       host.once('error', reject);
       host.once('exit', resolve);
     });
-    const { error } = JSON.parse(await readFile(readyFile, 'utf8'));
-    assert.match(error, /fixture-rejected-\d+$/);
+    const ready = JSON.parse(await readFile(readyFile, 'utf8'));
+    const childPid = existsSync(pidFile) ? Number((await readFile(pidFile, 'utf8')).trim()) : null;
+    return { profile, code, ready, childPid };
+  };
+
+  {
+    const fake = `
+      const { writeFileSync } = require('node:fs');
+      const { Socket } = require('node:net');
+      writeFileSync(process.argv[1], String(process.pid));
+      const input = new Socket({ fd: 3, readable: true, writable: false });
+      const output = new Socket({ fd: 4, readable: false, writable: true });
+      input.once('data', () => {
+        output.write(JSON.stringify({ id: 1, error: { message: 'fixture-rejected-' + process.pid } }) + '\\0');
+      });
+      setTimeout(() => process.exit(1), 30000);
+    `;
+    const { profile, code, ready, childPid } = await runHostFixture(fake, { executableKey: 'custom', executableName: 'fixture' });
+    assert.equal(ready.ok, false);
+    assert.equal(ready.startup.stage, 'devtools');
+    assert.equal(ready.startup.phase, 'Browser.getVersion');
+    assert.equal(ready.startup.reason, 'cdp_error');
+    assert.ok(!/fixture-rejected-/.test(ready.error), 'raw CDP error text must not leak into ready.error');
     assert.equal(code, 0, 'host must exit by itself on a rejected handshake');
-    assert.equal(isPidAlive(Number(error.split('-').at(-1))), false, 'failed startup left a child behind');
+    assert.ok(Number.isInteger(childPid) && childPid > 0);
+    assert.equal(isPidAlive(childPid), false, 'failed startup left a child behind');
     assert.equal(existsSync(path.join(profile, 'DevToolsActivePort')), false);
+    assert.equal(existsSync(path.join(profile, 'dsh-host-meta.json')), false);
+  }
+
+  // Issue #293 kept-profile startup diagnostics: EOF-before-exit race, immediate exit 0,
+  // pipe-closed without exit, siteGuard failure after handshake, and same-batch reply+EOF guard.
+  {
+    // 1. Pipe EOF arrives before child exit 0: host waits briefly and records real exitCode 0.
+    const eofThenExit = `
+      const { Socket } = require('node:net');
+      const input = new Socket({ fd: 3, readable: true, writable: false });
+      const output = new Socket({ fd: 4, readable: false, writable: true });
+      input.once('data', () => {
+        input.destroy();
+        output.end();
+        output.destroy();
+        setTimeout(() => process.exit(0), 25);
+      });
+    `;
+    const r1 = await runHostFixture(eofThenExit);
+    assert.equal(r1.code, 0);
+    assert.equal(r1.ready.ok, false);
+    assert.equal(r1.ready.startup.stage, 'devtools');
+    assert.equal(r1.ready.startup.phase, 'Browser.getVersion');
+    assert.equal(r1.ready.startup.reason, 'exit');
+    assert.equal(r1.ready.startup.exitCode, 0);
+    assert.equal(r1.ready.startup.handshakeSucceeded, false);
+    assert.equal(existsSync(path.join(r1.profile, 'DevToolsActivePort')), false);
+    assert.equal(existsSync(path.join(r1.profile, 'dsh-host-meta.json')), false);
+
+    // 2. Immediate exit 0 before handshake.
+    const r2 = await runHostFixture('process.exit(0);');
+    assert.equal(r2.code, 0);
+    assert.equal(r2.ready.ok, false);
+    assert.equal(r2.ready.startup.stage, 'devtools');
+    assert.equal(r2.ready.startup.reason, 'exit');
+    assert.equal(r2.ready.startup.exitCode, 0);
+    assert.equal(existsSync(path.join(r2.profile, 'DevToolsActivePort')), false);
+
+    // 3. Pipe EOF only while child stays alive: must report pipe_closed without inventing an exit code, then reap child.
+    const eofOnly = `
+      const { writeFileSync } = require('node:fs');
+      const { Socket } = require('node:net');
+      writeFileSync(process.argv[1], String(process.pid));
+      const input = new Socket({ fd: 3, readable: true, writable: false });
+      const output = new Socket({ fd: 4, readable: false, writable: true });
+      input.once('data', () => {
+        input.destroy();
+        output.end();
+        output.destroy();
+      });
+      setTimeout(() => process.exit(0), 30000);
+    `;
+    const r3 = await runHostFixture(eofOnly);
+    assert.equal(r3.code, 0);
+    assert.equal(r3.ready.ok, false);
+    assert.equal(r3.ready.startup.stage, 'devtools');
+    assert.equal(r3.ready.startup.reason, 'pipe_closed');
+    assert.equal(r3.ready.startup.exitCode, undefined, 'host must never attribute its own child.kill() as browser exitCode');
+    assert.ok(Number.isInteger(r3.childPid) && r3.childPid > 0);
+    assert.equal(isPidAlive(r3.childPid), false, 'pipe-closed child must be reaped');
+    assert.equal(existsSync(path.join(r3.profile, 'DevToolsActivePort')), false);
+
+    // 4. First handshake succeeds, then Target.setAutoAttach is rejected: phase=Target.setAutoAttach, handshakeSucceeded=true.
+    const guardReject = `
+      const { writeFileSync } = require('node:fs');
+      const { Socket } = require('node:net');
+      writeFileSync(process.argv[1], String(process.pid));
+      const input = new Socket({ fd: 3, readable: true, writable: false });
+      const output = new Socket({ fd: 4, readable: false, writable: true });
+      let buf = '';
+      input.on('data', chunk => {
+        buf += chunk.toString('utf8');
+        const parts = buf.split('\\0');
+        buf = parts.pop();
+        for (const raw of parts) {
+          if (!raw.trim()) continue;
+          const msg = JSON.parse(raw);
+          if (msg.method === 'Browser.getVersion') {
+            output.write(JSON.stringify({ id: msg.id, result: { product: 'Edge/158' } }) + '\\0');
+          } else if (msg.method === 'Target.setAutoAttach') {
+            output.write(JSON.stringify({ id: msg.id, error: { message: 'secret-guard-error' } }) + '\\0');
+          }
+        }
+      });
+      setTimeout(() => process.exit(1), 30000);
+    `;
+    const r4 = await runHostFixture(guardReject, {
+      siteGuard: { mode: 'isolated', site: 'example.com', sites: ['example.com'], matchMode: 'etld1' },
+    });
+    assert.equal(r4.code, 0);
+    assert.equal(r4.ready.ok, false);
+    assert.equal(r4.ready.startup.stage, 'devtools');
+    assert.equal(r4.ready.startup.phase, 'Target.setAutoAttach');
+    assert.equal(r4.ready.startup.reason, 'cdp_error');
+    assert.equal(r4.ready.startup.handshakeSucceeded, true);
+    assert.ok(!/secret-guard-error|example\.com/.test(r4.ready.error));
+    assert.equal(isPidAlive(r4.childPid), false);
+    assert.equal(existsSync(path.join(r4.profile, 'DevToolsActivePort')), false);
+
+    // 5. Reply + immediate pipe EOF/exit in the same batch must not leave endpoint files behind.
+    const replyThenEof = `
+      const { Socket } = require('node:net');
+      const input = new Socket({ fd: 3, readable: true, writable: false });
+      const output = new Socket({ fd: 4, readable: false, writable: true });
+      input.once('data', () => {
+        output.write(JSON.stringify({ id: 1, result: { product: 'Edge/158' } }) + '\\0');
+        output.end();
+        setImmediate(() => process.exit(0));
+      });
+    `;
+    const r5 = await runHostFixture(replyThenEof);
+    assert.equal(r5.code, 0);
+    assert.equal(existsSync(path.join(r5.profile, 'DevToolsActivePort')), false);
+    assert.equal(existsSync(path.join(r5.profile, 'dsh-host-meta.json')), false);
+
+    // 6. Parent ready-vs-host precedence, strict whitelist stripping, and pure table tests.
+    const browserBeatsHost = resolveKeptHostStartupFailure({
+      ready: {
+        ok: false,
+        error: 'C:\\Users\\Alice\\secret\\raw-error',
+        startup: { stage: 'devtools', phase: 'Browser.getVersion', reason: 'exit', exitCode: 0, handshakeSucceeded: false, extra: 'http://evil.test/leak', processError: 'ENOENT C:\\secret\\path' },
+      },
+      hostExit: { stage: 'host', phase: 'ready', reason: 'exit', exitCode: 0 },
+    });
+    assert.equal(browserBeatsHost.stage, 'devtools');
+    assert.equal(browserBeatsHost.exitCode, 0);
+    assert.equal('extra' in browserBeatsHost, false);
+    assert.equal('processError' in browserBeatsHost, false, 'path-bearing raw processError must be stripped');
+
+    for (const [label, hostInput, expected] of [
+      ['host exit 0', { hostExit: { stage: 'host', phase: 'ready', reason: 'exit', exitCode: 0 } }, { stage: 'host', exitCode: 0 }],
+      ['host signal', { hostExit: { stage: 'host', phase: 'ready', reason: 'signal', signal: 'SIGTERM' } }, { stage: 'host', signal: 'SIGTERM' }],
+      ['host spawn_error', { hostExit: { stage: 'host', phase: 'launch', reason: 'spawn_error', processError: 'ENOENT' } }, { stage: 'host', processError: 'ENOENT' }],
+      ['host timeout', { timedOut: true, readyMs: 25000 }, { stage: 'host', reason: 'timeout' }],
+    ]) {
+      const resolved = resolveKeptHostStartupFailure(hostInput);
+      assert.equal(resolved.stage, expected.stage, label);
+      const formatted = formatChromiumStartupFailure({ appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: resolved });
+      assert.equal(formatted.browserStartup.stage, 'host', label);
+      assert.match(formatted.detail, /kept-profile host/, label);
+      assert.ok(!/administrator|elevated/i.test(formatted.detail), `${label} must not guess Edge elevation`);
+      assert.ok(formatted.detail.length < 320, label);
+    }
+
+    // 3-state elevation table for Windows real Edge early exit 0.
+    const elevTrue = formatChromiumStartupFailure({
+      appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', inWsl: false, serverElevated: true,
+      startup: { stage: 'devtools', phase: 'Browser.getVersion', reason: 'exit', exitCode: 0, handshakeSucceeded: false },
+    });
+    assert.match(elevTrue.message, /^BROWSER_LANE_UNAVAILABLE: Microsoft Edge exited during startup \(code 0\)/);
+    assert.match(elevTrue.detail, /running elevated/i);
+    assert.match(elevTrue.detail, /administrator mode/i);
+    assert.equal(elevTrue.browserStartup.serverElevated, true);
+    assert.ok(elevTrue.detail.length < 320);
+
+    const elevUnknown = formatChromiumStartupFailure({
+      appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', inWsl: false, serverElevated: undefined,
+      startup: { stage: 'devtools', phase: 'connect', reason: 'exit', exitCode: 0, handshakeSucceeded: false },
+    });
+    assert.match(elevUnknown.message, /^BROWSER_LANE_UNAVAILABLE: Microsoft Edge exited during startup \(code 0\)/);
+    assert.match(elevUnknown.detail, /if DSH is running as administrator/i);
+    assert.ok(!/this MCP server is running elevated/i.test(elevUnknown.detail));
+    assert.equal('serverElevated' in elevUnknown.browserStartup, false);
+    assert.ok(elevUnknown.detail.length < 320);
+
+    const elevFalse = formatChromiumStartupFailure({
+      appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', inWsl: false, serverElevated: false,
+      startup: { stage: 'devtools', phase: 'Browser.getVersion', reason: 'exit', exitCode: 0, handshakeSucceeded: false },
+    });
+    assert.match(elevFalse.message, /^BROWSER_LANE_UNAVAILABLE: Microsoft Edge exited during startup \(code 0\)/);
+    assert.ok(!/administrator|elevated/i.test(elevFalse.detail));
+    assert.equal(elevFalse.browserStartup.serverElevated, false);
+    assert.ok(elevFalse.detail.length < 320);
+
+    // Counterexamples: Chrome, custom EXE, WSL, non-zero exit, pipe_closed, timeout, and post-handshake siteGuard must NOT guess elevation.
+    for (const [label, opts] of [
+      ['chrome exit 0', { appKey: 'chrome', appName: 'Google Chrome', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', reason: 'exit', exitCode: 0, handshakeSucceeded: false } }],
+      ['custom exe exit 0', { appKey: 'custom', appName: 'C:\\Users\\Alice\\msedge.exe', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', reason: 'exit', exitCode: 0, handshakeSucceeded: false } }],
+      ['wsl edge exit 0', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', inWsl: true, serverElevated: true, startup: { stage: 'devtools', reason: 'exit', exitCode: 0, handshakeSucceeded: false } }],
+      ['edge exit 1', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', reason: 'exit', exitCode: 1, handshakeSucceeded: false } }],
+      ['edge pipe_closed no code', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', phase: 'Browser.getVersion', reason: 'pipe_closed', handshakeSucceeded: false } }],
+      ['edge timeout', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', phase: 'Browser.getVersion', reason: 'timeout', timeoutSec: 20, handshakeSucceeded: false } }],
+      ['edge siteGuard exit 0', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', phase: 'Target.setAutoAttach', reason: 'exit', exitCode: 0, handshakeSucceeded: true } }],
+    ]) {
+      const f = formatChromiumStartupFailure(opts);
+      assert.ok(!/administrator|elevated|de-elevat/i.test(f.detail), `${label} must not emit elevation hint: ${f.detail}`);
+      assert.ok(!/C:\\|Alice|https?:\/\//i.test(f.message), `${label} must not leak paths/URLs: ${f.message}`);
+      assert.ok(f.detail.length < 320, `${label} exceeded 320 chars: ${f.detail.length}`);
+    }
   }
 
   // CDP acknowledges Browser.close before the process exits. Don't kill it mid-shutdown.
