@@ -1253,7 +1253,7 @@ const APPS = {
 // (Edge 156). Throwaway-profile tabs never see them (they run in an isolated
 // context); on a kept Edge profile, Microsoft's sites are signed in.
 const FALLBACK_APPS = ['chrome', 'edge'];
-// How long a watcher waits after all clients vanish before closing a kept
+// How long the host waits after all clients vanish before closing a kept
 // browser, and how long graceful shutdown waits for a kept browser to finish
 // flushing Cookies/LocalStorage (first-run Edge profiles can take ~6-7 s).
 const CLOSE_MS = 3000;
@@ -1483,30 +1483,6 @@ function joinProfile(browser, force = false) {
   renameSync(pending, target);
 }
 
-// A kept browser must outlive its first client when other clients still use
-// it. A detached, input-free watcher closes it gracefully if every MCP client
-// dies, so crashes do not leave an unattended signed-in browser running.
-async function watchProfile(profile, url, pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return;
-  const browser = { kept: profile, url };
-  let emptySince = null;
-  while (processAlive(pid) && activePort(profile) === url) {
-    if (otherClients(browser).length) emptySince = null;
-    else emptySince ??= Date.now();
-    if (emptySince && Date.now() - emptySince >= CLOSE_MS) {
-      let closed = false;
-      await profileLock(profile, async () => {
-        if (otherClients(browser).length || activePort(profile) !== url) return;
-        const cdp = await Cdp.open(url, SHUTDOWN_CLOSE_MS);
-        try { await cdp.send('Browser.close', {}, undefined, SHUTDOWN_CLOSE_MS); closed = true; }
-        finally { cdp.close(); }
-      }).catch(() => { });
-      if (closed) return;
-    }
-    await sleep(1000);
-  }
-}
-
 async function writeJsonAtomicAsync(file, value) {
   await fsMkdir(path.dirname(file), { recursive: true });
   const pending = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.pending`;
@@ -1646,9 +1622,40 @@ async function hostKeptProfile(configFile) {
     for (const client of clients) sendWsServerFrame(client.socket, 1, buf);
   };
 
+  // The first client can disappear between publication and its first lease.
+  // Watch only vacant hosts. A slow starter holds the profile lock until it
+  // has joined, and a reconnect invalidates a pending shutdown under the lock.
+  let vacantTimer, retiring = false;
+  function watchVacancy() {
+    if (!settledReady || closing || retiring || clients.size) return;
+    clearTimeout(vacantTimer);
+    const timer = vacantTimer = setTimeout(async () => {
+      const vacant = () => !closing && !retiring && !clients.size && vacantTimer === timer;
+      const hasLease = () => otherClients({ kept: profile, url: pipeUrl }).length > 0;
+      if (!vacant()) return;
+      if (hasLease()) return watchVacancy();
+      await profileLock(profile, async () => {
+        if (!vacant() || hasLease()) return;
+        // Close only our child, never a PID read from disk. Keep the lock until
+        // the browser has flushed its profile or exhausted the shutdown budget.
+        retiring = true;
+        pipeServer.close();
+        sendUpstream({ id: ++nextUpId, method: 'Browser.close', params: {} });
+        const waitForExit = ms => Promise.race([processEnd.promise, new Promise(resolve => setTimeout(resolve, ms).unref())]);
+        if (!(await waitForExit(SHUTDOWN_CLOSE_MS))) {
+          cdpPipe.close();
+          try { child.kill(); } catch { }
+          await waitForExit(1000);
+        }
+      }).catch(() => { });
+      if (vacant()) watchVacancy();
+    }, CLOSE_MS).unref();
+  }
+
   const cleanupClient = client => {
     if (!clients.has(client)) return;
     clients.delete(client);
+    watchVacancy();
     for (const sid of client.sessions) {
       sessionOwners.delete(sid);
       sendUpstream({ id: ++nextUpId, method: 'Target.detachFromTarget', params: { sessionId: sid } });
@@ -1662,6 +1669,7 @@ async function hostKeptProfile(configFile) {
   const shutdownHost = () => {
     if (closing) return;
     closing = true;
+    clearTimeout(vacantTimer);
     clearInterval(inflightSweepTimer);
     for (const client of [...clients]) {
       client.sessions.clear();
@@ -1720,6 +1728,9 @@ async function hostKeptProfile(configFile) {
   });
 
   cdpPipe.onclose = () => {
+    // During orphan cleanup the child exit handler removes the endpoint after
+    // the profile has been flushed, even if the pipe closes first.
+    if (retiring) return;
     // Upstream Chromium pipe closed: drop downstream MCP clients immediately so
     // they observe disconnect instead of hanging on timeouts (#145). Ordinary
     // client disconnects only run cleanupClient() and never close cdpPipe.
@@ -1737,6 +1748,7 @@ async function hostKeptProfile(configFile) {
     let head = Buffer.alloc(0);
     let client = null;
     const onHandshakeData = chunk => {
+      if (closing || retiring) { socket.destroy(); return; }
       head = Buffer.concat([head, chunk]);
       const end = head.indexOf('\r\n\r\n');
       if (end < 0) {
@@ -1765,6 +1777,8 @@ async function hostKeptProfile(configFile) {
       socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
       client = { socket, sessions: new Set(), discovering: false, knownTargets: new Set(), buf: Buffer.alloc(0), parts: [] };
       clients.add(client);
+      clearTimeout(vacantTimer);
+      vacantTimer = undefined;
       const onClientText = text => {
         let msg;
         try { msg = JSON.parse(text); } catch { return; }
@@ -2121,6 +2135,7 @@ async function hostKeptProfile(configFile) {
   if (!settledReady) {
     settledReady = true;
     writeReady({ ok: true, url: pipeUrl, chromePid: child.pid, hostPid: process.pid });
+    watchVacancy();
   }
 }
 
@@ -12001,8 +12016,8 @@ export class BrowserLane {
       };
       try { writeJsonAtomic(path.join(profile, '.wcu-profile-meta.json'), profileMeta); } catch { }
     }
-    // Temporary browsers belong to this server. Kept browsers and their cleanup
-    // watcher are detached so another active MCP client can retain them.
+    // Temporary browsers belong to this server. Kept browsers run in a detached
+    // host so another active MCP client can retain them.
     // No extensions: other programs register theirs for every new Chrome
     // profile (a PDF editor, a download manager), each with an install prompt.
     // A visible agent browser is tinted DSH blue, so its window is never taken
@@ -12145,13 +12160,6 @@ export class BrowserLane {
       writeFileSync(path.join(profile, OWNER_FILE), String(process.pid));
       if (site || sharedAllowlist) this.writeSiteProfileMeta(profile, executable, { site, sharedAllowlist, sharedHistory }, policyFp, url);
       joinProfile(browser);
-      const watchPid = Number.isInteger(browser.pid) && browser.pid > 0
-        ? browser.pid
-        : (Number.isInteger(browser.launcherPid) && browser.launcherPid > 0 ? browser.launcherPid : null);
-      if (Number.isInteger(watchPid) && watchPid > 0) {
-        const watcher = spawn(process.execPath, [fileURLToPath(import.meta.url), '--watch-profile', profile, url, String(watchPid)], { env: { ...browserEnv(this.env), ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore', windowsHide: true, detached: true });
-        watcher.on('error', () => { }); watcher.unref();
-      }
       return this.prepareAgent(browser);
     }
     const child = this.agentChild = spawn(executable.path, launchArgs, {
@@ -27201,9 +27209,5 @@ export class BrowserLane {
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === '--host-kept-profile' && process.argv[3]) {
     await hostKeptProfile(process.argv[3]);
-  } else if (process.argv[2] === '--watch-profile') {
-    const [, , , profile, url, pid] = process.argv;
-    if (profile && /^(?:ws:\/\/127\.0\.0\.1:\d+|ws\+pipe:\/\/127\.0\.0\.1\/devtools\/pipe\/[a-z0-9._-]+)\/devtools\/browser\//i.test(url ?? '') && Number(pid) > 0)
-      await watchProfile(profile, url, Number(pid));
   }
 }

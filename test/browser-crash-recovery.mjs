@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserLane, classifyChromiumConnectError, formatChromiumStartupFailure, resolveKeptHostStartupFailure } from '../mcp/browser.mjs';
+import { profileLock } from '../mcp/browser-profile-lock.mjs';
 import { makePrivateTemp } from './private-temp.mjs';
 
 const executable = ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe']
@@ -455,7 +456,7 @@ try {
 
   // Rejected first RPC on a still-live inherited pipe must leave neither
   // the kept-profile host nor its child running, and must not leak raw CDP text.
-  const runHostFixture = async (fakeScript, { executableKey = 'edge', executableName = 'Microsoft Edge', siteGuard = null } = {}) => {
+  const runHostFixture = async (fakeScript, { executableKey = 'edge', executableName = 'Microsoft Edge', siteGuard = null, slowAttach = false } = {}) => {
     const profile = await mkdtemp(path.join(tempRoot, 'failed-start-'));
     const config = path.join(profile, 'config.json');
     const readyFile = path.join(profile, 'ready.json');
@@ -470,11 +471,29 @@ try {
       ...(siteGuard ? { siteGuard } : {}),
     }));
     const host = spawn(process.execPath, [path.resolve(import.meta.dirname, '../mcp/browser.mjs'), '--host-kept-profile', config],
-      { windowsHide: true, timeout: 12000, stdio: 'inherit' });
-    const code = await new Promise((resolve, reject) => {
+      { windowsHide: true, timeout: slowAttach ? 24000 : 12000, stdio: 'inherit' });
+    const exited = new Promise((resolve, reject) => {
       host.once('error', reject);
       host.once('exit', resolve);
     });
+    if (slowAttach) {
+      const lane = new BrowserLane({ env: {} });
+      try {
+        const browser = await profileLock(profile, async () => {
+          for (let i = 0; i < 200 && !existsSync(readyFile); i++) await delay(25);
+          const { url, ok } = JSON.parse(await readFile(readyFile, 'utf8'));
+          assert.equal(ok, true, 'fixture must publish a ready endpoint before the slow attach');
+          // The first timer expires while the starter still holds the lock.
+          await delay(3300);
+          return lane.connect({ url, name: 'fixture', source: 'agent' }, 3000);
+        });
+        // Stay connected without a lease past a second grace period, then
+        // disconnect before the starter could write its first lease.
+        await delay(3300);
+        assert.equal((await browser.cdp.send('Browser.getVersion')).product, 'Fixture');
+      } finally { lane.close(); }
+    }
+    const code = await exited;
     const ready = JSON.parse(await readFile(readyFile, 'utf8'));
     const childPid = existsSync(pidFile) ? Number((await readFile(pidFile, 'utf8')).trim()) : null;
     return { profile, code, ready, childPid };
@@ -503,6 +522,41 @@ try {
     assert.equal(isPidAlive(childPid), false, 'failed startup left a child behind');
     assert.equal(existsSync(path.join(profile, 'DevToolsActivePort')), false);
     assert.equal(existsSync(path.join(profile, 'dsh-host-meta.json')), false);
+  }
+
+  // The owner dies before it registers a lease. The ready host must still
+  // request a graceful close, without a second client or an external watcher.
+  {
+    const fake = `
+      const { writeFileSync } = require('node:fs');
+      const { Socket } = require('node:net');
+      writeFileSync(process.argv[1], String(process.pid));
+      const input = new Socket({ fd: 3, readable: true, writable: false });
+      const output = new Socket({ fd: 4, readable: false, writable: true });
+      let pending = '';
+      input.on('data', chunk => {
+        const parts = (pending + chunk.toString()).split('\\0');
+        pending = parts.pop();
+        for (const raw of parts) {
+          const { id, method } = JSON.parse(raw);
+          const close = method === 'Browser.close';
+          if (close) writeFileSync(process.argv[1] + '.closed', method);
+          const result = method === 'Browser.getVersion' ? { product: 'Fixture', userAgent: 'Fixture' } : {};
+          output.write(JSON.stringify({ id, result }) + '\\0', () => { if (close) process.exit(0); });
+        }
+      });
+      input.on('end', () => process.exit(1));
+    `;
+    await Promise.all([false, true].map(async slowAttach => {
+      const { profile, code, ready, childPid } = await runHostFixture(fake, { executableKey: 'custom', executableName: 'fixture', slowAttach });
+      assert.equal(ready.ok, true);
+      assert.equal(ready.chromePid, childPid);
+      assert.equal(code, 0, 'unclaimed host should exit without a forced kill');
+      assert.equal(await readFile(path.join(profile, 'fake-child.pid.closed'), 'utf8'), 'Browser.close');
+      assert.equal(isPidAlive(childPid), false);
+      assert.equal(existsSync(path.join(profile, 'DevToolsActivePort')), false);
+      assert.equal(existsSync(path.join(profile, 'dsh-host-meta.json')), false);
+    }));
   }
 
   // Issue #293 kept-profile startup diagnostics: EOF-before-exit race, immediate exit 0,
