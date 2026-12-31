@@ -3906,11 +3906,8 @@ const INDICATOR_SCRIPT = '(' + function () {
     const h = hex.slice(1);
     return `${parseInt(h.slice(0, 2), 16)},${parseInt(h.slice(2, 4), 16)},${parseInt(h.slice(4, 6), 16)}`;
   };
-  const makeBadgeUri = color => 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="' + color + '"/>' +
-    '<path d="M10 6.5v18.2l4.6-4.4 3.2 7 3.2-1.4-3.1-6.8h6.5z" fill="#fff" stroke="#173f94" stroke-width="1.3" stroke-linejoin="round"/></svg>');
   let accentColor = DEFAULT_COLOR;
   let sessionTag = DEFAULT_TAG;
-  let currentBadgeUri = makeBadgeUri(accentColor);
   const host = document.createElement('div');
   host.setAttribute('aria-hidden', 'true'); host.setAttribute('data-dsh-browser-status', '');
   host.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;z-index:2147483647!important;pointer-events:none!important;user-select:none!important;contain:strict!important;';
@@ -3960,11 +3957,10 @@ const INDICATOR_SCRIPT = '(' + function () {
   pointer.append(ring, svg);
   layer.append(edgeGlow, badgeBox, pointer);
   shadow.append(styleEl, layer);
-  // The tab icon: the page's own icon links point at the badge while DSH works
-  // and get their addresses back afterwards. A link added for a page without
-  // one is turned into a touch icon before it goes, so Chrome drops the badge.
-  let saved = null;
-  let activeBadgeUri = currentBadgeUri;
+  // Keep work indicators strictly inside the closed Shadow DOM overlay. Never
+  // rewrite page <link rel="icon"> elements or document.title, because browsers
+  // persist favicons and titles on disk and broken/404 icons or interrupted
+  // turns would leave the DSH indicator stuck across reloads and restarts (#294).
   const applyMeta = meta => {
     if (!meta || typeof meta !== 'object') return;
     if (meta.accentColor !== undefined) accentColor = normalizeColor(meta.accentColor);
@@ -3974,32 +3970,11 @@ const INDICATOR_SCRIPT = '(' + function () {
     layer.style.setProperty('--dsh-accent-rgb', rgb);
     if (arrowPath) arrowPath.setAttribute('fill', accentColor);
     if (tagEl) tagEl.textContent = sessionTag;
-    currentBadgeUri = makeBadgeUri(accentColor);
-    if (saved) {
-      for (const item of saved) {
-        if (item.link.getAttribute('href') === activeBadgeUri) item.link.href = currentBadgeUri;
-      }
-      activeBadgeUri = currentBadgeUri;
-    }
-  };
-  const badge = on => {
-    if (on && !saved && document.head) {
-      const links = [...document.querySelectorAll('link[rel~="icon"]')];
-      saved = links.length ? links.map(link => ({ link, href: link.getAttribute('href') })) : [{ link: document.createElement('link'), created: true }];
-      activeBadgeUri = currentBadgeUri;
-      for (const item of saved) { if (item.created) { item.link.rel = 'icon'; document.head.append(item.link); } item.link.href = activeBadgeUri; }
-    } else if (!on && saved) {
-      for (const item of saved) {
-        if (item.created) { item.link.rel = 'apple-touch-icon'; setTimeout(() => item.link.remove(), 0); }
-        else if (item.link.getAttribute('href') === activeBadgeUri) item.href === null ? item.link.removeAttribute('href') : item.link.setAttribute('href', item.href);
-      }
-      saved = null;
-    }
   };
   let state = 'idle';
   // state: 'working' or 'idle'; point: where the next action lands, in CSS
   // pixels of the viewport ({ x, y, click }); 'capture'/'captured' hide and
-  // show the pointer and badge around a screenshot; meta: optional { accentColor, sessionTag }.
+  // show the pointer and overlay around a screenshot; meta: optional { accentColor, sessionTag }.
   globalThis.__dshStatus = (next, point, meta) => {
     if (meta && typeof meta === 'object') applyMeta(meta);
     if (next === null || next === undefined || next === 'meta') return;
@@ -4007,7 +3982,6 @@ const INDICATOR_SCRIPT = '(' + function () {
     state = next;
     if (!host.isConnected && document.documentElement) document.documentElement.append(host);
     layer.classList.toggle('working', state === 'working');
-    badge(state === 'working');
     if (point && state === 'working') {
       pointer.style.setProperty('--x', `${Math.round(point.x)}px`); pointer.style.setProperty('--y', `${Math.round(point.y)}px`);
       pointer.classList.add('on');
@@ -4020,7 +3994,6 @@ const INDICATOR_SCRIPT = '(' + function () {
     pointer: pointer.classList.contains('on'),
     x: parseFloat(pointer.style.getPropertyValue('--x')),
     y: parseFloat(pointer.style.getPropertyValue('--y')),
-    badge: Boolean(saved),
     capture: layer.classList.contains('capture'),
     accentColor,
     sessionTag,

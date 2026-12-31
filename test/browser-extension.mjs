@@ -150,6 +150,9 @@ const route = (request, response) => {
       `<iframe title="Other site" src="${otherSite}/frame" width="320" height="90"></iframe>`,
     '/frame': '<!doctype html><meta charset="utf-8"><title>Frame</title><button onclick="this.textContent=\'Frame clicked \' + event.isTrusted">Inside frame</button>',
     '/second': `<!doctype html><title>Second page</title><link id="fixture-icon" rel="icon" href="${originalIcon}"><p>Second fixture</p>`,
+    '/broken-favicon': '<!doctype html><head><title>Broken favicon</title><link id="broken-icon" rel="shortcut icon" href="/missing.ico">' +
+      '<script>window.__headMutations=[];new MutationObserver(l=>{for(const m of l)window.__headMutations.push(m.type+":"+(m.attributeName||""))}).observe(document.head,{childList:true,subtree:true,attributes:true,attributeFilter:["href","rel"]});</script>' +
+      '</head><body><p>Broken favicon fixture</p></body>',
     '/ready-before-load': `<!doctype html><title>Early input</title><link id="fixture-icon" rel="icon" href="${originalIcon}">` +
       '<button id="semantic" onclick="this.dataset.clicked=document.readyState + event.isTrusted">First action</button>' +
       '<button id="point" onclick="this.dataset.clicked=document.readyState + event.isTrusted">Second action</button>' +
@@ -242,10 +245,16 @@ async function fixturePage(tools, url) {
     const children = descendants(shadow);
     assert.ok(!children.some(item => ['BUTTON', 'INPUT', 'A'].includes(item.nodeName)), 'The page indicator has no interactive controls');
     assert.ok(!children.some(item => item.nodeType === 3 && /DSH 正在使用|DSH is using|^Stop$|^停止$/.test(item.nodeValue)), 'The indicator has no work or stop copy');
+    const layer = children.find(item => item.attributes?.some((key, index, attrs) =>
+      key === 'class' && attrs[index + 1]?.split(' ').includes('layer')));
+    assert.ok(layer, 'There is an indicator layer');
     const pointer = children.find(item => item.attributes?.some((key, index, attrs) =>
       key === 'class' && attrs[index + 1]?.split(' ').includes('pointer')));
     assert.ok(pointer, 'There is a visual cursor');
-    return { on: pointer.attributes[pointer.attributes.indexOf('class') + 1].split(' ').includes('on') };
+    return {
+      on: pointer.attributes[pointer.attributes.indexOf('class') + 1].split(' ').includes('on'),
+      working: layer.attributes[layer.attributes.indexOf('class') + 1].split(' ').includes('working'),
+    };
   }
   return { send, evaluate, cursor, close: () => tools.send('Target.detachFromTarget', { sessionId }) };
 }
@@ -338,12 +347,14 @@ async function verifyEarlyInput(observer, lane, browserTab, baseUrl) {
   return { beforeLoad: phases, cursorAfterLoad: true };
 }
 
-async function verifyIconRecovery(observer, endWork, maxMs) {
-  const icon = () => observer.evaluate('document.getElementById("fixture-icon").getAttribute("href")');
-  await waitFor(async () => (await icon()) !== originalIcon && (await observer.cursor())?.on);
+async function verifyIndicatorRecovery(observer, endWork, maxMs) {
+  const iconState = () => observer.evaluate('({ href: document.getElementById("fixture-icon")?.getAttribute("href") ?? null, count: document.querySelectorAll("link[rel~=\\"icon\\"],link[rel=\\"apple-touch-icon\\"]").length })');
+  await waitFor(async () => { const s = await observer.cursor(); return Boolean(s?.on && s?.working); });
+  assert.deepEqual(await iconState(), { href: originalIcon, count: 1 }, 'Working indicator must never mutate the page favicon');
   const start = Date.now();
   await endWork();
-  await waitFor(async () => (await icon()) === originalIcon && !(await observer.cursor())?.on, maxMs);
+  await waitFor(async () => { const s = await observer.cursor(); return !s || (!s.on && !s.working); }, maxMs);
+  assert.deepEqual(await iconState(), { href: originalIcon, count: 1 }, 'Ending work must leave the page favicon untouched');
   return Date.now() - start;
 }
 
@@ -470,13 +481,39 @@ try {
     lane.seriesActive = () => true;
     await pausePage.send('Page.bringToFront');
     await lane.run('move', { browserTab: pauseTab.id, x: 110, y: 100 }, {});
-    await verifyIconRecovery(pausePage, () => clickToolbarControl(tools, 'allow'), 3000);
+    await verifyIndicatorRecovery(pausePage, () => clickToolbarControl(tools, 'allow'), 3000);
     await waitFor(() => tools.worker("chrome.storage.local.get('allowed').then(s => s.allowed === false)"));
     await clickToolbarControl(tools, 'allow');
     await waitFor(async () => (await listed())?.status === 'connected');
   } finally { lane.seriesActive = () => false; await pausePage.close(); }
 
-  // If the debugger is already gone, the page lease must restore its icon
+  // Issue #294 regression in real Edge + extension: a 404 favicon must never be
+  // rewritten or replaced in <head> (so Edge never persists a DSH badge icon).
+  const brokenUrl = new URL('/broken-favicon', url).href;
+  const brokenTab = (await lane.run('set_value', { elementId: entry.id + ':new-tab', value: brokenUrl }, {})).meta.opened;
+  const brokenPage = await fixturePage(tools, brokenUrl);
+  try {
+    lane.seriesActive = () => true;
+    await brokenPage.send('Page.bringToFront');
+    assert.match(pageText(await lane.run('snapshot', { browserTab: brokenTab.id }, {})), /Broken favicon fixture/);
+    await lane.run('move', { browserTab: brokenTab.id, x: 110, y: 100 }, {});
+    await waitFor(async () => { const s = await brokenPage.cursor(); return Boolean(s?.on && s?.working); });
+    assert.deepEqual(
+      await brokenPage.evaluate('({ href: document.getElementById("broken-icon")?.getAttribute("href"), count: document.querySelectorAll("link[rel~=\\"icon\\"],link[rel=\\"apple-touch-icon\\"]").length, mutations: window.__headMutations })'),
+      { href: '/missing.ico', count: 1, mutations: [] },
+      'Working on a 404-favicon page must not mutate <head> or rewrite favicon',
+    );
+    lane.seriesActive = () => false;
+    await waitFor(() => lane.tabs.get(brokenTab.id)?.sessionId === null, 10000);
+    await waitFor(async () => { const s = await brokenPage.cursor(); return !s || (!s.on && !s.working); }, 5000);
+    assert.deepEqual(
+      await brokenPage.evaluate('({ href: document.getElementById("broken-icon")?.getAttribute("href"), count: document.querySelectorAll("link[rel~=\\"icon\\"],link[rel=\\"apple-touch-icon\\"]").length, mutations: window.__headMutations })'),
+      { href: '/missing.ico', count: 1, mutations: [] },
+      'Idle release on a 404-favicon page must leave <head> untouched',
+    );
+  } finally { lane.seriesActive = () => false; await brokenPage.close(); }
+
+  // If the debugger is already gone, the page lease must clear its indicator
   // without a final native cleanup message. Perform this only on our own tab.
   const leaseUrl = new URL('/second?lease-expiry', url).href;
   const leaseTab = (await lane.run('set_value', { elementId: entry.id + ':new-tab', value: leaseUrl }, {})).meta.opened;
@@ -485,7 +522,7 @@ try {
     lane.seriesActive = () => true;
     await leasePage.send('Page.bringToFront');
     await lane.run('move', { browserTab: leaseTab.id, x: 110, y: 100 }, {});
-    await verifyIconRecovery(leasePage, () => tools.worker(
+    await verifyIndicatorRecovery(leasePage, () => tools.worker(
       'chrome.tabs.query({}).then(tabs => chrome.debugger.detach({tabId:tabs.find(t=>t.url===' + JSON.stringify(leaseUrl) + ').id})).then(()=>true)'
     ), 9000);
   } finally { lane.seriesActive = () => false; await leasePage.close(); }
@@ -522,7 +559,7 @@ try {
     lane.seriesActive = () => true;
     await stoppingPage.send('Page.bringToFront');
     await lane.run('move', { browserTab: working.id, x: 100, y: 90 }, {});
-    await verifyIconRecovery(stoppingPage, () => clickToolbarControl(tools), 3000);
+    await verifyIndicatorRecovery(stoppingPage, () => clickToolbarControl(tools), 3000);
   } finally { lane.seriesActive = () => false; await stoppingPage.close(); }
   await waitFor(() => stops.includes('popup'), 5000);
   assert.deepEqual(stops, ['popup'], 'Stop in the popup reaches the plugin once');
