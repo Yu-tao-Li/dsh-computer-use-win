@@ -1738,6 +1738,18 @@ export class BidiConnection {
   close() { this.fail(new Error('BROWSER_DISCONNECTED: closed by lane')); try { this.socket.close(); } catch { } }
 }
 
+// Cold-start Gecko handshake shares the original 15 + 5 + 15 = 35 s ceiling
+// across session.new, browser.setDownloadBehavior, and required session.subscribe
+// so parent-process startup stalls do not misclassify download isolation or
+// prematurely fail required subscriptions while keeping worst-case wait bounded.
+export const BIDI_HANDSHAKE_TIMEOUTS = Object.freeze({
+  totalMs: 35000,
+  sessionNewMs: 15000,
+  downloadBehaviorMs: 10000,
+  coreSubscribeReserveMs: 15000,
+  coreSubscribeMs: 20000,
+});
+
 export const FIREFOX_PREFS = Object.freeze({
   'browser.shell.checkDefaultBrowser': false, 'browser.startup.page': 0,
   'browser.startup.homepage': 'about:blank', 'browser.startup.homepage_override.mstone': 'ignore',
@@ -2658,16 +2670,37 @@ export class BidiBrowserLane {
       try {
         const connection = await BidiConnection.open(endpoint, { trace: this.trace });
         this.connection = connection;
-        await connection.send('session.new', { capabilities: { alwaysMatch: { unhandledPromptBehavior: { default: 'ignore' } } } });
+        const handshake = this.handshakeTimeouts ?? BIDI_HANDSHAKE_TIMEOUTS;
+        const totalMs = handshake.totalMs ?? BIDI_HANDSHAKE_TIMEOUTS.totalMs;
+        const sessionNewMs = handshake.sessionNewMs ?? BIDI_HANDSHAKE_TIMEOUTS.sessionNewMs;
+        const downloadBehaviorMs = handshake.downloadBehaviorMs ?? BIDI_HANDSHAKE_TIMEOUTS.downloadBehaviorMs;
+        const coreSubscribeReserveMs = handshake.coreSubscribeReserveMs ?? BIDI_HANDSHAKE_TIMEOUTS.coreSubscribeReserveMs;
+        const coreSubscribeMs = handshake.coreSubscribeMs ?? BIDI_HANDSHAKE_TIMEOUTS.coreSubscribeMs;
+        const handshakeDeadline = performance.now() + totalMs;
+        const remainingHandshakeMs = () => Math.floor(handshakeDeadline - performance.now());
+        const sessionNewTimeout = Math.min(sessionNewMs, remainingHandshakeMs());
+        if (sessionNewTimeout <= 0) {
+          throw new Error('BROWSER_TIMEOUT: session.new; outcome unknown, do not automatically retry mutations');
+        }
+        await connection.send('session.new', { capabilities: { alwaysMatch: { unhandledPromptBehavior: { default: 'ignore' } } } }, sessionNewTimeout);
         this.sessionOwned = true; this.listen(connection);
-        try {
-          await connection.send('browser.setDownloadBehavior', {
-            downloadBehavior: { type: 'allowed', destinationFolder: this.downloadDir },
-          }, 5000);
-          this.downloadDirConfigured = true;
-        } catch {
-          // Managed launchGecko sets browser.download.dir via user.js; external BiDi endpoints cannot guarantee isolation.
+        const downloadTimeout = Math.min(downloadBehaviorMs, Math.max(0, remainingHandshakeMs() - coreSubscribeReserveMs));
+        if (downloadTimeout > 0) {
+          try {
+            await connection.send('browser.setDownloadBehavior', {
+              downloadBehavior: { type: 'allowed', destinationFolder: this.downloadDir },
+            }, downloadTimeout);
+            this.downloadDirConfigured = true;
+          } catch {
+            // Managed launchGecko sets browser.download.dir via user.js; external BiDi endpoints cannot guarantee isolation.
+            this.downloadDirConfigured = Boolean(this.owned?.downloadDir);
+          }
+        } else {
           this.downloadDirConfigured = Boolean(this.owned?.downloadDir);
+        }
+        const coreSubscribeTimeout = Math.min(coreSubscribeMs, remainingHandshakeMs());
+        if (coreSubscribeTimeout <= 0) {
+          throw new Error('BROWSER_TIMEOUT: session.subscribe; outcome unknown, do not automatically retry mutations');
         }
         await connection.send('session.subscribe', {
           events: [
@@ -2681,7 +2714,7 @@ export class BidiBrowserLane {
             'browsingContext.userPromptClosed',
             'network.beforeRequestSent',
           ],
-        });
+        }, coreSubscribeTimeout);
         // Optional modern BiDi history, network completion & download events; detect support cleanly for pre-dispatch fail-closed checks.
         await connection.send('session.subscribe', { events: ['browsingContext.historyUpdated'] }).catch(() => {});
         await connection.send('session.subscribe', { events: ['browsingContext.navigationAborted', 'browsingContext.navigationFailed'] }).catch(() => {});
@@ -2697,7 +2730,8 @@ export class BidiBrowserLane {
         // A failed session.new can mean another client owns the single Gecko
         // session. Never end that client's session or close its browser.
         if (this.sessionOwned && this.connection && !this.connection.closed) await this.connection.send('session.end', {}, 3000).catch(() => {});
-        this.sessionOwned = false; this.connection?.close(); this.connection = null;
+        this.sessionOwned = false; this.downloadDirConfigured = false; this.downloadEventsSupported = false;
+        this.connection?.close(); this.connection = null;
         await this.owned?.stop(); this.owned = null; throw error;
       }
     })().finally(() => { this.launching = null; });

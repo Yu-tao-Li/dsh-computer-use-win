@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { McpTestClient } from './mcp-test-client.mjs';
-import { BidiConnection, BidiBrowserLane, FIREFOX_PREFS, GECKO_APP_ID, geckoApplication, geckoPolicyBlock, geckoProfileBusy, geckoProfileName, discoverGecko, oemText, remoteValue, localValue, keyActions, bidiUrl, launchGecko } from '../mcp/browser-bidi.mjs';
+import { BidiConnection, BidiBrowserLane, BIDI_HANDSHAKE_TIMEOUTS, FIREFOX_PREFS, GECKO_APP_ID, geckoApplication, geckoPolicyBlock, geckoProfileBusy, geckoProfileName, discoverGecko, oemText, remoteValue, localValue, keyActions, bidiUrl, launchGecko } from '../mcp/browser-bidi.mjs';
 import { domElement, domOutline } from '../mcp/browser-bidi-dom.mjs';
 import { BrowserLane, appForProgId, isBrowserCall, isQuietCall } from '../mcp/browser.mjs';
 import { normalizeSettings } from '../mcp/settings.mjs';
@@ -271,8 +271,8 @@ await test('URLs and keys reject desktop shortcuts and ambiguous input', () => {
 class FakeBidi {
   listeners = new Set(); calls = []; closed = false; value = ''; next = 0;
   emit(method, params) { for (const listener of this.listeners) listener({ type: 'event', method, params }); }
-  async send(method, params) {
-    this.calls.push({ method, params });
+  async send(method, params, timeoutMs) {
+    this.calls.push({ method, params, timeoutMs });
     if (method === 'browsingContext.create') return { context: `context-${++this.next}` };
     if (method === 'browsingContext.navigate') { this.emit('browsingContext.navigationStarted', { context: params.context, url: params.url }); return { navigation: 'n', url: params.url }; }
     if (method === 'browsingContext.getTree') return { contexts: Array.from({ length: this.next }, (_, i) => ({ context: `context-${i + 1}`, url: 'https://fixture.test' })) };
@@ -336,6 +336,193 @@ await test('concurrent endpoint callers wait for session initialization', async 
     const second = lane.annotateWindows({ windows: [] }); release();
     await Promise.all([first, second]); assert.equal(connection.calls.filter(c => c.method === 'session.new').length, 1);
     await lane.shutdown();
+  } finally { BidiConnection.open = open; }
+});
+function delayedBidiConnection(onMessage) {
+  const socket = new FakeSocket();
+  const timers = new Set();
+  const origSend = socket.send.bind(socket);
+  socket.send = (raw) => {
+    origSend(raw);
+    const msg = JSON.parse(raw);
+    const plan = onMessage(msg);
+    if (!plan) return;
+    const deliver = () => {
+      if (socket.closed) return;
+      if (plan.error) socket.receive({ type: 'error', id: msg.id, error: plan.error, message: plan.message || plan.error });
+      else socket.receive({ type: 'success', id: msg.id, result: plan.result ?? {} });
+    };
+    if (plan.delayMs > 0) {
+      const t = setTimeout(() => { timers.delete(t); deliver(); }, plan.delayMs);
+      timers.add(t);
+    } else {
+      queueMicrotask(deliver);
+    }
+  };
+  return { socket, connection: new BidiConnection(socket), cleanup: () => { for (const t of timers) clearTimeout(t); timers.clear(); } };
+}
+await test('handshake budget defaults and monotonic allocation reserve required subscribe time', async () => {
+  assert.deepEqual(BIDI_HANDSHAKE_TIMEOUTS, {
+    totalMs: 35000,
+    sessionNewMs: 15000,
+    downloadBehaviorMs: 10000,
+    coreSubscribeReserveMs: 15000,
+    coreSubscribeMs: 20000,
+  });
+  const open = BidiConnection.open;
+  try {
+    const defaultConn = new FakeBidi();
+    BidiConnection.open = async () => defaultConn;
+    const defaultLane = new BidiBrowserLane({ env: { WCU_BROWSER_BIDI_URL: 'ws://127.0.0.1:1234' } });
+    await defaultLane.ensure();
+    const sn = defaultConn.calls.find(c => c.method === 'session.new');
+    const dl = defaultConn.calls.find(c => c.method === 'browser.setDownloadBehavior');
+    const sub = defaultConn.calls.find(c => c.method === 'session.subscribe' && c.params?.events?.includes('network.beforeRequestSent'));
+    assert.equal(sn.timeoutMs, 15000);
+    assert.ok(dl.timeoutMs <= 10000 && dl.timeoutMs >= 9000, `unexpected download timeout: ${dl.timeoutMs}`);
+    assert.ok(sub.timeoutMs <= 20000 && sub.timeoutMs >= 19000, `unexpected subscribe timeout: ${sub.timeoutMs}`);
+    assert.equal(defaultLane.downloadDirConfigured, true);
+    await defaultLane.shutdown();
+
+    // When session.new consumes part of the budget, downloadBehavior is trimmed to preserve coreSubscribeReserveMs.
+    const constrainedConn = new FakeBidi(), send = constrainedConn.send.bind(constrainedConn);
+    constrainedConn.send = async (method, params, timeoutMs) => {
+      if (method === 'session.new') await delay(100);
+      return send(method, params, timeoutMs);
+    };
+    BidiConnection.open = async () => constrainedConn;
+    const constrainedLane = new BidiBrowserLane({ env: { WCU_BROWSER_BIDI_URL: 'ws://127.0.0.1:1234' } });
+    constrainedLane.handshakeTimeouts = { totalMs: 420, sessionNewMs: 250, downloadBehaviorMs: 160, coreSubscribeReserveMs: 200, coreSubscribeMs: 260 };
+    await constrainedLane.ensure();
+    const cDl = constrainedConn.calls.find(c => c.method === 'browser.setDownloadBehavior');
+    const cSub = constrainedConn.calls.find(c => c.method === 'session.subscribe' && c.params?.events?.includes('network.beforeRequestSent'));
+    assert.ok(cDl && cDl.timeoutMs > 0 && cDl.timeoutMs <= 130, `download timeout must reserve core subscribe budget: ${cDl?.timeoutMs}`);
+    assert.ok(cSub && cSub.timeoutMs >= 150 && cSub.timeoutMs <= 260, `subscribe timeout must stay within monotonic ceiling: ${cSub?.timeoutMs}`);
+    await constrainedLane.shutdown();
+
+    // When remaining budget is already at/below reserve, downloadBehavior is skipped safely and external isolation stays false.
+    const skipDlConn = new FakeBidi(), skipSend = skipDlConn.send.bind(skipDlConn);
+    skipDlConn.send = async (method, params, timeoutMs) => {
+      if (method === 'session.new') await delay(90);
+      return skipSend(method, params, timeoutMs);
+    };
+    BidiConnection.open = async () => skipDlConn;
+    const skipDlLane = new BidiBrowserLane({ env: { WCU_BROWSER_BIDI_URL: 'ws://127.0.0.1:1234' } });
+    skipDlLane.handshakeTimeouts = { totalMs: 260, sessionNewMs: 200, downloadBehaviorMs: 100, coreSubscribeReserveMs: 200, coreSubscribeMs: 200 };
+    await skipDlLane.ensure();
+    assert.equal(skipDlConn.calls.filter(c => c.method === 'browser.setDownloadBehavior').length, 0);
+    assert.equal(skipDlLane.downloadDirConfigured, false);
+    assert.equal(skipDlConn.calls.filter(c => c.method === 'session.subscribe' && c.params?.events?.includes('network.beforeRequestSent')).length, 1);
+    await skipDlLane.shutdown();
+  } finally { BidiConnection.open = open; }
+});
+await test('delayed download behavior and required subscribe succeed once; unsupported download degrades honestly', async () => {
+  const open = BidiConnection.open;
+  try {
+    // Scaled 1:25 mirror of 6.0 s download config (> old 5 s) + 16.25 s required subscribe (> old 15 s) within 35 s ceiling.
+    const delayed = delayedBidiConnection((msg) => {
+      if (msg.method === 'browser.setDownloadBehavior') return { delayMs: 240, result: {} };
+      if (msg.method === 'session.subscribe' && msg.params?.events?.includes('network.beforeRequestSent')) return { delayMs: 650, result: {} };
+      if (msg.method === 'browsingContext.getTree') return { delayMs: 0, result: { contexts: [] } };
+      return { delayMs: 0, result: {} };
+    });
+    BidiConnection.open = async () => delayed.connection;
+    const lane = new BidiBrowserLane({ env: { WCU_BROWSER_BIDI_URL: 'ws://127.0.0.1:1234' } });
+    lane.handshakeTimeouts = { totalMs: 1400, sessionNewMs: 600, downloadBehaviorMs: 400, coreSubscribeReserveMs: 600, coreSubscribeMs: 800 };
+    try {
+      await lane.ensure();
+      assert.equal(lane.downloadDirConfigured, true);
+      assert.equal((await lane.health()).capabilities.downloadDirIsolation, true);
+      const coreSubs = delayed.socket.sent.filter(m => m.method === 'session.subscribe' && m.params?.events?.includes('network.beforeRequestSent'));
+      assert.equal(coreSubs.length, 1, 'required subscribe must be sent once, never retried');
+      assert.equal(delayed.socket.sent.filter(m => m.method === 'network.addIntercept').length, 1);
+      await lane.shutdown();
+    } finally { delayed.cleanup(); }
+
+    // Explicit protocol error on browser.setDownloadBehavior still degrades immediately on external endpoint.
+    const unsupported = delayedBidiConnection((msg) => {
+      if (msg.method === 'browser.setDownloadBehavior') return { delayMs: 0, error: 'unknown command', message: 'unsupported' };
+      if (msg.method === 'browsingContext.getTree') return { delayMs: 0, result: { contexts: [] } };
+      return { delayMs: 0, result: {} };
+    });
+    BidiConnection.open = async () => unsupported.connection;
+    const extLane = new BidiBrowserLane({ env: { WCU_BROWSER_BIDI_URL: 'ws://127.0.0.1:1234' } });
+    try {
+      const t0 = performance.now();
+      await extLane.ensure();
+      assert.ok(performance.now() - t0 < 1000, 'unsupported download behavior must fail fast');
+      assert.equal(extLane.downloadDirConfigured, false);
+      assert.equal((await extLane.health()).capabilities.downloadDirIsolation, false);
+      await extLane.shutdown();
+    } finally { unsupported.cleanup(); }
+  } finally { BidiConnection.open = open; }
+});
+await test('handshake timeout or exhaustion fails closed, releases session, creates no tabs, permits reconnect and honours cancel', async () => {
+  const open = BidiConnection.open;
+  try {
+    // 1. Unresponsive required subscribe fails once, creates no tab, ends own session, and allows clean reconnect.
+    const hung = delayedBidiConnection((msg) => {
+      if (msg.method === 'session.subscribe' && msg.params?.events?.includes('network.beforeRequestSent')) return null;
+      if (msg.method === 'browsingContext.getTree') return { delayMs: 0, result: { contexts: [] } };
+      return { delayMs: 0, result: {} };
+    });
+    BidiConnection.open = async () => hung.connection;
+    const lane = new BidiBrowserLane({ env: { WCU_BROWSER_BIDI_URL: 'ws://127.0.0.1:1234' } });
+    lane.handshakeTimeouts = { totalMs: 260, sessionNewMs: 100, downloadBehaviorMs: 80, coreSubscribeReserveMs: 100, coreSubscribeMs: 120 };
+    try {
+      await assert.rejects(lane.run('set_value', { elementId: 'new-tab', value: 'https://fixture.test' }), /BROWSER_TIMEOUT: session\.subscribe/);
+      assert.equal(hung.socket.sent.filter(m => m.method === 'session.subscribe' && m.params?.events?.includes('network.beforeRequestSent')).length, 1);
+      assert.equal(hung.socket.sent.filter(m => m.method === 'browsingContext.create').length, 0);
+      assert.equal(hung.socket.sent.filter(m => m.method === 'session.end').length, 1);
+      assert.equal(hung.socket.sent.filter(m => m.method === 'browser.close').length, 0);
+      assert.equal(lane.connection, null);
+      assert.equal(lane.downloadDirConfigured, false);
+    } finally { hung.cleanup(); }
+
+    const recovered = delayedBidiConnection((msg) => msg.method === 'browsingContext.getTree' ? { delayMs: 0, result: { contexts: [] } } : { delayMs: 0, result: {} });
+    BidiConnection.open = async () => recovered.connection;
+    try {
+      await lane.ensure();
+      assert.equal(lane.sessionOwned, true);
+      assert.equal(lane.downloadDirConfigured, true);
+      await lane.shutdown();
+    } finally { recovered.cleanup(); }
+
+    // 2. Total budget exhaustion bounds wait and never opens a tab.
+    const exhausted = delayedBidiConnection((msg) => {
+      if (msg.method === 'session.new') return { delayMs: 90, result: {} };
+      if (msg.method === 'browser.setDownloadBehavior') return null;
+      if (msg.method === 'session.subscribe' && msg.params?.events?.includes('network.beforeRequestSent')) return null;
+      return { delayMs: 0, result: {} };
+    });
+    BidiConnection.open = async () => exhausted.connection;
+    const boundedLane = new BidiBrowserLane({ env: { WCU_BROWSER_BIDI_URL: 'ws://127.0.0.1:1234' } });
+    boundedLane.handshakeTimeouts = { totalMs: 200, sessionNewMs: 120, downloadBehaviorMs: 80, coreSubscribeReserveMs: 80, coreSubscribeMs: 140 };
+    try {
+      const t0 = performance.now();
+      await assert.rejects(boundedLane.run('set_value', { elementId: 'new-tab', value: 'https://fixture.test' }), /BROWSER_TIMEOUT: session\.subscribe/);
+      assert.ok(performance.now() - t0 < 1000, 'bounded handshake must fail near total budget');
+      assert.equal(exhausted.socket.sent.filter(m => m.method === 'browsingContext.create').length, 0);
+      assert.equal(exhausted.socket.sent.filter(m => m.method === 'session.end').length, 1);
+    } finally { exhausted.cleanup(); }
+
+    // 3. Request cancelled during handshake dispatches zero page commands.
+    const cancelConn = delayedBidiConnection((msg) => {
+      if (msg.method === 'session.new') return { delayMs: 80, result: {} };
+      if (msg.method === 'browsingContext.getTree') return { delayMs: 0, result: { contexts: [] } };
+      return { delayMs: 0, result: {} };
+    });
+    BidiConnection.open = async () => cancelConn.connection;
+    const cancelLane = new BidiBrowserLane({ env: { WCU_BROWSER_BIDI_URL: 'ws://127.0.0.1:1234' } });
+    const req = { cancelled: false };
+    try {
+      const pendingRun = cancelLane.run('set_value', { elementId: 'new-tab', value: 'https://fixture.test' }, req);
+      await delay(10);
+      req.cancelled = true;
+      await assert.rejects(pendingRun, /COMPUTER_USE_CANCELLED/);
+      assert.equal(cancelConn.socket.sent.filter(m => m.method === 'browsingContext.create').length, 0);
+      await cancelLane.shutdown();
+    } finally { cancelConn.cleanup(); }
   } finally { BidiConnection.open = open; }
 });
 await test('invalid browser context is diagnosed instead of issuing page commands', async () => {
@@ -513,13 +700,80 @@ else {
   if (!executable) console.log('SKIP live Gecko: no registered Firefox-family executable found');
   else {
     const root = process.env.WCU_TEST_OUTPUT || path.join(os.tmpdir(), 'wcu-bidi-live'); mkdirSync(root, { recursive: true });
+    const createLiveDiag = () => {
+      const startedAt = performance.now();
+      let phase = 'init';
+      const inFlight = new Map();
+      const recent = [];
+      const expectedTimeoutMs = (method, params) => {
+        if (method === 'session.new') return BIDI_HANDSHAKE_TIMEOUTS.sessionNewMs;
+        if (method === 'browser.setDownloadBehavior') return BIDI_HANDSHAKE_TIMEOUTS.downloadBehaviorMs;
+        if (method === 'session.subscribe' && params?.events?.includes('network.beforeRequestSent')) return BIDI_HANDSHAKE_TIMEOUTS.coreSubscribeMs;
+        if (method === 'session.subscribe' && params?.events?.includes('browsingContext.downloadWillBegin')) return 5000;
+        if (method === 'session.end' || method === 'browser.close') return 3000;
+        return 15000;
+      };
+      const record = entry => { recent.push(entry); if (recent.length > 24) recent.shift(); };
+      return {
+        setPhase(name) { phase = name; },
+        trace(scope) {
+          return (kind, data) => {
+            const elapsedMs = Math.round(performance.now() - startedAt);
+            if (kind === 'send' && data?.id != null) {
+              inFlight.set(`${scope}:${data.id}`, {
+                scope, method: String(data.method || ''), sentAt: elapsedMs,
+                timeoutMs: expectedTimeoutMs(data.method, data.params),
+              });
+            } else if (kind === 'receive' && data?.id != null) {
+              const key = `${scope}:${data.id}`;
+              const req = inFlight.get(key);
+              if (req) {
+                inFlight.delete(key);
+                const durationMs = elapsedMs - req.sentAt;
+                record({
+                  scope, method: req.method, durationMs, timeoutMs: req.timeoutMs,
+                  status: data.type === 'error' ? 'error' : 'ok',
+                  ...(data.error ? { errorType: String(data.error) } : {}),
+                  lateReply: durationMs > req.timeoutMs,
+                });
+              } else {
+                record({ scope, method: 'unknown', elapsedMs, status: data.type === 'error' ? 'error' : 'ok', lateReply: true });
+              }
+            }
+          };
+        },
+        reportFailure(scope, error) {
+          const elapsedMs = Math.round(performance.now() - startedAt);
+          const pending = [...inFlight.values()].map(r => ({
+            scope: r.scope, method: r.method, waitingMs: elapsedMs - r.sentAt, timeoutMs: r.timeoutMs,
+          }));
+          const summary = {
+            scope,
+            phase,
+            elapsedMs,
+            errorCode: /^(BROWSER_[A-Z_]+|COMPUTER_USE_[A-Z_]+):/.exec(String(error?.message || ''))?.[1] ?? 'ERROR',
+            timedOutMethod: /BROWSER_TIMEOUT:\s*([^;\s]+)/.exec(String(error?.message || ''))?.[1] ?? null,
+            pending,
+            recentRpcs: recent.slice(-12),
+          };
+          console.error('LIVE_BIDI_FAILURE_DIAG ' + JSON.stringify(summary));
+        },
+      };
+    };
+    const coreDiag = createLiveDiag();
+    const laneDiagTrace = coreDiag.trace('lane');
     // Show the browser window stays on (HEADLESS 0): the started Firefox must
     // still run headless instead of failing every call.
     const lane = new BidiBrowserLane({ executable, env: { ...process.env, WCU_BROWSER_HEADLESS: '0', WCU_BROWSER_PROFILE: root },
-      trace: process.env.WCU_BIDI_TRACE ? (kind, data) => console.log(JSON.stringify({ kind, data })) : undefined });
+      trace: (kind, data) => {
+        if (process.env.WCU_BIDI_TRACE) console.log(JSON.stringify({ kind, data }));
+        laneDiagTrace(kind, data);
+      } });
     try {
+      coreDiag.setPhase('core.newTab');
       const html = '<meta charset="utf-8"><title>BiDi Fixture</title><h1>测试标题</h1><label>关键词<input></label><button onclick="document.querySelector(\'p\').textContent=\'已点击\'">提交</button><p>未点击</p><label>记住<input type="checkbox"></label><select aria-label="城市"><option value="bj">北京</option><option value="sh">上海</option></select><div contenteditable="true" aria-label="编辑器">原文</div><button onclick="alert(\'你好\')">弹窗</button><ul><li><a href="#one">链接一</a></li><li>纯文字</li></ul><div style="height:2000px"></div>';
       const r = await lane.run('set_value', { elementId: 'new-tab', value: 'data:text/html;charset=utf-8,' + encodeURIComponent(html) });
+      coreDiag.setPhase('core.actions');
       const tab = r.meta.opened.id, element = async query => (await lane.run('find', { browserTab: tab, query })).meta.results[0].id;
       assert.match(r.text, /heading "测试标题"/); assert.match(tab, /^t[0-9a-f]{16}$/);
       assert.match(r.text, /list ""/); assert.match(r.text, /link "链接一"/); assert.match(r.text, /listitem "纯文字"/);
@@ -544,22 +798,34 @@ else {
       await assert.rejects(lane.run('click', { elementId: field }), /STALE/);
       await lane.run('close_window', { browserTab: second.meta.opened.id });
       await lane.run('close_window', { browserTab: tab }); console.log('PASS live Gecko core lane workflow');
+    } catch (error) {
+      coreDiag.reportFailure('core', error);
+      throw error;
     } finally { await lane.shutdown(); }
     // Emulate a caller-provided endpoint using another test-owned browser.
     // The lane must leave this browser alive and release only its own session.
+    const extDiag = createLiveDiag();
+    extDiag.setPhase('external.launchGecko');
     const owned = await launchGecko({ executable: executable.path, root, headless: true });
-    const external = new BidiBrowserLane({ env: { WCU_BROWSER_BIDI_URL: owned.endpoint } });
-    const competing = new BidiBrowserLane({ env: { WCU_BROWSER_BIDI_URL: owned.endpoint } });
+    const external = new BidiBrowserLane({ env: { WCU_BROWSER_BIDI_URL: owned.endpoint }, trace: extDiag.trace('external') });
+    const competing = new BidiBrowserLane({ env: { WCU_BROWSER_BIDI_URL: owned.endpoint }, trace: extDiag.trace('competing') });
     let verify, client;
     try {
+      extDiag.setPhase('external.annotateWindows');
       const listing = await external.annotateWindows({ windows: [] });
       assert.equal(listing.browserLane.browsers[0].source, 'configured'); assert.equal(external.owned, undefined);
+      extDiag.setPhase('external.newTab');
       const opened = await external.run('set_value', { elementId: 'new-tab', value: 'data:text/html,<h1>External fixture</h1>' });
+      extDiag.setPhase('competing.busy');
       await assert.rejects(competing.ensure(), /Maximum number of active sessions/);
+      extDiag.setPhase('external.tree');
       assert.match((await external.run('tree', { browserTab: opened.meta.opened.id })).text, /External fixture/);
+      extDiag.setPhase('external.shutdown');
       await external.shutdown(); assert.equal(owned.exited, false);
+      extDiag.setPhase('competing.ensure');
       await competing.ensure();
       assert.ok([...competing.tabs.values()].some(t => /External%20fixture|External fixture/.test(t.url)));
+      extDiag.setPhase('competing.shutdown');
       await competing.shutdown(); assert.equal(owned.exited, false);
       const liveHttp = http.createServer((req, res) => {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -568,6 +834,7 @@ else {
       await new Promise(resolve => liveHttp.listen(0, '127.0.0.1', resolve));
       const liveOrigin = `http://127.0.0.1:${liveHttp.address().port}`;
       try {
+        extDiag.setPhase('mcpClient');
         client = new McpTestClient(process.execPath, [path.join(import.meta.dirname, '../mcp/server.mjs')], {
           env: { ...process.env, WCU_BROWSER_BIDI_URL: owned.endpoint, WCU_INDICATOR: '0', WCU_TEST_NO_TAKEOVER: '1', WCU_ALLOW_LOCALHOST_TEST: '1' },
         });
@@ -590,10 +857,14 @@ else {
       } finally {
         await new Promise(resolve => liveHttp.close(resolve));
       }
+      extDiag.setPhase('verify.close');
       verify = await BidiConnection.open(owned.endpoint);
       await verify.send('session.new', { capabilities: {} });
       assert.ok((await verify.send('browsingContext.getTree')).contexts.length >= 2);
       await verify.send('browser.close'); console.log('PASS configured BiDi endpoint: existing tabs, busy-session isolation, browser survives shutdown and reconnect; real MCP read/write/screenshot and graceful exit');
+    } catch (error) {
+      extDiag.reportFailure('external', error);
+      throw error;
     } finally { if (client?.child.exitCode === null) client.close(); await external.shutdown(); await competing.shutdown(); verify?.close(); await owned.stop(); }
   }
 }
