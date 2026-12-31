@@ -1625,21 +1625,25 @@ async function hostKeptProfile(configFile) {
   // The first client can disappear between publication and its first lease.
   // Watch only vacant hosts. A slow starter holds the profile lock until it
   // has joined, and a reconnect invalidates a pending shutdown under the lock.
-  let vacantTimer;
+  let vacantTimer, retiring = false;
   function watchVacancy() {
-    if (!settledReady || closing || clients.size) return;
+    if (!settledReady || closing || retiring || clients.size) return;
+    clearTimeout(vacantTimer);
     const timer = vacantTimer = setTimeout(async () => {
-      const vacant = () => !closing && !clients.size && vacantTimer === timer;
+      const vacant = () => !closing && !retiring && !clients.size && vacantTimer === timer;
+      const hasLease = () => otherClients({ kept: profile, url: pipeUrl }).length > 0;
       if (!vacant()) return;
+      if (hasLease()) return watchVacancy();
       await profileLock(profile, async () => {
-        if (!vacant() || otherClients({ kept: profile, url: pipeUrl }).length) return;
+        if (!vacant() || hasLease()) return;
         // Close only our child, never a PID read from disk. Keep the lock until
         // the browser has flushed its profile or exhausted the shutdown budget.
-        explicitClose = true;
+        retiring = true;
+        pipeServer.close();
         sendUpstream({ id: ++nextUpId, method: 'Browser.close', params: {} });
-        shutdownHost();
         const waitForExit = ms => Promise.race([processEnd.promise, new Promise(resolve => setTimeout(resolve, ms).unref())]);
         if (!(await waitForExit(SHUTDOWN_CLOSE_MS))) {
+          cdpPipe.close();
           try { child.kill(); } catch { }
           await waitForExit(1000);
         }
@@ -1724,6 +1728,9 @@ async function hostKeptProfile(configFile) {
   });
 
   cdpPipe.onclose = () => {
+    // During orphan cleanup the child exit handler removes the endpoint after
+    // the profile has been flushed, even if the pipe closes first.
+    if (retiring) return;
     // Upstream Chromium pipe closed: drop downstream MCP clients immediately so
     // they observe disconnect instead of hanging on timeouts (#145). Ordinary
     // client disconnects only run cleanupClient() and never close cdpPipe.
@@ -1741,7 +1748,7 @@ async function hostKeptProfile(configFile) {
     let head = Buffer.alloc(0);
     let client = null;
     const onHandshakeData = chunk => {
-      if (closing) { socket.destroy(); return; }
+      if (closing || retiring) { socket.destroy(); return; }
       head = Buffer.concat([head, chunk]);
       const end = head.indexOf('\r\n\r\n');
       if (end < 0) {
