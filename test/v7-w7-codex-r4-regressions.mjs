@@ -1626,7 +1626,9 @@ if (runPart('6')) {
     // with honest observation + read-only recoveryHint.
     const tabKey = await openTab(mcp, `${origin}/form`);
     const cases = [
-      { query: 'Instant', match: 'report-instant.txt', expected: true, expectOutcome: 'confirmed', expectSeen: 'report-instant.txt' },
+      // On a cold profile Chromium can emit the first download event more
+      // than three seconds after the server has finished its response.
+      { query: 'Instant', timeoutMs: 5000, match: 'report-instant.txt', expected: true, expectOutcome: 'confirmed', expectSeen: 'report-instant.txt' },
       { query: 'InstantTwo', match: 'report-instant2.txt', expected: true, expectOutcome: 'confirmed', expectSeen: 'report-instant2.txt' },
       { query: 'Delayed', match: 'report-slow.txt', expected: true, expectOutcome: 'confirmed', expectSeen: 'report-slow.txt' },
       { query: 'TimerOnly', match: 'report-timer.txt', expected: false, expectOutcome: 'unconfirmed', expectReason: 'download_attribution_ambiguous', expectSeen: 'report-timer.txt' },
@@ -1639,7 +1641,7 @@ if (runPart('6')) {
       const res = await mcp.call('windows_computer_use_click', {
         browserTab: tabKey,
         elementId: btnId,
-        expectEffect: { kind: 'download_start', match: tc.match, timeoutMs: 1600 },
+        expectEffect: { kind: 'download_start', match: tc.match, timeoutMs: tc.timeoutMs ?? 1600 },
       });
       assert.equal(res.isError, undefined, `download_start ${tc.query} errored: ${combinedResponseText(res)}`);
       const payload = parsePrimary(res);
@@ -1671,6 +1673,7 @@ if (runPart('6')) {
           'A tab read must still report the earlier transfer');
         timerResponse.end('/report-timer.txt');
       } else {
+        assert.deepEqual(dlEvents.slice(priorRequests), ['/' + tc.expectSeen], 'Exactly one request per download click');
         if (tc.query === 'Other') assert.ok(!seenNames.includes('report-timer.txt'));
         assert.ok(seenNames.includes(tc.expectSeen), `download_start ${tc.query} expected ${tc.expectSeen} in downloads, got ${JSON.stringify(seenNames)}`);
       }

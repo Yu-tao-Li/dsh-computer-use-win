@@ -9173,14 +9173,11 @@ export async function consumeHandoffFocusRequest({
     ? String(payload.browserId ?? target?.browserId).trim()
     : null;
 
-  const writeFocusAck = result => {
+  const writeFocusAck = async result => {
     // Concurrency ordering guard: never let a slower older focus request overwrite a newer ack.
     if (latestFocusByDir.get(dirKey) !== ticket) return;
     try {
       const ackFile = path.join(controlDir, 'handoff-focus-result.json');
-      try {
-        if (lstatSync(ackFile).isSymbolicLink()) return;
-      } catch {}
       const tmpFile = path.join(controlDir, `.handoff-focus-result-${process.pid}-${randomBytes(4).toString('hex')}.tmp`);
       const ackPayload = {
         requestId,
@@ -9198,8 +9195,23 @@ export async function consumeHandoffFocusRequest({
         reason: result.reason ?? null,
         at: typeof now === 'function' ? now() : Date.now(),
       };
-      writeFileSync(tmpFile, JSON.stringify(ackPayload), 'utf8');
-      renameSync(tmpFile, ackFile);
+      writeFileSync(tmpFile, JSON.stringify(ackPayload), { encoding: 'utf8', flag: 'wx' });
+      // Windows can refuse replacement while a caller is reading the previous
+      // acknowledgement. Retry only publication, never the focus operation.
+      for (const wait of [0, 15, 30, 60, 120]) {
+        if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+        if (latestFocusByDir.get(dirKey) !== ticket) break;
+        try {
+          if (lstatSync(ackFile).isSymbolicLink()) break;
+        } catch (err) { if (err?.code !== 'ENOENT') break; }
+        try {
+          renameSync(tmpFile, ackFile);
+          return;
+        } catch (err) {
+          if (process.platform !== 'win32' || !['EBUSY', 'EPERM'].includes(err?.code)) break;
+        }
+      }
+      try { unlinkSync(tmpFile); } catch {}
     } catch {}
   };
 
@@ -9219,7 +9231,7 @@ export async function consumeHandoffFocusRequest({
       method: null,
       reason: 'expired',
     };
-    writeFocusAck(expiredOut);
+    await writeFocusAck(expiredOut);
     return expiredOut;
   }
 
@@ -9242,7 +9254,7 @@ export async function consumeHandoffFocusRequest({
           method: null,
           reason: 'handoff_mismatch',
         };
-        writeFocusAck(out);
+        await writeFocusAck(out);
         return out;
       }
     }
@@ -9263,7 +9275,7 @@ export async function consumeHandoffFocusRequest({
           method: null,
           reason: 'session_mismatch',
         };
-        writeFocusAck(out);
+        await writeFocusAck(out);
         return out;
       }
     }
@@ -9325,7 +9337,7 @@ export async function consumeHandoffFocusRequest({
         method: focusRes?.method ?? null,
         reason: focusRes?.reason ?? null,
       };
-      writeFocusAck(out);
+      await writeFocusAck(out);
       return out;
     } catch (error) {
       const out = {
@@ -9341,7 +9353,7 @@ export async function consumeHandoffFocusRequest({
         reason: 'focus_exception',
         error: error?.message ?? String(error),
       };
-      writeFocusAck(out);
+      await writeFocusAck(out);
       return out;
     }
   }
@@ -9394,7 +9406,7 @@ export async function consumeHandoffFocusRequest({
         method: 'activate_window',
         reason,
       };
-      writeFocusAck(out);
+      await writeFocusAck(out);
       return out;
     } catch (error) {
       const out = {
@@ -9410,7 +9422,7 @@ export async function consumeHandoffFocusRequest({
         reason: 'focus_exception',
         error: error?.message ?? String(error),
       };
-      writeFocusAck(out);
+      await writeFocusAck(out);
       return out;
     }
   }
@@ -9425,7 +9437,7 @@ export async function consumeHandoffFocusRequest({
     method: null,
     reason: 'no_target',
   };
-  writeFocusAck(noopOut);
+  await writeFocusAck(noopOut);
   return noopOut;
 }
 
