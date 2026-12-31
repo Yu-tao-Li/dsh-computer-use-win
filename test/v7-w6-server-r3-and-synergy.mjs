@@ -4,7 +4,7 @@
 // Wave 6 schema wiring, and 26/12/1 tool-count invariants.
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -688,6 +688,24 @@ try {
     assert.equal(finalAck.focused, true);
     assert.equal(finalAck.ok, true);
 
+    // An open reader can prevent Windows from replacing the previous ack.
+    // Release it after the first publication attempt. Never repeat the action.
+    if (process.platform === 'win32') {
+      const reader = await open(ackFile, 'r');
+      let focused = 0, pending;
+      try {
+        await writeFile(focusFile, JSON.stringify({ requestId: 'focus-reader', target: { nativeWindowHandle: 803 } }));
+        pending = consumeHandoffFocusRequest({
+          controlDir: focusDir,
+          activateDesktopWindow: async () => { focused++; return { ok: true, activated: true }; },
+        });
+        await new Promise(resolve => setImmediate(resolve));
+      } finally { await reader.close(); }
+      assert.equal((await pending).focused, true);
+      assert.equal(focused, 1);
+      assert.equal(JSON.parse(await readFile(ackFile, 'utf8')).requestId, 'focus-reader');
+      assert.equal((await readdir(focusDir)).some(name => name.startsWith('.handoff-focus-result-')), false);
+    }
     results.r303R308G42AndRace = 'passed';
   }
 
