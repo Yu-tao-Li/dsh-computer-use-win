@@ -1094,7 +1094,7 @@ globalThis.dshDebugPolicy = (() => {
     return group[key];
   }
   // The browser can detach its debugger before the extension gets a chance
-  // to remove the cursor or restore the favicon. Keep both tied to a live lease.
+  // to clear the in-page indicator. Keep it tied to a live lease.
   function updateWorkIndicator(status, point, meta) {
     if (window !== window.top) return;
     globalThis.__dshStatus?.(status, point, meta);

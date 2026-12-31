@@ -6,7 +6,7 @@
 //      OOPIF, late-visible Target.targetInfoChanged OOPIF, attached & unattached child OOPIF, restricted
 //      frame blocking, stack-trace stripping).
 //   4. [R1 P2-5a] Cross-session DSH.indicator style/overlay refresh across session detach/re-attach
-//      AND via warm 1-RTT Runtime.callFunctionOn (verifying live Shadow DOM CSS vars, SVG fill, tag, favicon).
+//      AND via warm 1-RTT Runtime.callFunctionOn (verifying live Shadow DOM CSS vars, SVG fill, tag, and zero favicon mutation).
 //   5. [I4-R5] Extension Popup honest reconnect diagnostics (preserving real hostDiag failure reasons
 //      across en/zh locales instead of clobbering with generic fallback, plus ARIA live region & busy state).
 import assert from 'node:assert/strict';
@@ -745,7 +745,7 @@ async function bootSwHarness({ initialTabs } = {}) {
 // ============================================================================
 {
   // Build a persistent isolated-world DOM sandbox that executes real INDICATOR_SCRIPT & updateWorkIndicator
-  function createPersistentIndicatorWorld() {
+  function createPersistentIndicatorWorld({ withFavicon = true } = {}) {
     const styleProps = new Map();
     const makeNode = tag => {
       const attrs = new Map();
@@ -807,18 +807,20 @@ async function bootSwHarness({ initialTabs } = {}) {
       return node;
     };
 
-    const faviconLink = makeNode('link');
-    faviconLink.rel = 'icon';
-    faviconLink.setAttribute('href', '/original-favicon.ico');
     const head = makeNode('head');
-    head.append(faviconLink);
+    const faviconLink = withFavicon ? makeNode('link') : null;
+    if (faviconLink) {
+      faviconLink.rel = 'icon';
+      faviconLink.setAttribute('href', '/original-favicon.ico');
+      head.append(faviconLink);
+    }
     const docEl = makeNode('html');
     const document = {
       head,
       documentElement: docEl,
       createElement: tag => makeNode(tag),
       createElementNS: (_ns, tag) => makeNode(tag),
-      querySelectorAll: sel => (sel === 'link[rel~="icon"]' ? [faviconLink] : []),
+      querySelectorAll: sel => (sel === 'link[rel~="icon"]' && faviconLink ? [faviconLink] : []),
       addEventListener: () => {},
       removeEventListener: () => {},
     };
@@ -862,6 +864,7 @@ async function bootSwHarness({ initialTabs } = {}) {
 
     return {
       world,
+      head,
       styleProps,
       faviconLink,
       inspectDom: () => {
@@ -875,7 +878,8 @@ async function bootSwHarness({ initialTabs } = {}) {
           cssRgb: styleProps.get('--dsh-accent-rgb'),
           tagText: tagEl?.textContent || '',
           arrowFill: pathEl?.getAttribute('fill') || '',
-          faviconHref: faviconLink.getAttribute('href') || '',
+          faviconHref: faviconLink?.getAttribute('href') || '',
+          headChildCount: head.children.length,
         };
       },
       runEval: expr => {
@@ -916,7 +920,8 @@ async function bootSwHarness({ initialTabs } = {}) {
   assert.equal(domA.cssAccent, idA.accentColor);
   assert.equal(domA.tagText, idA.sessionTag);
   assert.equal(domA.arrowFill, idA.accentColor);
-  assert.ok(domA.faviconHref.includes(encodeURIComponent(idA.accentColor)));
+  assert.equal(domA.faviconHref, '/original-favicon.ico', 'Indicator must never overwrite page favicon');
+  assert.equal(domA.headChildCount, 1, 'Indicator must never append extra head link elements');
 
   // Session A returns & detaches (isolated world stays alive in same page document, just like Chromium!)
   await h.rpc('DSH.returnTaskTabs', { taskId: 't-ind-a' }, undefined, 'sess-alpha-color');
@@ -935,7 +940,8 @@ async function bootSwHarness({ initialTabs } = {}) {
   assert.equal(domB.cssAccent, idB.accentColor, 'Shadow DOM --dsh-accent CSS var must refresh to Session B');
   assert.equal(domB.tagText, idB.sessionTag, 'Session badge text must refresh to Session B');
   assert.equal(domB.arrowFill, idB.accentColor, 'Cursor SVG fill must refresh to Session B');
-  assert.ok(domB.faviconHref.includes(encodeURIComponent(idB.accentColor)), 'Favicon badge URI must refresh to Session B');
+  assert.equal(domB.faviconHref, '/original-favicon.ico', 'Cross-session refresh must leave page favicon untouched');
+  assert.equal(domB.headChildCount, 1, 'Cross-session refresh must never append extra head link elements');
 
   // 4b: Warm Runtime.callFunctionOn-only cross-session style refresh (ZERO Runtime.evaluate RTTs!)
   const policy = h.ctx.dshDebugPolicy;
@@ -994,7 +1000,18 @@ async function bootSwHarness({ initialTabs } = {}) {
   assert.equal(domWarmC.cssAccent, '#16a34a');
   assert.equal(domWarmC.tagText, 'DSH · #9999');
   assert.equal(domWarmC.arrowFill, '#16a34a');
-  assert.ok(domWarmC.faviconHref.includes(encodeURIComponent('#16a34a')));
+  assert.equal(domWarmC.faviconHref, '/original-favicon.ico', 'Warm 1-RTT refresh must leave page favicon untouched');
+  assert.equal(domWarmC.headChildCount, 1, 'Warm 1-RTT refresh must never append extra head link elements');
+
+  // 4c: Page with NO favicon link keeps head.children empty across working/meta/capture/idle
+  const isoNoIcon = createPersistentIndicatorWorld({ withFavicon: false });
+  isoNoIcon.runEval(h.ctx.dshPageOperations.INDICATOR_SCRIPT);
+  isoNoIcon.runEval("globalThis.__dshStatus('working', { x: 20, y: 30, click: true }, { accentColor: '#0891b2', sessionTag: 'DSH · #0001' })");
+  assert.equal(isoNoIcon.inspectDom().headChildCount, 0, 'Working on a no-favicon page must not inject a <link>');
+  isoNoIcon.runEval("globalThis.__dshStatus('capture')");
+  isoNoIcon.runEval("globalThis.__dshStatus('captured')");
+  isoNoIcon.runEval("globalThis.__dshStatus('idle')");
+  assert.equal(isoNoIcon.inspectDom().headChildCount, 0, 'Idle on a no-favicon page must leave <head> untouched');
 
   // Clean up timers from lease
   await policy.command('DSH.indicator', { frameId: 'frame-101', status: 'idle', point: null }, warmSend, null, () => 1, { worldCache: worldCacheApi });
