@@ -505,6 +505,38 @@ try {
     assert.equal(existsSync(path.join(profile, 'dsh-host-meta.json')), false);
   }
 
+  // The owner dies before it registers a lease. The ready host must still
+  // request a graceful close, without a second client or an external watcher.
+  {
+    const fake = `
+      const { writeFileSync } = require('node:fs');
+      const { Socket } = require('node:net');
+      writeFileSync(process.argv[1], String(process.pid));
+      const input = new Socket({ fd: 3, readable: true, writable: false });
+      const output = new Socket({ fd: 4, readable: false, writable: true });
+      let pending = '';
+      input.on('data', chunk => {
+        const parts = (pending + chunk.toString()).split('\\0');
+        pending = parts.pop();
+        for (const raw of parts) {
+          const { id, method } = JSON.parse(raw);
+          const close = method === 'Browser.close';
+          if (close) writeFileSync(process.argv[1] + '.closed', method);
+          output.write(JSON.stringify({ id, result: {} }) + '\\0', () => { if (close) process.exit(0); });
+        }
+      });
+      input.on('end', () => process.exit(1));
+    `;
+    const { profile, code, ready, childPid } = await runHostFixture(fake, { executableKey: 'custom', executableName: 'fixture' });
+    assert.equal(ready.ok, true);
+    assert.equal(ready.chromePid, childPid);
+    assert.equal(code, 0, 'unclaimed host should exit without a forced kill');
+    assert.equal(await readFile(path.join(profile, 'fake-child.pid.closed'), 'utf8'), 'Browser.close');
+    assert.equal(isPidAlive(childPid), false);
+    assert.equal(existsSync(path.join(profile, 'DevToolsActivePort')), false);
+    assert.equal(existsSync(path.join(profile, 'dsh-host-meta.json')), false);
+  }
+
   // Issue #293 kept-profile startup diagnostics: EOF-before-exit race, immediate exit 0,
   // pipe-closed without exit, siteGuard failure after handshake, close-before-publish during guard, and post-ready connect sanitization.
   {
