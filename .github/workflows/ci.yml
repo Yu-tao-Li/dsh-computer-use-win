@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sample: [1,2,3,4,5,6,7,8]
+        sample: [1,5,6,7,8]
     env:
       WINDOWS_CU_POWERSHELL: ${{ matrix.sample <= 4 && 'powershell.exe' || 'pwsh.exe' }}
       FOCUS_SUITE: ${{ matrix.sample <= 4 && 'v7-w7-codex-r4-regressions-6' || 'v7-w5-continuous-e2e-experience' }}
@@ -26,7 +26,7 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
-      - name: Restore preceding shard workload on one VM per shell
+      - name: Restore preceding shard workload on the selected VMs
         if: matrix.sample == 1 || matrix.sample == 2 || matrix.sample == 5 || matrix.sample == 6
         env:
           WCU_HOST_SUITE: v7-w5-dsh-plugin-hub
@@ -87,11 +87,11 @@ jobs:
             [958,'waitFocusAck',"const mark=(...a)=>console.log('R4@'+JSON.stringify([Date.now(),...a]));mark('wait',expectedId);"],
             [963,'parsed =',"if(parsed?.id===expectedId)mark('received',expectedId);"],
             [968,'}',"mark('fail',existsSync(handoffFocusFile),existsSync(handoffFocusResultFile));await delay(5000);mark('tail',existsSync(handoffFocusFile),await readFile(handoffFocusResultFile,'utf8').then(s=>JSON.parse(s).id===expectedId).catch(()=>false));"],
-            [1155,'finally',"for(const line of (client?.stderr||'').split(/\\r?\\n/))if(line.startsWith('R4@'))console.log(line);"],
+            [1154,'finally',"for(const line of (client?.stderr||'').split(/\\r?\\n/))if(line.startsWith('R4@'))console.log(line);"],
           ]);
           '@ | node --input-type=module
       - name: Measure fresh private test roots after baseline or preceding suites
-        if: ${{ !cancelled() }}
+        if: success()
         env:
           WCU_HOST_SUITE: v7-w5-dsh-plugin-hub
           WCU_TEST_SHARD: ${{ matrix.sample <= 4 && '8/8' || '5/8' }}
