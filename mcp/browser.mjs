@@ -1275,6 +1275,173 @@ const SHARED_HISTORY_FILE = '.wcu-signin-shared-history.json';
 const NO_COMPAT_RELAUNCH = '--edge-skip-compat-layer-relaunch';
 export { browserEnv };
 
+const STARTUP_STAGES = new Set(['devtools', 'host']);
+const STARTUP_PHASES = new Set(['launch', 'Browser.getVersion', 'Target.setAutoAttach', 'connect', 'ready']);
+const STARTUP_REASONS = new Set(['exit', 'signal', 'spawn_error', 'pipe_closed', 'timeout', 'cdp_error']);
+const EDGE_EARLY_PHASES = new Set(['launch', 'Browser.getVersion', 'connect']);
+const SAFE_SHORT_TOKEN_RE = /^[A-Za-z0-9_+-]{1,32}$/;
+
+function sanitizeStartupCode(value) {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return SAFE_SHORT_TOKEN_RE.test(trimmed) ? trimmed : undefined;
+}
+
+export function classifyChromiumConnectError(error, { pipeClosed = false } = {}) {
+  const msg = String(error?.message || '');
+  if (/^BROWSER_TIMEOUT:/.test(msg) || /^timed out connecting to /i.test(msg)) return 'timeout';
+  if (
+    pipeClosed
+    || /^BROWSER_DISCONNECTED:/.test(msg)
+    || / closed before the WebSocket upgrade$/.test(msg)
+    || /^could not connect to /i.test(msg)
+    || / refused the WebSocket upgrade /.test(msg)
+  ) {
+    return 'pipe_closed';
+  }
+  return 'cdp_error';
+}
+
+function sanitizeStartupFacts(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const explicitStage = STARTUP_STAGES.has(raw.stage) ? raw.stage : undefined;
+  const out = { stage: explicitStage ?? 'devtools' };
+  if (explicitStage) out.explicitStage = explicitStage;
+  if (STARTUP_PHASES.has(raw.phase)) out.phase = raw.phase;
+  if (STARTUP_REASONS.has(raw.reason)) out.reason = raw.reason;
+  const exitCode = Number.isInteger(raw.exitCode) ? raw.exitCode : undefined;
+  const signal = sanitizeStartupCode(raw.signal);
+  const processError = sanitizeStartupCode(raw.processError);
+  const hasRawSignal = raw.signal != null && String(raw.signal).trim() !== '';
+  const hasRawProcessError = raw.processError != null && String(raw.processError).trim() !== '';
+  const contradictoryExit = out.reason === 'exit' && (hasRawSignal || hasRawProcessError);
+  if (out.reason === 'exit') {
+    if (exitCode !== undefined) out.exitCode = exitCode;
+  } else if (out.reason === 'signal') {
+    if (signal) out.signal = signal;
+  } else if (out.reason === 'spawn_error') {
+    if (processError) out.processError = processError;
+  } else if (!out.reason) {
+    if (processError) out.processError = processError;
+    else if (exitCode !== undefined) out.exitCode = exitCode;
+    else if (signal) out.signal = signal;
+  }
+  if (typeof raw.handshakeSucceeded === 'boolean' && !contradictoryExit) out.handshakeSucceeded = raw.handshakeSucceeded;
+  if (Number.isFinite(raw.timeoutSec) && raw.timeoutSec > 0 && raw.timeoutSec <= 3600) {
+    out.timeoutSec = Math.round(raw.timeoutSec * 10) / 10;
+  }
+  return out;
+}
+
+function safeStartupAppName(appKey, appName) {
+  if (appKey === 'edge') return 'Microsoft Edge';
+  if (appKey === 'chrome') return 'Google Chrome';
+  const raw = typeof appName === 'string' ? appName.trim() : '';
+  if (!raw || /[\\/:]/.test(raw)) return 'Browser';
+  const cleaned = raw.replace(/[^A-Za-z0-9 ._+-]/g, '').trim().slice(0, 32);
+  return cleaned || 'Browser';
+}
+
+export function formatChromiumStartupFailure({
+  appKey = null,
+  appName = 'Browser',
+  platform = process.platform,
+  inWsl = false,
+  serverElevated,
+  startup,
+} = {}) {
+  const facts = sanitizeStartupFacts(startup) ?? { stage: 'devtools' };
+  const name = safeStartupAppName(appKey, appName);
+  const elevated = typeof serverElevated === 'boolean' ? serverElevated : undefined;
+  let detail;
+  if (facts.stage === 'host') {
+    if (facts.processError || facts.reason === 'spawn_error') {
+      detail = `${name} kept-profile host failed to start (${facts.processError || 'spawn_error'})`;
+    } else if (facts.exitCode !== undefined) {
+      detail = `${name} kept-profile host exited during startup (code ${facts.exitCode})`;
+    } else if (facts.signal) {
+      detail = `${name} kept-profile host ended during startup (${facts.signal})`;
+    } else if (facts.reason === 'timeout') {
+      detail = `${name} kept-profile host did not report ready${facts.timeoutSec ? ` within ${facts.timeoutSec} s` : ''}`;
+    } else {
+      detail = `${name} kept-profile host failed during startup`;
+    }
+  } else {
+    if (facts.processError || facts.reason === 'spawn_error') {
+      detail = `${name} failed to start (${facts.processError || 'spawn_error'})`;
+    } else if (facts.exitCode !== undefined) {
+      detail = facts.phase === 'Target.setAutoAttach'
+        ? `${name} exited during site guard setup (Target.setAutoAttach, code ${facts.exitCode})`
+        : `${name} exited during startup (code ${facts.exitCode})`;
+    } else if (facts.signal) {
+      detail = facts.phase === 'Target.setAutoAttach'
+        ? `${name} ended during site guard setup (Target.setAutoAttach, ${facts.signal})`
+        : `${name} ended during startup (${facts.signal})`;
+    } else if (facts.phase === 'Target.setAutoAttach') {
+      if (facts.reason === 'timeout') detail = `${name} timed out configuring kept-profile site guard (Target.setAutoAttach)`;
+      else if (facts.reason === 'cdp_error') detail = `${name} rejected kept-profile site guard (Target.setAutoAttach)`;
+      else if (facts.reason === 'pipe_closed') detail = `${name} closed its DevTools pipe during site guard setup (Target.setAutoAttach)`;
+      else detail = `${name} failed during site guard setup (Target.setAutoAttach)`;
+    } else if (facts.reason === 'timeout') {
+      detail = `${name} did not answer DevTools startup handshake${facts.phase ? ` (${facts.phase})` : ''}${facts.timeoutSec ? ` within ${facts.timeoutSec} s` : ''}`;
+    } else if (facts.reason === 'cdp_error') {
+      detail = `${name} rejected DevTools startup handshake${facts.phase ? ` (${facts.phase})` : ''}`;
+    } else if (facts.reason === 'pipe_closed') {
+      detail = `${name} closed its DevTools pipe during startup${facts.phase ? ` (${facts.phase})` : ''}`;
+    } else {
+      detail = `${name} could not connect its DevTools pipe during startup`;
+    }
+    const edgeEarlyExitZero = (
+      platform === 'win32'
+      && !inWsl
+      && appKey === 'edge'
+      && facts.explicitStage === 'devtools'
+      && facts.reason === 'exit'
+      && facts.handshakeSucceeded === false
+      && EDGE_EARLY_PHASES.has(facts.phase)
+      && facts.exitCode === 0
+      && !facts.signal
+      && !facts.processError
+    );
+    if (edgeEarlyExitZero) {
+      if (elevated === true) {
+        detail += '; this MCP server is running elevated, so Edge may auto-de-elevate and drop its internal DevTools pipe. Turn off administrator mode for DSH and restart normally, or use the authorized browser extension.';
+      } else if (elevated === undefined) {
+        detail += '; if DSH is running as administrator, turn off administrator mode and restart normally (Edge drops its internal DevTools pipe when auto-de-elevating).';
+      }
+    }
+  }
+  const browserStartup = {
+    stage: facts.stage,
+    ...(facts.phase ? { phase: facts.phase } : {}),
+    ...(facts.reason ? { reason: facts.reason } : {}),
+    ...(facts.exitCode !== undefined ? { exitCode: facts.exitCode } : {}),
+    ...(facts.signal ? { signal: facts.signal } : {}),
+    ...(facts.processError ? { processError: facts.processError } : {}),
+    ...(elevated !== undefined ? { serverElevated: elevated } : {}),
+  };
+  return { detail, message: `BROWSER_LANE_UNAVAILABLE: ${detail}`, browserStartup };
+}
+
+export function resolveKeptHostStartupFailure({ ready = null, hostExit = null, timedOut = false, readyMs = 0 } = {}) {
+  const stripInternal = facts => {
+    if (!facts) return null;
+    const { explicitStage: _omit, ...publicFacts } = facts;
+    return publicFacts;
+  };
+  if (ready && !ready.ok) {
+    const clean = sanitizeStartupFacts(ready.startup);
+    return clean?.explicitStage ? stripInternal(clean) : { stage: 'devtools', phase: 'Browser.getVersion' };
+  }
+  if (hostExit) {
+    return stripInternal(sanitizeStartupFacts(hostExit)) ?? { stage: 'host', phase: 'ready', reason: 'exit' };
+  }
+  if (timedOut) {
+    return { stage: 'host', phase: 'ready', reason: 'timeout', ...(readyMs > 0 ? { timeoutSec: readyMs / 1000 } : {}) };
+  }
+  return { stage: 'devtools', phase: 'Browser.getVersion' };
+}
+
 function isChromiumProfileLockHeld(profile) {
   const lockfile = path.join(profile, 'lockfile');
   if (!existsSync(lockfile)) return false;
@@ -1380,7 +1547,7 @@ async function hostKeptProfile(configFile) {
   try { config = JSON.parse(readFileSync(configFile, 'utf8')); }
   catch { return; }
   finally { try { rmSync(configFile, { force: true }); } catch { } }
-  const { executablePath, executableName, args, profile, readyFile, siteGuard = null } = config;
+  const { executablePath, executableName, executableKey = null, args, profile, readyFile, siteGuard = null } = config;
   const signinPolicy = siteGuard ? await lazySigninPolicy.load() : null;
   const pipeName = `dsh-wcu-cdp-${randomBytes(16).toString('hex')}`;
   const pipePath = `\\\\.\\pipe\\${pipeName}`;
@@ -1390,6 +1557,12 @@ async function hostKeptProfile(configFile) {
   const pipeUrl = `ws+pipe://127.0.0.1${pipeRoute}`;
   const activePortFile = path.join(profile, 'DevToolsActivePort');
   const writeReady = data => { try { writeJsonAtomic(readyFile, data); } catch { } };
+  const makeStartupFailureReady = startup => {
+    const clean = sanitizeStartupFacts(startup) ?? { stage: 'devtools' };
+    const { explicitStage: _omit, ...publicStartup } = clean;
+    const formatted = formatChromiumStartupFailure({ appKey: executableKey, appName: executableName, startup: publicStartup });
+    return { ok: false, error: formatted.message, startup: publicStartup };
+  };
 
   const effectiveArgs = chromePlusLaunchArgs(executablePath, args, { cacheDir: path.join(profile, 'Cache') });
   const child = spawn(executablePath, effectiveArgs, {
@@ -1399,12 +1572,15 @@ async function hostKeptProfile(configFile) {
     detached: false,
   });
   const cdpPipe = new BrowserPipe(child);
+  const processEnd = Promise.withResolvers();
   let nextUpId = 0;
   let explicitClose = false;
   let settledReady = false;
   let closing = false;
   let exitingCode = null;
   let discoverStarted = false;
+  let startupPhase = 'launch';
+  let handshakeSucceeded = false;
   const inflight = new Map();
   const clients = new Set();
   const sessionOwners = new Map();
@@ -1435,16 +1611,33 @@ async function hostKeptProfile(configFile) {
 
   const sendInternal = (method, params = {}, sessionId, timeoutMs = 10000) => new Promise((resolve, reject) => {
     const upId = ++nextUpId;
-    const timer = setTimeout(() => { inflight.delete(upId); reject(new Error(`Timed out waiting for ${method}`)); }, timeoutMs);
+    const timer = setTimeout(() => {
+      inflight.delete(upId);
+      const err = new Error(`Timed out waiting for ${method}`);
+      err.startupReason = 'timeout';
+      err.timeoutSec = timeoutMs / 1000;
+      reject(err);
+    }, timeoutMs);
     timer.unref?.();
     inflight.set(upId, {
-      onReply: reply => { clearTimeout(timer); if (reply.error) reject(new Error(reply.error.message)); else resolve(reply.result); },
+      onReply: reply => {
+        clearTimeout(timer);
+        if (reply.error) {
+          const err = new Error(reply.error.message || `CDP rejected ${method}`);
+          err.startupReason = 'cdp_error';
+          reject(err);
+        } else {
+          resolve(reply.result);
+        }
+      },
       reject: err => { clearTimeout(timer); reject(err); },
     });
     if (!sendUpstream({ id: upId, method, params, ...(sessionId ? { sessionId } : {}) })) {
       clearTimeout(timer);
       inflight.delete(upId);
-      reject(new Error('Browser pipe closed'));
+      const err = new Error('Browser pipe closed');
+      err.startupReason = 'pipe_closed';
+      reject(err);
     }
   });
 
@@ -1490,18 +1683,38 @@ async function hostKeptProfile(configFile) {
   };
 
   child.once('error', error => {
+    const processError = sanitizeStartupCode(error?.code) ?? 'spawn_error';
+    processEnd.resolve({ reason: 'spawn_error', processError });
     if (!settledReady) {
       settledReady = true;
-      writeReady({ error: `BROWSER_LANE_UNAVAILABLE: ${executableName} failed to launch (${error.message})` });
+      writeReady(makeStartupFailureReady({
+        stage: 'devtools',
+        phase: startupPhase,
+        reason: 'spawn_error',
+        processError,
+        handshakeSucceeded,
+      }));
     }
     shutdownHost();
   });
 
-  child.once('exit', code => {
+  child.once('exit', (code, signal) => {
     exitingCode = code;
+    const safeSignal = sanitizeStartupCode(signal);
+    const endInfo = code !== null
+      ? { reason: 'exit', exitCode: code }
+      : safeSignal
+        ? { reason: 'signal', signal: safeSignal }
+        : { reason: 'exit' };
+    processEnd.resolve(endInfo);
     if (!settledReady) {
       settledReady = true;
-      writeReady({ error: `BROWSER_LANE_UNAVAILABLE: ${executableName} exited during startup (${code}); if a window of the kept DSH profile (${profile}) is open without DSH, close it and try again` });
+      writeReady(makeStartupFailureReady({
+        stage: 'devtools',
+        phase: startupPhase,
+        ...endInfo,
+        handshakeSucceeded,
+      }));
     }
     shutdownHost();
   });
@@ -1838,9 +2051,30 @@ async function hostKeptProfile(configFile) {
     pipeServer.listen(pipePath, resolve);
   });
 
+  // Single startup-failure exit: wait briefly for child exit only on startup pipe-close,
+  // then lock settlement, close pipe & signal child kill BEFORE writing readyFile so
+  // the parent never unlocks and retries while the failed child is still unsignaled.
+  const finishStartupFailure = async (startup, { waitForExit = false } = {}) => {
+    if (!settledReady && waitForExit) {
+      await Promise.race([processEnd.promise, sleep(150)]);
+    }
+    if (!settledReady) {
+      settledReady = true;
+      cdpPipe.close();
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.kill(); } catch { }
+      }
+      writeReady(makeStartupFailureReady(startup));
+    }
+    shutdownHost();
+  };
+
   try {
+    startupPhase = 'Browser.getVersion';
     await sendInternal('Browser.getVersion', {}, undefined, BROWSER_PIPE_START_MS);
+    handshakeSucceeded = true;
     if (siteGuard) {
+      startupPhase = 'Target.setAutoAttach';
       await sendInternal('Target.setAutoAttach', {
         autoAttach: true,
         waitForDebuggerOnStart: true,
@@ -1849,17 +2083,27 @@ async function hostKeptProfile(configFile) {
       }, undefined, KEPT_GUARD_START_MS);
     }
   } catch (error) {
-    // A timeout or CDP rejection leaves the pipe open. No client owns this
-    // unpublished profile yet. Reap only the child we just spawned.
-    if (!settledReady) {
-      settledReady = true;
-      cdpPipe.close();
-      if (child.exitCode === null && child.signalCode === null) {
-        try { child.kill(); } catch { }
-      }
-      writeReady({ error: `BROWSER_LANE_UNAVAILABLE: ${error.message}` });
-    }
-    shutdownHost();
+    const isPipeClose = error?.startupReason === 'pipe_closed'
+      || (!error?.startupReason && (cdpPipe.closed || closing || error?.message === 'Browser closed during startup'));
+    const reason = error?.startupReason ?? (isPipeClose ? 'pipe_closed' : 'cdp_error');
+    await finishStartupFailure({
+      stage: 'devtools',
+      phase: startupPhase,
+      reason,
+      handshakeSucceeded,
+      ...(Number.isFinite(error?.timeoutSec) ? { timeoutSec: error.timeoutSec } : {}),
+    }, { waitForExit: isPipeClose });
+    return;
+  }
+
+  // Guard against an already-observed pipe close/exit before publishing endpoint files.
+  if (closing || settledReady || cdpPipe.closed) {
+    await finishStartupFailure({
+      stage: 'devtools',
+      phase: startupPhase,
+      reason: 'pipe_closed',
+      handshakeSucceeded,
+    }, { waitForExit: true });
     return;
   }
 
@@ -11783,6 +12027,20 @@ export class BrowserLane {
     const launchArgs = this.inWsl
       ? rawLaunchArgs
       : chromePlusLaunchArgs(executable.path, rawLaunchArgs, { cacheDir: path.join(profile, 'Cache') });
+    const createStartupFailureError = (startup, cause) => {
+      const serverElevated = typeof this.extensionListener?.serverElevated === 'boolean' ? this.extensionListener.serverElevated : undefined;
+      const formatted = formatChromiumStartupFailure({
+        appKey: executable.key ?? null,
+        appName: executable.name,
+        platform: process.platform,
+        inWsl: this.inWsl,
+        serverElevated,
+        startup,
+      });
+      const failure = new Error(formatted.message, cause ? { cause } : undefined);
+      failure.browserStartup = formatted.browserStartup;
+      return failure;
+    };
     if (keepProfile) {
       // Commit cumulative shared-allowlist site history BEFORE spawning the host
       // so a write failure can never enable newly authorized domains without
@@ -11794,6 +12052,7 @@ export class BrowserLane {
       writeJsonAtomic(configFile, {
         executablePath: executable.path,
         executableName: executable.name,
+        executableKey: executable.key ?? null,
         args: launchArgs,
         profile,
         readyFile,
@@ -11817,9 +12076,18 @@ export class BrowserLane {
         windowsHide: true,
         detached: true,
       });
-      let hostExited = null;
-      host.once('exit', code => { hostExited = code; });
-      host.once('error', error => { hostExited = error.message; });
+      let hostExit = null;
+      host.once('exit', (code, signal) => {
+        const safeSignal = sanitizeStartupCode(signal);
+        hostExit = {
+          stage: 'host',
+          phase: 'ready',
+          ...(code !== null ? { reason: 'exit', exitCode: code } : safeSignal ? { reason: 'signal', signal: safeSignal } : { reason: 'exit' }),
+        };
+      });
+      host.once('error', error => {
+        hostExit = { stage: 'host', phase: 'launch', reason: 'spawn_error', processError: sanitizeStartupCode(error?.code) ?? 'spawn_error' };
+      });
       host.unref();
       let ready = null;
       // Allow the host to finish both handshakes and report its own failure.
@@ -11828,13 +12096,13 @@ export class BrowserLane {
       try {
         while (!ready) {
           try { ready = JSON.parse(readFileSync(readyFile, 'utf8')); break; } catch { }
-          if (hostExited !== null) {
+          if (hostExit !== null) {
             try { ready = JSON.parse(readFileSync(readyFile, 'utf8')); break; } catch { }
-            fail('BROWSER_LANE_UNAVAILABLE', `${executable.name} exited during startup (${hostExited}); if a window of the kept DSH profile (${profile}) is open without DSH, close it and try again`);
+            throw createStartupFailureError(resolveKeptHostStartupFailure({ hostExit }));
           }
           if (Date.now() - started > readyMs) {
             try { host.kill(); } catch { }
-            fail('BROWSER_LANE_UNAVAILABLE', `${executable.name} did not open its DevTools pipe within ${readyMs / 1000} s`);
+            throw createStartupFailureError(resolveKeptHostStartupFailure({ timedOut: true, readyMs }));
           }
           await sleep(50);
         }
@@ -11843,7 +12111,7 @@ export class BrowserLane {
         try { rmSync(readyFile, { force: true }); } catch { }
       }
       if (!ready?.ok || !ready.url) {
-        fail('BROWSER_LANE_UNAVAILABLE', String(ready?.error || `${executable.name} exited during startup`).replace(/^BROWSER_LANE_UNAVAILABLE:\s*/, ''));
+        throw createStartupFailureError(resolveKeptHostStartupFailure({ ready, hostExit }));
       }
       const url = ready.url;
       let browser;
@@ -11852,7 +12120,12 @@ export class BrowserLane {
       } catch (error) {
         try { if (ready.chromePid) process.kill(ready.chromePid); } catch { }
         try { if (ready.hostPid) process.kill(ready.hostPid); } catch { }
-        throw error;
+        throw createStartupFailureError({
+          stage: 'devtools',
+          phase: 'connect',
+          reason: classifyChromiumConnectError(error),
+          handshakeSucceeded: true,
+        }, error);
       }
       browser.headless = headless;
       browser.kept = profile;
@@ -11916,7 +12189,7 @@ export class BrowserLane {
         try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { }
       }, 500).unref();
     });
-    child.once('error', error => { this.agentChildren.delete(child); processEnd.resolve({ processError: error.code ?? 'spawn error' }); });
+    child.once('error', error => { this.agentChildren.delete(child); processEnd.resolve({ processError: sanitizeStartupCode(error?.code) ?? 'spawn_error' }); });
     try {
       browser = await this.connect({ url, cdp: pipeCdp, name: browserLabel, source: 'agent', child, isolated: true, fs: this.inWsl ? 'linux' : 'win32', pidNs: this.pidNs }, BROWSER_PIPE_START_MS);
       browser.headless = headless;
@@ -11934,19 +12207,26 @@ export class BrowserLane {
         try { writeJsonAtomic(path.join(profile, '.wcu-profile-meta.json'), profileMeta); } catch { }
       }
     } catch (error) {
-      // DevTools may close before Node delivers the child exit. Briefly
-      // collect the real exit reason before cleaning up our child.
-      const end = await Promise.race([processEnd.promise, sleep(150)]);
+      // Classify the initial failure BEFORE waiting for late child exit or cleanup
+      // so an explicit timeout or CDP rejection is never overwritten by a late exit 0 or kill.
+      const pipeClosed = Boolean(pipeCdp.closed);
+      const handshakeSucceeded = Boolean(pipeCdp.lastOkAt);
+      const initialReason = classifyChromiumConnectError(error, { pipeClosed });
+      const end = (initialReason === 'timeout' || initialReason === 'cdp_error')
+        ? null
+        : await Promise.race([processEnd.promise, sleep(150)]);
       try { pipeCdp.close(); } catch { }
       if (!end) try { child.kill(); } catch { }
       try { rmSync(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { }
       if (!browser || this.browsers.get(url) === browser) this.browsers.delete(url);
-      const reason = end?.processError ? `failed to start (${end.processError})`
-        : end?.exitCode !== undefined ? `exited during startup (code ${end.exitCode})`
-        : end?.signal ? `ended during startup (${end.signal})` : `could not connect its DevTools pipe: ${error.message}`;
-      const failure = new Error(`BROWSER_LANE_UNAVAILABLE: ${executable.name} ${reason}`, { cause: error });
-      failure.browserStartup = { stage: 'devtools', ...end };
-      throw failure;
+      const startup = end?.processError
+        ? { stage: 'devtools', phase: 'connect', reason: 'spawn_error', processError: end.processError, handshakeSucceeded }
+        : end?.exitCode !== undefined
+          ? { stage: 'devtools', phase: 'connect', reason: 'exit', exitCode: end.exitCode, handshakeSucceeded }
+          : end?.signal
+            ? { stage: 'devtools', phase: 'connect', reason: 'signal', signal: end.signal, handshakeSucceeded }
+            : { stage: 'devtools', phase: 'connect', reason: initialReason, handshakeSucceeded };
+      throw createStartupFailureError(startup, error);
     }
     return this.prepareAgent(browser);
   }
