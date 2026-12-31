@@ -330,7 +330,8 @@ function electronRunner() {
         if (u.startsWith('/dsh-computer-use-win/api/recipes')) {
           if (headers['x-wcu-request'] !== '1') return jsonRes(403, { ok: false, error: 'FORBIDDEN' });
           if (method === 'GET') {
-            if (u.includes('op=list')) return jsonRes(200, { ok: true, recipes: window.__recipes });
+            // Return a snapshot so a POST can't mutate the list that React is still displaying.
+            if (u.includes('op=list')) return jsonRes(200, { ok: true, recipes: structuredClone(window.__recipes) });
             if (u.includes('op=detail')) return jsonRes(200, { ok: true, site: 'github-issues', manifest: { description: 'Read-only GitHub issues helper', commands: { 'list-open': { summary: 'List open issues' } } } });
           }
           if (method === 'POST') {
@@ -602,9 +603,13 @@ function electronRunner() {
     await waitFor("window.__apiCalls.some(c => c.url === '/dsh-computer-use-win/api/doctor?fresh=1' && c.method === 'GET' && c.headers['x-wcu-request'] === '1')");
 
     // A successful fix keeps the open details populated with the four healthy checks.
+    // The GET is recorded before its response re-enables the repair button.
+    await waitFor("document.querySelector('[data-wincu-doctor-fix=\"fix_native_host\"]:enabled')");
     await evalJs("document.querySelector('[data-wincu-doctor-fix=\"fix_native_host\"]').click()");
     await waitFor("document.querySelector('[data-wincu-doctor]')?.dataset.wincuDoctor === 'ok' && document.querySelectorAll('[data-wincu-doctor-layer]').length === 4");
-    const fixCall = await evalJs("window.__apiCalls.find(c => c.url === '/dsh-computer-use-win/api/doctor' && c.method === 'POST')");
+    const fixCalls = await evalJs("window.__apiCalls.filter(c => c.url === '/dsh-computer-use-win/api/doctor' && c.method === 'POST')");
+    assert.equal(fixCalls.length, 1, 'A single click should send one repair request');
+    const [fixCall] = fixCalls;
     assert.deepEqual(fixCall.body, { op: 'fix', action: 'fix_native_host', layer: 2 });
     assert.equal(await evalJs("document.querySelector('[data-wincu-doctor-close]')?.textContent"), '收起详情', 'Expanded healthy settings bar uses canonical 收起详情');
     // Collapse keeps the connection check reachable
@@ -632,6 +637,7 @@ function electronRunner() {
     await waitFor("window.__apiCalls.some(c => c.url.includes('/api/workflows') && c.body?.op === 'workflow-repin' && c.body?.action === 'apply')");
 
     // Export portable bundle
+    await waitFor("!document.querySelector('[data-wincu-workflow-repin=\"dr-1\"]') && document.querySelector('[data-wincu-workflow-export=\"submit-expense\"]:enabled')");
     await evalJs("document.querySelector('[data-wincu-workflow-export=\"submit-expense\"]').click()");
     await waitFor("window.__apiCalls.some(c => c.url.includes('/api/workflows?op=export')) && window.__downloads.length >= 1");
 
@@ -681,9 +687,11 @@ function electronRunner() {
     await waitFor("document.querySelector('[data-wincu-recipe-status=\"github-issues\"]')");
     assert.equal(await evalJs("document.querySelector('[data-wincu-recipe-status=\"github-issues\"]')?.textContent"), '配置检查通过 · 2 步 · 1 个地址');
     await evalJs("document.querySelector('[data-wincu-recipe-eject=\"github-issues\"]').click()");
-    await waitFor("document.querySelector('[data-wincu-recipe-reset=\"github-issues\"]')");
+    await waitFor("document.querySelector('[data-wincu-recipe-reset=\"github-issues\"]:enabled')");
     await evalJs("document.querySelector('[data-wincu-recipe-reset=\"github-issues\"]').click()");
-    await waitFor("document.querySelector('[data-wincu-recipe-eject=\"github-issues\"]')");
+    await waitFor("document.querySelector('[data-wincu-recipe-eject=\"github-issues\"]:enabled')");
+    const recipeOps = await evalJs("window.__apiCalls.filter(c => c.url === '/dsh-computer-use-win/api/recipes' && c.method === 'POST').map(c => c.body.op)");
+    assert.deepEqual(recipeOps, ['dry-run', 'eject', 'reset']);
 
     // Switch to Notes tab: verify attribution stats, edit-note, create-note
     await evalJs("document.querySelector('[data-wincu-learned-tab=\"notes\"]').click()");
