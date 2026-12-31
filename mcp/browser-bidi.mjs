@@ -2670,21 +2670,17 @@ export class BidiBrowserLane {
       try {
         const connection = await BidiConnection.open(endpoint, { trace: this.trace });
         this.connection = connection;
-        const handshake = this.handshakeTimeouts ?? BIDI_HANDSHAKE_TIMEOUTS;
-        const totalMs = handshake.totalMs ?? BIDI_HANDSHAKE_TIMEOUTS.totalMs;
-        const sessionNewMs = handshake.sessionNewMs ?? BIDI_HANDSHAKE_TIMEOUTS.sessionNewMs;
-        const downloadBehaviorMs = handshake.downloadBehaviorMs ?? BIDI_HANDSHAKE_TIMEOUTS.downloadBehaviorMs;
-        const coreSubscribeReserveMs = handshake.coreSubscribeReserveMs ?? BIDI_HANDSHAKE_TIMEOUTS.coreSubscribeReserveMs;
-        const coreSubscribeMs = handshake.coreSubscribeMs ?? BIDI_HANDSHAKE_TIMEOUTS.coreSubscribeMs;
-        const handshakeDeadline = performance.now() + totalMs;
-        const remainingHandshakeMs = () => Math.floor(handshakeDeadline - performance.now());
-        const sessionNewTimeout = Math.min(sessionNewMs, remainingHandshakeMs());
+        const handshake = this.handshakeTimeouts ? { ...BIDI_HANDSHAKE_TIMEOUTS, ...this.handshakeTimeouts } : BIDI_HANDSHAKE_TIMEOUTS;
+        const now = this.handshakeClock ?? (() => performance.now());
+        const handshakeDeadline = now() + handshake.totalMs;
+        const remainingHandshakeMs = () => Math.floor(handshakeDeadline - now());
+        const sessionNewTimeout = Math.min(handshake.sessionNewMs, remainingHandshakeMs());
         if (sessionNewTimeout <= 0) {
           throw new Error('BROWSER_TIMEOUT: session.new; outcome unknown, do not automatically retry mutations');
         }
         await connection.send('session.new', { capabilities: { alwaysMatch: { unhandledPromptBehavior: { default: 'ignore' } } } }, sessionNewTimeout);
         this.sessionOwned = true; this.listen(connection);
-        const downloadTimeout = Math.min(downloadBehaviorMs, Math.max(0, remainingHandshakeMs() - coreSubscribeReserveMs));
+        const downloadTimeout = Math.min(handshake.downloadBehaviorMs, Math.max(0, remainingHandshakeMs() - handshake.coreSubscribeReserveMs));
         if (downloadTimeout > 0) {
           try {
             await connection.send('browser.setDownloadBehavior', {
@@ -2698,7 +2694,7 @@ export class BidiBrowserLane {
         } else {
           this.downloadDirConfigured = Boolean(this.owned?.downloadDir);
         }
-        const coreSubscribeTimeout = Math.min(coreSubscribeMs, remainingHandshakeMs());
+        const coreSubscribeTimeout = Math.min(handshake.coreSubscribeMs, remainingHandshakeMs());
         if (coreSubscribeTimeout <= 0) {
           throw new Error('BROWSER_TIMEOUT: session.subscribe; outcome unknown, do not automatically retry mutations');
         }
@@ -2715,6 +2711,9 @@ export class BidiBrowserLane {
             'network.beforeRequestSent',
           ],
         }, coreSubscribeTimeout);
+        if (now() >= handshakeDeadline) {
+          throw new Error('BROWSER_TIMEOUT: session.subscribe; outcome unknown, do not automatically retry mutations');
+        }
         // Optional modern BiDi history, network completion & download events; detect support cleanly for pre-dispatch fail-closed checks.
         await connection.send('session.subscribe', { events: ['browsingContext.historyUpdated'] }).catch(() => {});
         await connection.send('session.subscribe', { events: ['browsingContext.navigationAborted', 'browsingContext.navigationFailed'] }).catch(() => {});
