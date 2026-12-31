@@ -9,7 +9,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { BrowserLane, formatChromiumStartupFailure, resolveKeptHostStartupFailure } from '../mcp/browser.mjs';
+import { BrowserLane, classifyChromiumConnectError, formatChromiumStartupFailure, resolveKeptHostStartupFailure } from '../mcp/browser.mjs';
 import { makePrivateTemp } from './private-temp.mjs';
 
 const executable = ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe']
@@ -598,26 +598,144 @@ try {
     assert.equal(r4.ready.startup.reason, 'cdp_error');
     assert.equal(r4.ready.startup.handshakeSucceeded, true);
     assert.ok(!/secret-guard-error|example\.com/.test(r4.ready.error));
+    assert.ok(Number.isInteger(r4.childPid) && r4.childPid > 0, 'siteGuard fixture must record positive child PID');
     assert.equal(isPidAlive(r4.childPid), false);
     assert.equal(existsSync(path.join(r4.profile, 'DevToolsActivePort')), false);
 
-    // 5. Reply + immediate pipe EOF/exit in the same batch must not leave endpoint files behind.
-    const replyThenEof = `
+    // 5a. Close observed BEFORE publication (Browser.getVersion succeeds, then pipe closes before Target.setAutoAttach completes):
+    //     must settle ready.ok=false with no url, no published endpoints, and no elevation hint.
+    const closeBeforePublish = `
+      const { writeFileSync } = require('node:fs');
       const { Socket } = require('node:net');
+      writeFileSync(process.argv[1], String(process.pid));
       const input = new Socket({ fd: 3, readable: true, writable: false });
       const output = new Socket({ fd: 4, readable: false, writable: true });
-      input.once('data', () => {
-        output.write(JSON.stringify({ id: 1, result: { product: 'Edge/158' } }) + '\\0');
-        output.end();
-        setImmediate(() => process.exit(0));
+      let buf = '';
+      input.on('data', chunk => {
+        buf += chunk.toString('utf8');
+        const parts = buf.split('\\0');
+        buf = parts.pop();
+        for (const raw of parts) {
+          if (!raw.trim()) continue;
+          const msg = JSON.parse(raw);
+          if (msg.method === 'Browser.getVersion') {
+            output.write(JSON.stringify({ id: msg.id, result: { product: 'Edge/158' } }) + '\\0');
+          } else if (msg.method === 'Target.setAutoAttach') {
+            input.destroy();
+            output.end();
+            output.destroy();
+            setTimeout(() => process.exit(0), 25);
+          }
+        }
       });
     `;
-    const r5 = await runHostFixture(replyThenEof);
+    const r5 = await runHostFixture(closeBeforePublish, {
+      siteGuard: { mode: 'isolated', site: 'example.com', sites: ['example.com'], matchMode: 'etld1' },
+    });
     assert.equal(r5.code, 0);
+    assert.equal(r5.ready.ok, false);
+    assert.equal(r5.ready.url, undefined);
+    assert.equal(r5.ready.startup.stage, 'devtools');
+    assert.equal(r5.ready.startup.phase, 'Target.setAutoAttach');
+    assert.equal(r5.ready.startup.handshakeSucceeded, true);
+    assert.ok(Number.isInteger(r5.childPid) && r5.childPid > 0);
+    assert.equal(isPidAlive(r5.childPid), false);
     assert.equal(existsSync(path.join(r5.profile, 'DevToolsActivePort')), false);
     assert.equal(existsSync(path.join(r5.profile, 'dsh-host-meta.json')), false);
 
-    // 6. Parent ready-vs-host precedence, strict whitelist stripping, and pure table tests.
+    // 5b. Post-ready parent first this.connect failure on a fresh kept profile must clean up PIDs,
+    //     strip ws+pipe URL & raw path/CDP text, attach browserStartup, and never emit elevation hints.
+    {
+      const connectFailProfile = await mkdtemp(path.join(tempRoot, 'kept-connect-fail-'));
+      const connectFailLane = new BrowserLane({
+        env: {
+          ...process.env,
+          WCU_BROWSER_SIGNIN: '1',
+          WCU_BROWSER_SIGNIN_MODE: 'all',
+          WCU_BROWSER_HEADLESS: '1',
+          WCU_BROWSER_ATTACH_USER: '0',
+          WCU_BROWSER_PROFILE: connectFailProfile,
+          WCU_BROWSER_EXE: executable,
+        },
+      });
+      connectFailLane.extensionListener = { state: 'listening', role: 'primary', serverElevated: true };
+      connectFailLane.agentExecutable = () => ({ key: 'edge', name: 'Microsoft Edge', path: executable });
+      let seenCandidateUrl = '';
+      connectFailLane.connect = async candidate => {
+        seenCandidateUrl = String(candidate?.url || '');
+        throw new Error(`could not connect to ${seenCandidateUrl} (C:\\Users\\Alice\\secret\\pipe-err)`);
+      };
+      let thrown = null;
+      try {
+        await connectFailLane.ensureAgent({});
+      } catch (err) {
+        thrown = err;
+      }
+      assert.ok(thrown, 'post-ready connect failure must reject ensureAgent');
+      assert.match(seenCandidateUrl, /^ws\+pipe:\/\//, 'kept host must have published ready.ok=true with ws+pipe URL');
+      assert.match(thrown.message, /^BROWSER_LANE_UNAVAILABLE: Microsoft Edge closed its DevTools pipe during startup \(connect\)/);
+      assert.ok(!/ws\+pipe:|Alice|secret|pipe-err|administrator|elevated/i.test(thrown.message), `must sanitize connect error: ${thrown.message}`);
+      const startupState = connectFailLane.agentStartup();
+      assert.equal(startupState.state, 'failed');
+      assert.equal(startupState.error.stage, 'devtools');
+      assert.equal(startupState.error.phase, 'connect');
+      assert.equal(startupState.error.reason, 'pipe_closed');
+      assert.ok(!/ws\+pipe:|Alice|secret|pipe-err|administrator|elevated/i.test(startupState.error.detail));
+      assert.ok(startupState.error.detail.length < 320);
+      await delay(100);
+      await connectFailLane.shutdown();
+    }
+
+    // 5c. Throwaway launchAgent connect failure preserves initial timeout / cdp_error classification
+    //     (never overwritten by late child exit or kill, and CDP text containing "timed out" stays cdp_error).
+    for (const [label, connectErr, expectedReason] of [
+      ['real BROWSER_TIMEOUT', new Error('BROWSER_TIMEOUT: Browser.getVersion did not answer within 15000 ms'), 'timeout'],
+      ['CDP rejection containing timed out', new Error('Target.setDiscoverTargets: operation timed out'), 'cdp_error'],
+    ]) {
+      const ephemProfile = await mkdtemp(path.join(tempRoot, 'ephem-classify-'));
+      const ephemLane = new BrowserLane({
+        env: {
+          ...process.env,
+          WCU_BROWSER_SIGNIN: '0',
+          WCU_BROWSER_HEADLESS: '1',
+          WCU_BROWSER_ATTACH_USER: '0',
+          WCU_BROWSER_PROFILE: ephemProfile,
+          WCU_BROWSER_EXE: process.execPath,
+        },
+      });
+      ephemLane.extensionListener = { state: 'listening', role: 'primary', serverElevated: true };
+      ephemLane.agentExecutable = () => ({ key: 'edge', name: 'Microsoft Edge', path: process.execPath });
+      ephemLane.connect = async () => { throw connectErr; };
+      let ephemErr = null;
+      try {
+        await ephemLane.ensureAgent({});
+      } catch (err) {
+        ephemErr = err;
+      }
+      assert.ok(ephemErr, `${label} must reject`);
+      const st = ephemLane.agentStartup();
+      assert.equal(st.state, 'failed', label);
+      assert.equal(st.error.stage, 'devtools', label);
+      assert.equal(st.error.phase, 'connect', label);
+      assert.equal(st.error.reason, expectedReason, label);
+      assert.equal('exitCode' in st.error, false, `${label} must not be overwritten by late exit`);
+      assert.ok(!/administrator|elevated|operation timed out|15000 ms/i.test(ephemErr.message), `${label} leaked raw/elevation text: ${ephemErr.message}`);
+      assert.ok(st.error.detail.length < 320, label);
+      await ephemLane.shutdown();
+    }
+
+    // 6. Connect error classification (exact BROWSER_TIMEOUT vs CDP error containing "timed out").
+    assert.equal(classifyChromiumConnectError(new Error('BROWSER_TIMEOUT: Browser.getVersion did not answer within 15000 ms')), 'timeout');
+    assert.equal(classifyChromiumConnectError(new Error('BROWSER_TIMEOUT: timed out connecting to ws+pipe://127.0.0.1/devtools/pipe/abc')), 'timeout');
+    assert.equal(classifyChromiumConnectError(new Error('timed out connecting to ws+pipe://127.0.0.1/devtools/pipe/abc')), 'timeout');
+    assert.equal(classifyChromiumConnectError(new Error('Target.setDiscoverTargets: operation timed out')), 'cdp_error');
+    assert.equal(classifyChromiumConnectError(new Error('BROWSER_DISCONNECTED: the browser closed its DevTools connection')), 'pipe_closed');
+    assert.equal(classifyChromiumConnectError(new Error('ws+pipe://127.0.0.1/devtools/pipe/x closed before the WebSocket upgrade')), 'pipe_closed');
+    assert.equal(classifyChromiumConnectError(new Error('could not connect to ws+pipe://127.0.0.1/devtools/pipe/x (ENOENT)')), 'pipe_closed');
+    assert.equal(classifyChromiumConnectError(new Error('ws+pipe://127.0.0.1/devtools/pipe/x refused the WebSocket upgrade (HTTP/1.1 500)')), 'pipe_closed');
+    assert.equal(classifyChromiumConnectError(new Error('arbitrary error'), { pipeClosed: true }), 'pipe_closed');
+
+    // 7. Parent ready-vs-host precedence, strict whitelist stripping, and pure table tests.
     const browserBeatsHost = resolveKeptHostStartupFailure({
       ready: {
         ok: false,
@@ -676,20 +794,30 @@ try {
     assert.equal(elevFalse.browserStartup.serverElevated, false);
     assert.ok(elevFalse.detail.length < 320);
 
-    // Counterexamples: Chrome, custom EXE, WSL, non-zero exit, pipe_closed, timeout, and post-handshake siteGuard must NOT guess elevation.
+    // Counterexamples: Chrome, custom EXE, WSL, non-zero exit, pipe_closed, timeout, post-handshake phases,
+    // contradictory field combinations, and missing/unknown evidence must NOT guess elevation.
     for (const [label, opts] of [
-      ['chrome exit 0', { appKey: 'chrome', appName: 'Google Chrome', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', reason: 'exit', exitCode: 0, handshakeSucceeded: false } }],
-      ['custom exe exit 0', { appKey: 'custom', appName: 'C:\\Users\\Alice\\msedge.exe', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', reason: 'exit', exitCode: 0, handshakeSucceeded: false } }],
-      ['wsl edge exit 0', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', inWsl: true, serverElevated: true, startup: { stage: 'devtools', reason: 'exit', exitCode: 0, handshakeSucceeded: false } }],
-      ['edge exit 1', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', reason: 'exit', exitCode: 1, handshakeSucceeded: false } }],
+      ['chrome exit 0', { appKey: 'chrome', appName: 'Google Chrome', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', phase: 'Browser.getVersion', reason: 'exit', exitCode: 0, handshakeSucceeded: false } }],
+      ['custom exe exit 0', { appKey: 'custom', appName: 'C:\\Users\\Alice\\msedge.exe', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', phase: 'Browser.getVersion', reason: 'exit', exitCode: 0, handshakeSucceeded: false } }],
+      ['wsl edge exit 0', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', inWsl: true, serverElevated: true, startup: { stage: 'devtools', phase: 'Browser.getVersion', reason: 'exit', exitCode: 0, handshakeSucceeded: false } }],
+      ['edge exit 1', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', phase: 'Browser.getVersion', reason: 'exit', exitCode: 1, handshakeSucceeded: false } }],
       ['edge pipe_closed no code', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', phase: 'Browser.getVersion', reason: 'pipe_closed', handshakeSucceeded: false } }],
       ['edge timeout', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', phase: 'Browser.getVersion', reason: 'timeout', timeoutSec: 20, handshakeSucceeded: false } }],
       ['edge siteGuard exit 0', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', phase: 'Target.setAutoAttach', reason: 'exit', exitCode: 0, handshakeSucceeded: true } }],
+      ['edge post-handshake connect exit 0', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', phase: 'connect', reason: 'exit', exitCode: 0, handshakeSucceeded: true } }],
+      ['edge unknown stage exit 0', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'bogus', phase: 'Browser.getVersion', reason: 'exit', exitCode: 0, handshakeSucceeded: false } }],
+      ['edge missing handshakeSucceeded', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', phase: 'Browser.getVersion', reason: 'exit', exitCode: 0 } }],
+      ['edge missing phase', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', reason: 'exit', exitCode: 0, handshakeSucceeded: false } }],
+      ['edge contradictory timeout+exitCode 0', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', phase: 'Browser.getVersion', reason: 'timeout', exitCode: 0, handshakeSucceeded: false } }],
+      ['edge contradictory spawn_error+exitCode 0', { appKey: 'edge', appName: 'Microsoft Edge', platform: 'win32', serverElevated: true, startup: { stage: 'devtools', phase: 'launch', reason: 'spawn_error', exitCode: 0, handshakeSucceeded: false } }],
     ]) {
       const f = formatChromiumStartupFailure(opts);
       assert.ok(!/administrator|elevated|de-elevat/i.test(f.detail), `${label} must not emit elevation hint: ${f.detail}`);
       assert.ok(!/C:\\|Alice|https?:\/\//i.test(f.message), `${label} must not leak paths/URLs: ${f.message}`);
       assert.ok(f.detail.length < 320, `${label} exceeded 320 chars: ${f.detail.length}`);
+      if (label.includes('contradictory')) {
+        assert.equal('exitCode' in f.browserStartup, false, `${label} must strip contradictory exitCode`);
+      }
     }
   }
 
