@@ -245,10 +245,16 @@ async function fixturePage(tools, url) {
     const children = descendants(shadow);
     assert.ok(!children.some(item => ['BUTTON', 'INPUT', 'A'].includes(item.nodeName)), 'The page indicator has no interactive controls');
     assert.ok(!children.some(item => item.nodeType === 3 && /DSH 正在使用|DSH is using|^Stop$|^停止$/.test(item.nodeValue)), 'The indicator has no work or stop copy');
+    const layer = children.find(item => item.attributes?.some((key, index, attrs) =>
+      key === 'class' && attrs[index + 1]?.split(' ').includes('layer')));
+    assert.ok(layer, 'There is an indicator layer');
     const pointer = children.find(item => item.attributes?.some((key, index, attrs) =>
       key === 'class' && attrs[index + 1]?.split(' ').includes('pointer')));
     assert.ok(pointer, 'There is a visual cursor');
-    return { on: pointer.attributes[pointer.attributes.indexOf('class') + 1].split(' ').includes('on') };
+    return {
+      on: pointer.attributes[pointer.attributes.indexOf('class') + 1].split(' ').includes('on'),
+      working: layer.attributes[layer.attributes.indexOf('class') + 1].split(' ').includes('working'),
+    };
   }
   return { send, evaluate, cursor, close: () => tools.send('Target.detachFromTarget', { sessionId }) };
 }
@@ -343,11 +349,11 @@ async function verifyEarlyInput(observer, lane, browserTab, baseUrl) {
 
 async function verifyIndicatorRecovery(observer, endWork, maxMs) {
   const iconState = () => observer.evaluate('({ href: document.getElementById("fixture-icon")?.getAttribute("href") ?? null, count: document.querySelectorAll("link[rel~=\\"icon\\"],link[rel=\\"apple-touch-icon\\"]").length })');
-  await waitFor(async () => (await observer.cursor())?.on);
+  await waitFor(async () => { const s = await observer.cursor(); return Boolean(s?.on && s?.working); });
   assert.deepEqual(await iconState(), { href: originalIcon, count: 1 }, 'Working indicator must never mutate the page favicon');
   const start = Date.now();
   await endWork();
-  await waitFor(async () => !(await observer.cursor())?.on, maxMs);
+  await waitFor(async () => { const s = await observer.cursor(); return !s || (!s.on && !s.working); }, maxMs);
   assert.deepEqual(await iconState(), { href: originalIcon, count: 1 }, 'Ending work must leave the page favicon untouched');
   return Date.now() - start;
 }
@@ -491,7 +497,7 @@ try {
     await brokenPage.send('Page.bringToFront');
     assert.match(pageText(await lane.run('snapshot', { browserTab: brokenTab.id }, {})), /Broken favicon fixture/);
     await lane.run('move', { browserTab: brokenTab.id, x: 110, y: 100 }, {});
-    await waitFor(async () => (await brokenPage.cursor())?.on);
+    await waitFor(async () => { const s = await brokenPage.cursor(); return Boolean(s?.on && s?.working); });
     assert.deepEqual(
       await brokenPage.evaluate('({ href: document.getElementById("broken-icon")?.getAttribute("href"), count: document.querySelectorAll("link[rel~=\\"icon\\"],link[rel=\\"apple-touch-icon\\"]").length, mutations: window.__headMutations })'),
       { href: '/missing.ico', count: 1, mutations: [] },
@@ -499,7 +505,7 @@ try {
     );
     lane.seriesActive = () => false;
     await waitFor(() => lane.tabs.get(brokenTab.id)?.sessionId === null, 10000);
-    await waitFor(async () => !(await brokenPage.cursor())?.on, 5000);
+    await waitFor(async () => { const s = await brokenPage.cursor(); return !s || (!s.on && !s.working); }, 5000);
     assert.deepEqual(
       await brokenPage.evaluate('({ href: document.getElementById("broken-icon")?.getAttribute("href"), count: document.querySelectorAll("link[rel~=\\"icon\\"],link[rel=\\"apple-touch-icon\\"]").length, mutations: window.__headMutations })'),
       { href: '/missing.ico', count: 1, mutations: [] },

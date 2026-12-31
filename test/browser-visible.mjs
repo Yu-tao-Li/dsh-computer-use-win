@@ -122,21 +122,21 @@ try {
  // Issue #294 regression: broken 404 favicon must never be mutated or probed.
  await lane.run('set_value',{elementId:tab.key+':address',value:site+'/missing-icon'},{});
  s=await state(tab);
- check('broken 404 favicon stays intact while working',s.state==='working'&&s.badgeVisible===true&&s.icons.length===1&&s.icons[0].rel==='shortcut icon'&&s.icons[0].href==='/missing.ico'&&(await main(tab,'__headMutations.length'))===0);
+ check('broken 404 favicon and title stay intact while working',s.state==='working'&&s.badgeVisible===true&&s.icons.length===1&&s.icons[0].rel==='shortcut icon'&&s.icons[0].href==='/missing.ico'&&(await main(tab,'document.title'))==='DSH 可见浏览器回归'&&(await main(tab,'__headMutations.length'))===0);
  await delay(2900);s=await state(tab);
  const missingHitsAfterFirstIdle=faviconRequests.filter(u=>u==='/missing.ico').length;
- check('broken 404 favicon stays intact after idle',s.state==='idle'&&!s.badgeVisible&&s.icons.length===1&&s.icons[0].href==='/missing.ico'&&(await main(tab,'__headMutations.length'))===0&&missingHitsAfterFirstIdle<=1);
- // A second working -> idle cycle must trigger zero additional /missing.ico requests.
+ check('broken 404 favicon and title stay intact after idle',s.state==='idle'&&!s.badgeVisible&&s.icons.length===1&&s.icons[0].href==='/missing.ico'&&(await main(tab,'document.title'))==='DSH 可见浏览器回归'&&(await main(tab,'__headMutations.length'))===0&&missingHitsAfterFirstIdle<=1);
+ // A second working -> idle cycle must observe zero additional /missing.ico requests.
  await lane.run('tree',{browserTab:tab.key},{});
  await delay(2900);s=await state(tab);
- check('second working->idle cycle sends zero extra favicon probes',s.state==='idle'&&s.icons.length===1&&s.icons[0].href==='/missing.ico'&&(await main(tab,'__headMutations.length'))===0&&faviconRequests.filter(u=>u==='/missing.ico').length===missingHitsAfterFirstIdle);
+ check('second working->idle cycle observes zero extra favicon requests',s.state==='idle'&&s.icons.length===1&&s.icons[0].href==='/missing.ico'&&(await main(tab,'document.title'))==='DSH 可见浏览器回归'&&(await main(tab,'__headMutations.length'))===0&&faviconRequests.filter(u=>u==='/missing.ico').length===missingHitsAfterFirstIdle);
  // Multiple icons + site data URI + SPA dynamic icon swap while working.
  await lane.run('set_value',{elementId:tab.key+':address',value:site+'/multi-icon'},{});
  s=await state(tab);
  check('multi-icon and data-URI favicons stay intact while working',s.state==='working'&&s.icons.length===3&&s.icons[0].href==='/missing.ico'&&s.icons[1].href==='/own.svg'&&s.icons[2].href.startsWith('data:image/svg+xml')&&(await main(tab,'__headMutations.length'))===0);
  await main(tab,"document.querySelector('link[href=\"/own.svg\"]').setAttribute('href','/spa-icon.svg')");
  await delay(2900);s=await state(tab);
- check('SPA dynamic icon swap is preserved untouched after idle',s.state==='idle'&&s.icons.length===3&&s.icons[1].href==='/spa-icon.svg');
+ check('SPA dynamic icon swap is preserved with only the page mutation',s.state==='idle'&&s.icons.length===3&&s.icons[0].href==='/missing.ico'&&s.icons[1].href==='/spa-icon.svg'&&s.icons[2].href.startsWith('data:image/svg+xml')&&(await main(tab,'__headMutations.join(",")'))==='attributes:LINK:href');
  lane.seriesActive=()=>true;
  await lane.run('set_value',{elementId:tab.key+':address',value:site+'/icon'},{});
  s=await state(tab);
