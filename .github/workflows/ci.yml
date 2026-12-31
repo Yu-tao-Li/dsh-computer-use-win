@@ -1,16 +1,25 @@
-name: Isolated acknowledgement checks
+name: Isolated focus and download controls
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  reader:
+  results:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025,windows-11-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 6
+        shell: [powershell.exe, pwsh.exe]
+        check: [ack, workflow, previous, candidate, timeout, unmodified]
+    runs-on: windows-2025
+    timeout-minutes: 9
+    env:
+      WINDOWS_CU_POWERSHELL: ${{ matrix.shell }}
+      WCU_BACKEND_TRACE: '1'
+      WCU_BROWSER_HEADLESS: '1'
+      WCU_TEST_NO_TAKEOVER: '1'
+      WCU_INDICATOR: '0'
+      NODE_ENV: test
+      CHECK: ${{ matrix.check }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,5 +28,41 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --ignore-scripts --no-fund --no-audit
-      - name: Compare absence of readers with an actual open file
-        run: node test/ack-owner.mjs
+      - name: Retain the latest acknowledgement when a reader delays replacement
+        if: matrix.check == 'ack'
+        run: |
+          node test/ack-owner.mjs
+          if ($LASTEXITCODE) { throw 'locked reader' }
+          node test/v7-w6-server-r3-and-synergy.mjs
+      - name: Run the real desktop and browser handoff
+        if: matrix.check == 'workflow'
+        run: |
+          node test/v7-w5-server-hub-integration.mjs
+          if ($LASTEXITCODE) { throw 'hub checks' }
+          foreach ($i in 1..3) {
+            node test/v7-w5-continuous-e2e-experience.mjs
+            if ($LASTEXITCODE) {throw 'browser focus verification'}
+          }
+      - name: Run original, delayed delivery, too late, and unchanged delivery controls
+        if: matrix.check != 'workflow' && matrix.check != 'ack'
+        run: |
+          if ($env:CHECK -eq 'previous') {
+            $p='test/v7-w7-codex-r4-regressions.mjs'
+            $old=(Get-Content -Raw $p).Replace('timeoutMs: tc.timeoutMs ?? 1600','timeoutMs: 1600')
+            Set-Content $p -Value $old -Encoding utf8
+          }
+          if ($env:CHECK -ne 'unmodified') {
+            $after=if ($env:CHECK -eq 'timeout') {6800} else {3125}
+            node test/delay-first.mjs $after
+            if ($LASTEXITCODE) {throw 'injection failed'}
+          }
+          $PSNativeCommandUseErrorActionPreference=$false
+          $result=node test/v7-w7-codex-r4-regressions.mjs 6 2>&1 | Out-String
+          $status=$LASTEXITCODE
+          if ($env:CHECK -in @('previous','timeout')) {
+            if ($status -eq 0 -or !$result.Contains('Instant transitionVerified mismatch: requests=["/report-instant.txt"]') -or !$result.Contains('"transitionVerified":false')) { throw $result.Substring(0,[Math]::Min(720,$result.Length)) }
+            Write-Host "EXPECTED unconfirmed for $env:CHECK"
+            exit 0
+          }
+          if ($status -ne 0 -or !$result.Contains('"passed":true')) { throw $result.Substring(0,[Math]::Min(720,$result.Length)) }
+          Write-Host "PASS controlled download $env:CHECK"

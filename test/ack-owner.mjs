@@ -36,10 +36,40 @@ async function pair(mode,n=0) {
  assert.equal(dispatched,2);
  const value=current(), leftovers=readdirSync(controlDir).filter(f=>f.endsWith('.tmp')).length;
  if(mode!=='read')console.log('ACK',mode,'after',ms,'ms',value,'leftovers',leftovers);
- if(mode==='control')assert.equal(value,'new');
+ if(mode!=='read') {assert.equal(value,'new');assert.equal(leftovers,0);}
  return value;
 }
 await pair('control');await pair('node');await pair('windows');
 let failures=0;
 for(let i=0;i<100;i++)if(await pair('read',i)==='old')failures++;
 console.log('ACK readFile overlap',failures,'stale out of 100');
+assert.equal(failures,0);
+
+const ack=path.join(root,'handoff-focus-result.json'), req=path.join(root,'handoff-focus.json');
+let sent=0;
+const request=id=>{
+ writeFileSync(req,JSON.stringify({id,target:{browserTab:'tactive'}}));
+ return consume({controlDir:root,focusBrowserTab:async()=>{sent++;return {ok:true,focused:true}}});
+};
+await request('first');
+let fh=await open(ack,'r');
+const A=request('delayed-a');
+await delay(15);
+const B=request('latest-b');
+await delay(30);
+await fh.close();
+await Promise.all([A,B]);
+const current=()=>JSON.parse(readFileSync(ack,'utf8')).id;
+assert.equal(current(),'latest-b');
+assert.equal(sent,3);
+fh=await open(ack,'r');
+try{
+  const before=Date.now();
+  const r=await request('locked');
+  const spent=Date.now()-before;
+  assert.ok(spent<2000);
+  assert.equal(r.focused,true);assert.equal(sent,4);
+  assert.equal(current(),'latest-b');
+  assert.deepEqual(readdirSync(root).filter(f=>f.endsWith('.tmp')),[]);
+  console.log('ACK supersession and persistent lock, each focus dispatched once',spent);
+}finally {await fh.close();}
