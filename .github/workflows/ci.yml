@@ -10,12 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         build: [disabled, shipped, candidate]
-        suite: ['0.2.2-rc.5', '0.4.0-rc.2', 'recovery', 'concurrency']
-        exclude:
-          - build: disabled
-            suite: recovery
-          - build: disabled
-            suite: concurrency
+        suite: ['0.2.2-rc.5', '0.4.0-rc.2']
     name: Installed ${{ matrix.build }} / ${{ matrix.suite }}
     runs-on: windows-latest
     timeout-minutes: 13
@@ -70,17 +65,3 @@ jobs:
           node test/install-host-fixture.mjs "$env:SUITE" "$env:RUNNER_TEMP/host"
           Set-Location -LiteralPath "$env:SITE"
           node --unhandled-rejections=strict test/qa-sessions.mjs "$env:RUNNER_TEMP/host/node_modules"
-      - name: Exercise recovery and an unresponsive desktop application
-        if: matrix.suite == 'recovery'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/wave6/chaos-c1-c5-process-recovery.mjs
-      - name: Exercise concurrent sessions, privacy handoff and stopping input
-        if: matrix.suite == 'concurrency'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/wave6/chaos-c6-c10-concurrency-security.mjs

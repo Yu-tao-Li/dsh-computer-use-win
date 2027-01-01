@@ -58,7 +58,7 @@ const healthName='mcp__wincu__windows_computer_use_health';
 let retired=0;
 const info=()=>{
   const ps=`$ErrorActionPreference='Stop'
-$roots=@(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${process.pid}" | Where-Object { $_.CommandLine -like '*server.mjs*' })
+$roots=@(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${process.pid}" | Where-Object { $_.ProcessId -ne $PID -and $_.Name -eq 'node.exe' -and $_.CommandLine -like '*server.mjs*' })
 $ids=@($roots | ForEach-Object { $_.ProcessId })
 $kids=@($roots | ForEach-Object {Get-CimInstance Win32_Process -Filter "ParentProcessId = $($_.ProcessId)"})
 $mem=@($roots | ForEach-Object {Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue})
