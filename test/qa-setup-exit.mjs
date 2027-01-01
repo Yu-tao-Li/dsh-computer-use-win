@@ -77,7 +77,15 @@ try {
     assert.ok(!language.handoffSuspend);
   }
   const setup=await waitWindow(w=>isSetup(w)&&/Setup/i.test(w.name),'SETUP');
-  const initial=await treeFor(setup);
+  let initial;
+  try { initial=await treeFor(setup); }
+  catch(e) {
+    if(process.env.BUILD!=='shipped'|| !/No top-level window matched/.test(e.message))throw e;
+    console.log('FIRST_READ_MISSED_SETUP');
+    await delay(1200);
+    const after=await waitWindow(w=>same(w,setup),'SAME');
+    initial=await treeFor(after);
+  }
   const onWelcome=JSON.stringify(initial.tree).includes('Welcome');
   console.log('WELCOME',onWelcome);
   assert.ok(onWelcome, 'Stop unless on the initial Welcome page');
@@ -99,10 +107,28 @@ try {
   console.log('PROMPT',kind,tree.desktop);
   assert.ok(['confirm_choice','confirm_exit'].includes(kind));
   const no=await lookup(dialog,'No',7);
-  const neighbor=await treeFor(setup);
-  assert.ok(neighbor.tree);
+  const interleaved=process.env.SEQUENCE==='owner';
+  if(interleaved) {
+    const neighbor=await treeFor(setup);
+    assert.ok(neighbor.tree);
+    console.log('OWNER_READ',JSON.stringify({containsId:JSON.stringify(neighbor).includes(no.elementId),sameRequest:same(setup,dialog),owner:setup.nativeWindowHandle,prompt:dialog.nativeWindowHandle,ownerRoot:neighbor.windowObservation?.hwnd,childRoot:tree.windowObservation?.hwnd}));
+  }
   await delay(1250);
-  const result=await push(dialog,no);
+  let result;
+  try { result=await push(dialog,no); }
+  catch (e) {
+    if(!/ELEMENT_STALE: Element belongs to a different target/.test(e.message))throw e;
+    console.log('REFUSAL',interleaved,'ELEMENT_STALE');
+    if(!interleaved)throw e;
+    const stillThere=await windows();
+    assert.ok(stillThere.some(w=>same(w,dialog)) && stillThere.some(w=>same(w,setup)));
+    const observed=await treeFor(dialog);
+    assert.equal(observed.nativeDialog?.kind,kind);
+    const fresh=await lookup(dialog,'No',7);
+    console.log('REFRESH',JSON.stringify({sameNoId:fresh.elementId===no.elementId,kind,desktop:observed.desktop}));
+    await delay(1250);
+    result=await push(dialog,fresh);
+  }
   const handoff=!!(result.handoffSuspend||result.handoff);
   console.log('EXIT_RESULT',JSON.stringify({stale,current,kind,code:result.code,outcome:result.outcomeState,handoff}));
   await delay(300);

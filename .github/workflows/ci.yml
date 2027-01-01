@@ -11,11 +11,16 @@ jobs:
       matrix:
         build: [shipped, candidate]
         suite: [current, background]
-    name: Installed ${{ matrix.build }} / ${{ matrix.suite }}
+        sequence: [prompt, owner]
+        exclude:
+          - build: shipped
+            sequence: owner
+    name: Installed ${{ matrix.build }} / ${{ matrix.suite }} / ${{ matrix.sequence }}
     runs-on: windows-latest
     timeout-minutes: 13
     env:
       BUILD: ${{ matrix.build }}
+      SEQUENCE: ${{ matrix.sequence }}
       SUITE: ${{ matrix.suite }}
       WCU_INDICATOR: '0'
       WCU_BROWSER_HEADLESS: '1'
