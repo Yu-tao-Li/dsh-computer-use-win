@@ -1067,6 +1067,59 @@ console.log(JSON.stringify({ hookSupported: Array.isArray(globalThis.__WCU_LOADE
     results.r3P14AndP24HandoffGuardAndUnlockMeta = { passed: true };
   }
 
+  // Keep late tool replies from replacing an active card or reversing a human decision.
+  for (const decision of ['superseded', 'turn_ended', 'parallel', 'stop', 'complete', 'complete_then_stop']) {
+    const store = createHandoffStore({ controlDir: path.join(root, 'handoff-' + decision) });
+    try {
+      const run = createHandoffExecuteMiddleware({ handoffStore: store });
+      const sessionId = 'handoff-races';
+      const agent = { session: { id: sessionId }, phase: { kind: 'running', turn: 1 } };
+      const exec = { name: 'mcp__wincu__windows_computer_use_click', agent };
+      const event = { handoffSuspend: true, handoff: { reason: 'confirm_choice', outcomeState: 'dispatched_unverified' } };
+      let release;
+      const late = run(exec, () => new Promise(resolve => { release = resolve; }));
+      const sent = run(exec, async () => event);
+      const card = await waitUntil(() => store.getSnapshot().current, 'manual choice');
+      const blocked = run(exec, () => assert.fail('must not replay a write'));
+      const respond = op => {
+        const current = store.getSnapshot().current;
+        assert.equal(current.handoffId, card.handoffId);
+        assert.equal(store.handleAction({ op, sessionId, handoffId: card.handoffId,
+          revision: current.revision, source: 'desktop_overlay' }).ok, true);
+      };
+      if (decision === 'superseded') store.requestHandoff({ sessionId, reason: 'confirm_exit' });
+      if (decision === 'turn_ended') store.markTurnEnded(card.handoffId);
+      if (decision.startsWith('complete')) respond('complete');
+      if (decision.endsWith('stop')) respond('stop');
+      const before = store.getSnapshot();
+      release(event);
+      await new Promise(resolve => setImmediate(resolve));
+      const after = store.getSnapshot();
+      assert.equal(after.epoch, before.epoch, 'a late result must not create another card');
+      assert.equal(after.state, before.state);
+      assert.equal(after.current?.handoffId, before.current?.handoffId);
+      if (decision === 'parallel') respond('stop');
+      const interrupted = result => {
+        assert.equal(result.isError, true);
+        assert.equal(result.code, 'WCU_HANDOFF_INTERRUPTED');
+        assert.doesNotMatch(JSON.stringify(result), /USER_HANDOFF_COMPLETED|handoffResumed/);
+      };
+      interrupted(await late);
+      for (const result of await Promise.all([sent, blocked])) {
+        if (decision === 'complete') {
+          assert.equal(result.handoffResumed, true);
+          assert.equal(result.resumePayload.readOnlyVerifyRequired, true);
+          assert.equal(result.resumePayload.replayPreviousWrite, false);
+        } else if (decision.endsWith('stop') || decision === 'parallel') {
+          assert.equal(result.error.message, 'COMPUTER_USE_STOPPED_IN_DSH');
+        } else interrupted(result);
+      }
+    } finally {
+      store.close();
+    }
+  }
+  results.handoffInterruption = { passed: true };
+
   // =========================================================================
   // 6. Wave4D-5 R3 P2-8: `resolveRecipeRootsLocal(env)` Direct Env Support
   // =========================================================================

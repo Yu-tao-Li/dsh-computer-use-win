@@ -13,7 +13,7 @@ jobs:
       matrix:
         scenario: [superseded, ended, stop, complete, late_stop, late_complete, parallel]
     env:
-      BASELINE: '1'
+      BASELINE: '0'
       SCENARIO: ${{ matrix.scenario }}
       WCU_INDICATOR: '0'
     steps:
@@ -25,3 +25,30 @@ jobs:
           node-version: 24
       - run: npm ci --no-audit --no-fund
       - run: node test/qa-check-handoff-outcomes.mjs
+  adjacent:
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [pwsh.exe, powershell.exe]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      WINDOWS_CU_POWERSHELL: ${{ matrix.shell }}
+      WCU_INDICATOR: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - run: node test/v7-iter4-w10-handoff-decouple.mjs
+      - run: node test/v7-w6-handoff-security.mjs
+        if: always()
+      - run: node test/handoff-store.mjs
+        if: always()
+      - run: node test/v7-w5-dsh-plugin-hub.mjs
+        if: always()
+      - run: node test/v7-iter6-w08-sso-handoff-tar.mjs
+        if: always()
