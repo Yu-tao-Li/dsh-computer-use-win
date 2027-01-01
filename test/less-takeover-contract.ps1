@@ -16,9 +16,11 @@ public static class WindowsComputerUseNative {
  public static ProcessIdentity ReadInputProcess(uint pid,bool checkImage){return new ProcessIdentity();}
  public static uint ReadCurrentIntegrity(){return 8192;}
  public struct POINT {public int x,y;}
- public static long Front, AtPoint; public static int CursorX, CursorY, Gives, Sets, ResponsiveCalls; public static bool Menu, RefuseGive, Responsive;
+ public static long Front, AtPoint; public static int CursorX, CursorY, Gives, Sets, ResponsiveCalls, ReleaseCalls; public static bool Menu, RefuseGive, Responsive, Iconic;
  public static Dictionary<long,uint> Pids=new Dictionary<long,uint>(); public static List<long> Popups=new List<long>();
- public static void Reset(){Front=AtPoint=0;CursorX=CursorY=Gives=Sets=ResponsiveCalls=0;Menu=RefuseGive=Responsive=false;Pids.Clear();Popups.Clear();}
+ public static void Reset(){Front=AtPoint=0;CursorX=CursorY=Gives=Sets=ResponsiveCalls=ReleaseCalls=0;Menu=RefuseGive=Responsive=Iconic=false;Pids.Clear();Popups.Clear();}
+ public static bool IsIconic(IntPtr h){return Iconic && h.ToInt64()==200;}
+ public static string[] ReleaseOwnedInput(){ReleaseCalls++;return new string[0];}
  public static bool IsResponsive(IntPtr h){ResponsiveCalls++;return Responsive;}
  public static IntPtr GetForegroundWindow(){return new IntPtr(Front);}
  public static bool GetCursorPos(ref POINT p){p.x=CursorX;p.y=CursorY;return true;}
@@ -215,4 +217,41 @@ Assert-Equal "$($N::CursorX),$($N::CursorY)" '900,900' 'a pointer the user moved
 Scene
 Invoke-Guarded { 'Toggle' } $element | Out-Null
 Assert-Equal $N::Gives 0 'nothing to give back'; $checks+='UIA guard'
+
+# 11. Low disruption (#82): closed recorded work window refuses untargeted input instead of falling back to user's front window.
+Scene
+$script:WcuLowDisruption=$true
+$script:WcuSeries='["s",1]'
+$script:InputWindow=@{series='["s",1]';hwnd=[int64]250;at=0}
+Expect-Error {Resolve-InputWindow ([pscustomobject]@{})} 'INPUT_TARGET_LOST'
+$script:InputWindow=@{series=$null;hwnd=[int64]0;at=0}
+Assert-Equal (Resolve-InputWindow ([pscustomobject]@{})) 100 'no recorded work window yet still resolves front window (unconfirmed)'
+$checks+='lost work window refused in quiet'
+
+# 12. Low disruption (#82): minimized target window stays minimized and refuses real input.
+Scene
+$script:WcuLowDisruption=$true
+$N::Iconic=$true
+Expect-Error {Start-Input -InputObject $target -Hwnd 200} 'WCU_TARGET_MINIMIZED'
+Assert-Equal $N::Front 100 'minimized refusal never steals foreground'
+$checks+='minimized target kept minimized'
+
+# 13. Low disruption (#28): user switching foreground away between batch steps stops without reclaiming focus.
+Scene
+$script:WcuLowDisruption=$true
+$N::Pids[400]=3; $N::Front=400
+$script:BatchBorrowedForeground=@{series='["s",1]';user=[int64]100;target=[int64]200;at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
+Expect-Error {Start-Input -InputObject ([pscustomobject]@{nativeWindowHandle=200;_wcuBatchStep=$true}) -Hwnd 200} 'WCU_USER_SWITCHED_WINDOW'
+Assert-Equal $N::Front 400 'user chosen window remains in front'
+Assert-Equal $N::ReleaseCalls 1 'plugin-owned input released on user switch abort'
+# Owned popup of target (211 -> owner 200) is NOT treated as a user switch.
+Scene
+$script:WcuLowDisruption=$true
+$N::Pids[211]=2; $N::Front=211
+$script:BatchBorrowedForeground=@{series='["s",1]';user=[int64]100;target=[int64]200;at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
+$stPopup=Start-Input -InputObject ([pscustomobject]@{nativeWindowHandle=200;_wcuBatchStep=$true}) -Hwnd 200
+Assert-Equal $stPopup.activePopup 211 'owned popup continues batch cleanly'
+$script:WcuLowDisruption=$false
+$checks+='batch user switch respected'
+
 Write-Output ('PASS less takeover: '+($checks -join ', ')+' (fake APIs only)')

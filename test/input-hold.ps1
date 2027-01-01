@@ -133,6 +133,7 @@ Check ([WindowsComputerUseNative]::PendingInputAfter($userInput, 1, 0, 0) -eq 0)
 # What the server reads before borrowing, and a hook pair that comes and goes.
 $state=[WcuInputHold]::UserState()
 Check ($null -ne $state -and $state.Notification -ge 0) 'The user state reads'
+Check ($state.LastInputAgeMs -ge -1) 'LastInputAgeMs is populated or -1 when filtered as own input'
 Check ($null -ne $state.HeldKeys -and $state.HeldKeys -is [string[]]) 'HeldKeys is a string array'
 Check ($null -ne [WindowsComputerUseNative].GetMethod('ReleaseOwnedInput')) 'The scoped release sweep exists'
 Check ($null -eq [WcuInputHold]::End($null)) 'Ending without a hold says nothing'
