@@ -128,7 +128,7 @@ process.env.TEMP = root;
 process.env.TMP = root;
 
 try {
-  for (const entry of ['mcp', 'scripts', 'extension', 'extension-host', 'package.json', 'docs']) {
+  for (const entry of ['mcp', 'scripts', 'extension', 'extension-host', 'package.json']) {
     await cp(new URL('../' + entry, import.meta.url), path.join(pluginRoot, entry), {
       recursive: true,
       filter: src => !/^FILE_(LOG|INDEX|HISTORY)\./.test(path.basename(String(src))) && !String(src).endsWith('.file-log.lock'),
@@ -1930,7 +1930,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       await clearRememberedChoice();
       const shadowRoot = await mkdtemp(path.join(root, 'shadow-plugin-longdir-'));
       try {
-        for (const entry of ['mcp', 'scripts', 'extension', 'extension-host', 'package.json', 'docs']) {
+        for (const entry of ['mcp', 'scripts', 'extension', 'extension-host', 'package.json']) {
           await cp(path.join(pluginRoot, entry), path.join(shadowRoot, entry), { recursive: true });
         }
         const shadowPeers = path.join(shadowRoot, 'node_modules', '@deepseek-ai');
