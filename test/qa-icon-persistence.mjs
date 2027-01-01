@@ -214,22 +214,27 @@ try {
       seen.push([k,during,after,whileActive,idle,...readback]);
     } finally {lane.seriesActive=()=>false;await page.close().catch(()=>{});}
   }
-  lane.close();lane=null;
   await end();
   const first=reportStore('closed');
   await open(false);
   const restart={};
+  let workerReady=false;
+  try{
+    await waitFor(async()=> (await tools.send('Target.getTargets')).targetInfos.some(t=>t.type==='service_worker' && t.url.startsWith('chrome-extension://'+id+'/')));
+    workerReady=true;
+  }catch{ console.log('EXTENSION observation missing after restart'); }
   for (const k of Object.keys(icons)){
     const page=await fixturePage(tools,base+k);
     await page.send('Page.bringToFront');
     await waitFor(()=>page.evaluate('document.readyState==="complete"').catch(()=>false));
     await quietMs(1100);
-    restart[k]=await currentIcon(k);
+    restart[k]=workerReady ? await currentIcon(k) : 'unavailable';
     await page.close();
   }
   console.log('RELOADED',JSON.stringify(restart));
   await end();
   const last=reportStore('restarted-then-closed');
+  assert.ok(workerReady,'extension not ready for second readout');
   assert.ok(hits.get('missing.ico')>0);
   assert.ok(hits.get('own.svg')>0);
   assert.ok(last.valid.includes('own'),'valid control must persist');
@@ -241,6 +246,11 @@ try {
     }else{
       assert.equal(classify(during.href),'badge');
       assert.ok(after.changes>0);
+      if(k==='broken') {
+        assert.ok(first.broken.includes('badge'));
+        assert.ok(last.broken.includes('badge'));
+        assert.equal(restart.broken,'badge');
+      }
     }
   }
   console.log('PERSISTED',process.env.REVISION, 'brokenBadge', last.broken.includes('badge'), 'missingBadge',last.missing.includes('badge'));
