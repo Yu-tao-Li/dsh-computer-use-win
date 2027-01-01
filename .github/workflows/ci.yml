@@ -17,10 +17,4 @@ jobs:
           node-version: 24
       - run: npm ci --no-fund --no-audit
       - run: node test/install-electron.mjs
-      - name: Verify state changes in rendered popup and sidebar pages
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          $ErrorActionPreference='Stop'
-          & "$pwd/node_modules/electron/dist/electron.exe" test/check-connector-ui.cjs
-          if ($LASTEXITCODE -ne 0) { throw "Page verification failed" }
+      - run: node test/run-connector-ui.mjs

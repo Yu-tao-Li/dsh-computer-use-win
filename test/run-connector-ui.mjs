@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import electron from 'electron';
+const result = spawnSync(electron,[fileURLToPath(new URL('./check-connector-ui.cjs',import.meta.url))],{encoding:'utf8',windowsHide:true,timeout:100000,maxBuffer:1024*1024});
+console.log(result.stdout);
+console.log(result.stderr);
+assert.ifError(result.error);
+assert.equal(result.status, 0);
+assert.equal(result.stdout.match(/^UI PASS /gm)?.length,8);
+assert.match(result.stdout,/TESTED 8 connector documents, 0 external requests/);
+console.log('ELECTRON exit',result.status);
