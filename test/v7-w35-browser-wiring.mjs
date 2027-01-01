@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpTestClient } from './mcp-test-client.mjs';
-import { copyExtensionFixture } from './copy-extension-fixture.mjs';
+import { copyExtensionFixture, mockUiaEntry } from './copy-extension-fixture.mjs';
 import { TOOL_NAMES, LITE_TOOL_NAMES, UIA_TREE_SCOPES, BATCH_ACTIONS } from '../mcp/catalog.mjs';
 import { buildOutline } from '../mcp/browser-outline.mjs';
 import { BrowserLane } from '../mcp/browser.mjs';
@@ -668,7 +668,7 @@ try {
       filter: source => !/^FILE_(LOG|INDEX|HISTORY)\./.test(path.basename(String(source))) && !String(source).endsWith('.file-log.lock'),
     });
     await mkdir(path.join(mockRoot, 'scripts'), { recursive: true });
-    await writeFile(path.join(mockRoot, 'scripts/windows-uia.ps1'), `param([switch]$Persistent)
+    await writeFile(path.join(mockRoot, 'scripts/windows-uia.ps1'), `${mockUiaEntry}
 Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
 [Console]::WriteLine((@{type='ready';protocol=1;pid=$PID}|ConvertTo-Json -Compress))
 while($null -ne ($line=[Console]::In.ReadLine())){

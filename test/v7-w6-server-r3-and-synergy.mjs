@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpTestClient } from './mcp-test-client.mjs';
-import { copyExtensionFixture } from './copy-extension-fixture.mjs';
+import { copyExtensionFixture, mockUiaEntry } from './copy-extension-fixture.mjs';
 import { TOOL_NAMES, LITE_TOOL_NAMES } from '../mcp/catalog.mjs';
 import { createArtifactBridge } from '../mcp/artifact-bridge.mjs';
 import { mintGrant, signTraceScope } from '../mcp/policy.mjs';
@@ -63,7 +63,7 @@ async function stopClient(client) {
   clearTimeout(timer);
 }
 
-const MOCK_PS1 = `param([switch]$Persistent)
+const MOCK_PS1 = `${mockUiaEntry}
 Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)

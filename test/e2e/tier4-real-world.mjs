@@ -228,7 +228,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     feature: 'F6',
     features: ['F5', 'F6', 'F8'],
     issues: ['104'],
-    name: 'Scenario 3: Browser-only + lazy preset spawns 0 PS helpers, reduces context, and navigates local headless page',
+    name: 'Scenario 3: Browser-only + lazy preset starts no desktop backend, reduces context, and navigates local headless page',
     async run() {
       const pageSrv = await createHttpTestServer((req, res) => {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -267,8 +267,8 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
 
           parseToolJson(await browserOnlyClient.call(`${PFX}tools`, { operation: 'enable', names: ['set_value', 'snapshot', 'close_window', 'list_windows'] }));
           const nav = await browserOnlyClient.call(`${PFX}set_value`, { elementId: 'new-tab', value: pageSrv.baseUrl });
-          if (nav.isError && /BROWSER_LANE_UNAVAILABLE/.test(toolErrorText(nav))) {
-            // If Chromium/Edge binary is absent on host, still assert 0 PowerShell spawns.
+          if (nav.isError && /BROWSER_LANE_UNAVAILABLE: Google Chrome or Microsoft Edge is needed/.test(toolErrorText(nav))) {
+            // If Chromium/Edge binary is absent on host, still assert the desktop backend stayed off.
             assert.equal(await fake.spawnCount(), 0);
             return;
           }
@@ -281,7 +281,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
           const allText = snap.content.map(c => c.text || '').join('\n');
           assert.match(allText, /Browser Only Heading|Click Fixture|E2E Browser Fixture/);
           await browserOnlyClient.call(`${PFX}close_window`, { browserTab: tabId });
-          assert.equal(await fake.spawnCount(), 0, 'Browser-only workflow must spawn ZERO PowerShell helpers');
+          assert.equal(await fake.spawnCount(), 0, 'Browser-only workflow must never start the desktop backend');
         } finally {
           await fullClient.close();
           await browserOnlyClient.close();
