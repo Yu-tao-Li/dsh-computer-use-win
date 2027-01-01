@@ -57,7 +57,10 @@ const desktop=startBackgroundDesktop();
 await desktop.ready;
 const stateFile=path.join(root,'desktop.json');
 await writeFile(stateFile,JSON.stringify({name:desktop.name}));
-const sample=spawn(ps,[...backgroundDesktopArgs(desktop.name),'-Executable',executable,'-EntryPath',path.join(root,'project.txt')],{cwd:root,windowsHide:true,stdio:['pipe','ignore','inherit']});
+// Only the worker starts with SW_HIDE. The GUI stays in the worker's private desktop and job.
+await writeFile(path.join(root,'worker.mjs'),"import {spawn} from 'node:child_process'; const fixture=spawn(process.env.LOCAL_WIZ,[],{stdio:'ignore',windowsHide:false}); fixture.once('exit',c=>process.exitCode=c??1);");
+process.env.LOCAL_WIZ=executable;
+const sample=spawn(ps,[...backgroundDesktopArgs(desktop.name),'-Executable',process.execPath,'-EntryPath',path.join(root,'worker.mjs')],{cwd:root,windowsHide:true,stdio:['pipe','ignore','inherit']});
 sample.stdin.on('error',()=>{});
 const client=new McpTestClient(process.execPath,['mcp/server.mjs'],{env:{...process.env,WCU_DSH_HOST:'1',WCU_BACKGROUND_FILE:stateFile,WCU_DATA_DIR:path.join(root,'data'),DSH_HOME:path.join(root,'dsh'),WCU_INDICATOR:'0',WCU_BROWSER_LANE:'off',WCU_WORK_MODE:'quiet'}});
 const call=async (name,args={})=>{
@@ -76,6 +79,7 @@ const visibleWindow=async (pid,name)=>{
     const result=await call('list_windows');
     const w=result.windows?.find(v=>v.processId===pid&&v.name===name);
     if(w)return w;
+    if(i===0||i===35)console.log('WINDOW_DIAG',JSON.stringify({matches:result.windows?.filter(w=>w.processId===pid).map(w=>[w.desktop,w.name?.startsWith("CUWin")]),counts:result.windows?.filter(w=>w.desktop==='background').length,err:result.hiddenDesktopError?.split(':')[0],keys:Object.keys(result),exit:sample.exitCode,notes:await notes().catch(()=>null)}));
     await delay(150);
   }
   throw Error('No matching local fixture '+name);
