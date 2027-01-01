@@ -3644,7 +3644,7 @@ app.whenReady().then(async()=>{
 
     // (b) Outside Settings (/wincu doctor liveExtensionActions): sends POST openStore=firefox (NOT edge),
     //     and falls back to path-localized Firefox AMO URL (without ?hl=) when store open fails.
-    const fxDoctorCmd={kind:'success',text:'Doctor check\n<!--wcu-cmd:v1:'+JSON.stringify({
+    const fxDoctorCmd={kind:'success',text:'本对话：桌面操控 关 · 浏览器操控 关\n全局自检：WARN\n<!--wcu-cmd:v1:'+JSON.stringify({
       cmd:'doctor',overall:'warn',
       layers:[
         {index:1,id:'desktop_backend',status:'ok',healthy:true,summary:'ok',detail:''},
@@ -3657,6 +3657,9 @@ app.whenReady().then(async()=>{
     await until("!document.querySelector('#command-row [data-wincu-doctor]')");
     await evaluate("window.fetchCalls=[];window._a4StoreStatus=200;window.renderCommand("+JSON.stringify(fxDoctorCmd)+",'zh');void 0");
     await until("!!document.querySelector('#command-row [data-wincu-doctor-fix=open_store]')");
+    const chatSummary=await evaluate(`(()=>{const text=document.querySelector('#command-row [data-wincu-cmd-kind=doctor] .wcu-command-text');
+      return [text.textContent,text.title,getComputedStyle(text).whiteSpace];})()`);
+    assert.deepEqual(chatSummary,['本对话：桌面操控 关 · 浏览器操控 关','本对话：桌面操控 关 · 浏览器操控 关\n全局自检：WARN','normal']);
     await evaluate("document.querySelector('#command-row [data-wincu-doctor-fix=open_store]').click()");
     await until("document.querySelector('#command-row [data-wincu-doctor-ext-action]')?.dataset.wincuDoctorExtAction==='store-opened'");
     assert.ok(await evaluate("window.fetchCalls.some(c=>c.method==='POST'&&c.url==='/dsh-computer-use-win/api/browser-extension?openStore=firefox&hl=zh-CN')"),'Outside-settings DoctorPanel opens Firefox AMO store');
@@ -4179,6 +4182,26 @@ app.whenReady().then(async()=>{
       [zh.doctorAskDshReparse,zh.doctorAskDshExtBlockedReparse,zh.doctorAskDshTabBlockedReparse],
       'ReparsePoint split must copy dedicated reparse templates across L2/L3/L4'
     );
+
+    for(const [controlsDisabled,expected] of [[true,'桌面和浏览器操控均已关闭'],[false,'未选用操控工具']]){
+      const idleReport=await runDoc({
+        desktopBackend:{bridgeState:'idle',controlsDisabled,registeredTools:0},
+        extensionPipe:{enabled:false},extensionConnection:{enabled:false},targetProbe:{activeTabs:0}
+      });
+      await setDoctorReportAndRefresh(idleReport);
+      await until("document.querySelector('[data-wincu-settings] .wcu-doctor-summary')?.textContent.includes("+JSON.stringify(expected)+")");
+      assert.equal(await evaluate("!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-fix=restart_bridge]')"),false);
+      assert.equal(await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-check-bar]')?.dataset.state"),'idle');
+    }
+
+    const accessDenied=await runDoc({
+      extensionPipe:{...okL2Probe(),hostStatus:{stage:'connect',reason:'access_denied',win32Error:5}},
+      extensionConnection:{enabled:true,connected:false,extensionInstalled:true},targetProbe:{activeTabs:0}
+    });
+    await setDoctorReportAndRefresh(accessDenied);
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor-layer=extension_pipe]')?.textContent.includes('同一个普通 Windows 用户')");
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-layer=extension_pipe] [data-wincu-doctor-fix]')"),false);
+    assert.equal(await evaluate("window._g2PostCalls.length"),0);
 
     await setDoctorReportAndRefresh(pipeSecretZh,'zh');
     await until("!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-ask-dsh=extension_pipe]')");

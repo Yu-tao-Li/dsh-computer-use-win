@@ -738,10 +738,52 @@ try {
       createRepairNativeHostHandler,
       createSerializedExtensionHostController,
     } = await import('../mcp/dsh-plugin.mjs');
+    // Exercise the same settings filter and bridge accounting used by the host.
+    const configFile = path.join(root, 'control-settings.json');
+    await writeFile(configFile, '{}');
+    for (const [settings, count, expected, copy] of [
+      [{ computerUseEnabled: false, browserEnabled: false }, 0, 'CONTROLS_DISABLED', /均已关闭/],
+      [{ computerUseEnabled: false, browserEnabled: false }, 1, 'CONTROLS_DISABLED', /均已关闭/],
+      [{ toolPreset: 'custom', enabledTools: [] }, 0, 'NO_CONTROL_TOOLS', /未选用/],
+      [{ toolPreset: 'custom', enabledTools: ['tools'] }, 1, 'NO_CONTROL_TOOLS', /未选用/],
+      [{ computerUseEnabled: false, desktopTarget: 'hyperv' }, 23, 'OK', /浏览器工具已注册/],
+      [{ computerUseEnabled: false, browserEnabled: false, desktopTarget: 'hyperv' }, 0, 'CONTROLS_DISABLED', /均已关闭/],
+      [{}, 0, 'BRIDGE_DISCONNECTED', /未连接/],
+    ]) {
+      let vmChecks = 0;
+      const probe = createHostDoctorProbes({
+        root, runtime: { configFile }, platform: 'win32', probeVm: () => { vmChecks++; },
+        getDesired: () => ({ computerUseEnabled: true, browserEnabled: true, toolPreset: 'full', ...settings }),
+        getBridgeDiag: () => ({ registeredToolCount: count }),
+        getConnection: () => count ? {} : null,
+        getSelectionPending: () => 0,
+      });
+      const report = await runFourLayerDoctor({ desktopBackend: await probe.desktopBackend() }, { locale: 'zh' });
+      const layer = report.layers[0];
+      assert.equal(layer.code, expected);
+      assert.match(layer.summary, copy);
+      assert.equal(layer.facts.registeredTools, count);
+      assert.equal(vmChecks, 0);
+      if (expected === 'BRIDGE_DISCONNECTED') assert.equal(layer.fix?.action, 'restart_bridge');
+      else assert.equal(layer.fix, null);
+      assert.equal(Boolean(layer.idle), ['NO_CONTROL_TOOLS', 'CONTROLS_DISABLED'].includes(expected));
+    }
+
     const probeRoot = path.join(root, 'issue-208-probes');
     const hostDir = path.join(probeRoot, 'browser-host');
     const stateFile = path.join(probeRoot, 'ext-state.json');
     await mkdir(probeRoot, { recursive: true });
+    const noFiles = createHostDoctorProbes({
+      root: probeRoot, runtime: { browserExtension: { secretFile: path.join(hostDir, 'secret'), stateFile } },
+      getDesired: () => ({ browserEnabled: true, browserExtension: true }),
+      getExtensionDiagnostics: () => ({
+        hostStatus: { stage: 'connect', state: 'waiting', reason: 'access_denied', at: new Date().toISOString() },
+      }),
+    });
+    const missing = await runFourLayerDoctor({ extensionPipe: await noFiles.extensionPipe() });
+    assert.equal(missing.layers[1].code, 'PIPE_SECRET_UNREADABLE');
+    assert.equal(missing.layers[1].fix?.action, 'repair_native_host');
+
     // Mirror #208: browser-host/ and ext-state.json do NOT exist yet when ACL blocks install.
     let installMode = 'acl';
     const ctrl = createSerializedExtensionHostController({

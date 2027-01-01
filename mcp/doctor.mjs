@@ -1251,6 +1251,21 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       askDshPromptKey: 'doctorAskDshDesktopRuntime',
     };
   }
+  // A management entry can remain registered even when there are no control tools.
+  if (bridgeState === 'idle' && !bridgeStartupErrorCode && uiaOk && screenshotOk) {
+    return {
+      id: 'desktop_backend', label, index: 1, status: 'ok', healthy: true, idle: true,
+      code: raw.controlsDisabled ? 'CONTROLS_DISABLED' : 'NO_CONTROL_TOOLS',
+      summary: raw.controlsDisabled
+        ? (isEn ? 'Desktop and browser controls off' : '桌面和浏览器操控均已关闭')
+        : (isEn ? 'No control tools selected' : '未选用操控工具'),
+      detail: raw.controlsDisabled
+        ? (isEn ? 'Turn on the control you need in Settings.' : '需要时，在总开关里打开对应的操控。')
+        : (isEn ? 'Choose a tool preset or select the tools you need.' : '在工具预设中选择一个预设，或勾选需要的工具。'),
+      facts: { ...facts, idle: true },
+      fix: null,
+    };
+  }
   if (bridgeState === 'disconnected' || bridgeState === 'error') {
     const abiMismatchDetail = bridgeStartupErrorCode === 'BRIDGE_HOST_ABI_MISMATCH'
       ? (isEn
@@ -1263,17 +1278,19 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       index: 1,
       status: 'error',
       code: 'BRIDGE_DISCONNECTED',
-      summary: isEn ? 'Desktop control service not connected' : '桌面操控服务未连接',
+      summary: raw.browserOnly
+        ? (isEn ? 'Browser tools not connected' : '浏览器工具未连接')
+        : (isEn ? 'Desktop control service not connected' : '桌面操控服务未连接'),
       detail: abiMismatchDetail
         || (raw.error
           ? redactOneLine(raw.error, redact, 200)
-          : (isEn ? 'Desktop automation backend process is not ready.' : '桌面操控后端进程未就绪')),
+          : (isEn ? 'The control service is not ready.' : '操控服务未就绪')),
       facts,
       fix: { action: 'restart_bridge', labelKey: 'doctorRestartBridge' },
       askDshPromptKey: 'doctorAskDshDesktopBackend',
     };
   }
-  if (registeredTools === 0 && (configuredTools === null || configuredTools > 0)) {
+  if (bridgeState !== 'idle' && registeredTools === 0 && (configuredTools === null || configuredTools > 0)) {
     return {
       id: 'desktop_backend',
       label,
@@ -1392,6 +1409,9 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       : ` · 最近拦截 ${lastInterception.code || lastInterception.reason}${lastInterception.channel ? `(${lastInterception.channel})` : ''}`)
     : '';
   const vmNote = vmMode ? ` · VM ${vmBackend}${vmTarget ? `(${vmTarget})` : ''}` : '';
+  const registration = registeredTools === null ? '' : raw.lazyTools && registeredTools === 1
+    ? (isEn ? 'One global entry, tools loaded on demand' : '全局已注册 1 个入口，工具按需加载')
+    : (isEn ? `Globally registered tools: ${registeredTools}` : `全局已注册 ${registeredTools} 项工具`);
 
   return {
     id: 'desktop_backend',
@@ -1399,12 +1419,12 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
     index: 1,
     status: 'ok',
     code: 'OK',
-    summary: vmMode
-      ? (isEn ? `VM desktop service ready (${vmBackend})` : `虚拟机桌面服务已就绪（${vmBackend}）`)
-      : (isEn ? 'Desktop service ready' : '桌面服务已就绪'),
-    detail: isEn
-      ? `${registeredTools !== null ? `${registeredTools} tools loaded · ` : ''}${privilegeLabel} privileges${vmNote}${interceptNote}`
-      : `${registeredTools !== null ? `已加载 ${registeredTools} 项工具 · ` : ''}${privilegeLabel}权限${vmNote}${interceptNote}`,
+    summary: raw.browserOnly
+      ? (isEn ? 'Browser tools registered' : '浏览器工具已注册')
+      : vmMode
+        ? (isEn ? `VM desktop service ready (${vmBackend})` : `虚拟机桌面服务已就绪（${vmBackend}）`)
+        : (isEn ? 'Desktop service ready' : '桌面服务已就绪'),
+    detail: [registration, isEn ? `${privilegeLabel} privileges` : `${privilegeLabel}权限`].filter(Boolean).join(' · ') + vmNote + interceptNote,
     facts,
     fix: null,
   };
@@ -1802,7 +1822,11 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       askDshPromptKey: 'doctorAskDshPipe',
     };
   }
-  if (win32Error === 5 || hostReason === 'access_denied' || hostErrorCode === 'EACCES' || listenerErrorCode === 'EACCES') {
+  // Configuration errors have their own repair actions and privacy guidance.
+  const keyUnreadable = !secretReadable || hostReason === 'secret_unreadable' || lastHandshake.reason === 'secret_unreadable';
+  const configUnreadable = !configReadable || hostReason === 'config_unreadable';
+  if (!keyUnreadable && !configUnreadable &&
+      (win32Error === 5 || hostReason === 'access_denied' || hostErrorCode === 'EACCES' || listenerErrorCode === 'EACCES')) {
     const HOST_DIAG_FRESH_MS = 5 * 60 * 1000;
     const nowMs = Number.isFinite(context.now) ? context.now : Date.now();
     const hostAtMs = typeof hostStatus.at === 'string' ? Date.parse(hostStatus.at) : NaN;
@@ -1817,10 +1841,6 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       hostStatus.state !== 'connected' &&
       hostStatusFresh &&
       !hostBrowserConnected &&
-      secretReadable &&
-      configReadable &&
-      hostReason !== 'secret_unreadable' &&
-      hostReason !== 'config_unreadable' &&
       serverElevated !== null &&
       hostElevated !== null &&
       serverElevated !== hostElevated,
@@ -1837,10 +1857,10 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
           ? 'The client and browser appear to be running at different privilege levels. Quit any administrator client processes, then restart both the browser and client under the same standard user account.'
           : '客户端与浏览器可能使用了不同的权限级别运行。请完全退出以管理员身份运行的客户端，再以同一普通用户账号重开浏览器和客户端。')
         : (isEn
-          ? 'Local extension connection was denied by system permission policy. Run both the browser and client under the same standard user account, then repair the local connection config.'
-          : '本地扩展连接被系统权限策略拒绝。请以同一普通用户账号运行浏览器和客户端，再点「修复本地连接配置」。'),
+          ? 'Check that the browser and client run under the same standard Windows account. If so, check application access policies.'
+          : '请确认浏览器和客户端都以同一个普通 Windows 用户运行。如果已一致，请检查应用访问策略。'),
       facts: privilegeMismatchSuspected ? { ...facts, privilegeMismatchSuspected: true } : facts,
-      fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
+      fix: null,
       askDshPromptKey: 'doctorAskDshPipe',
     };
   }
@@ -1870,7 +1890,7 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       askDshPromptKey: 'doctorAskDshPipe',
     };
   }
-  if (!secretReadable || hostReason === 'secret_unreadable' || lastHandshake.reason === 'secret_unreadable') {
+  if (keyUnreadable) {
     return {
       id: 'extension_pipe',
       label,
@@ -1886,7 +1906,7 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       askDshPromptKey: 'doctorAskDshPipeSecret',
     };
   }
-  if (!configReadable || hostReason === 'config_unreadable' || nativeHostIssue === 'launch-failed') {
+  if (configUnreadable || nativeHostIssue === 'launch-failed') {
     return {
       id: 'extension_pipe',
       label,
@@ -3252,6 +3272,8 @@ const ENGLISH_CODE_SUMMARIES = Object.freeze({
   SEGOE_ICONS_UNAVAILABLE: 'SegoeIcons.ttf glyph font is unavailable',
   BRIDGE_DISCONNECTED: 'Desktop control service not connected',
   NO_REGISTERED_TOOLS: 'No computer-use tools registered',
+  CONTROLS_DISABLED: 'Desktop and browser controls off',
+  NO_CONTROL_TOOLS: 'No control tools selected',
   BACKEND_UNHEALTHY: 'Desktop reading or screenshot check failed',
   UIPI_ELEVATED_WINDOWS: 'Administrator windows detected',
   BRIDGE_RECONNECTING: 'Desktop control service reconnecting',
@@ -3285,6 +3307,10 @@ const ENGLISH_CODE_SUMMARIES = Object.freeze({
 });
 
 const CODE_REMEDIATION_HINTS = Object.freeze({
+  PIPE_ACCESS_DENIED: Object.freeze({
+    zh: '确认浏览器和客户端都以同一个普通 Windows 用户运行',
+    en: 'Check that the browser and client run under the same standard Windows account',
+  }),
   WCU_HYPERV_DESKTOP_LOCKED: Object.freeze({
     zh: '在虚拟机窗口中解锁登录桌面后重新检查',
     en: 'Unlock the guest Windows desktop in the VM window and recheck',
@@ -3505,7 +3531,9 @@ export function buildQuickTroubleshootSummary(
   }
   const actionsText = actions.length > 0
     ? actions.slice(0, 3).join(isEn ? '; ' : '；')
-    : (isEn ? 'All layers healthy; no action required' : '全部通道正常，无需修复');
+    : overallRaw === 'ok' && counts.error === 0 && counts.warn === 0
+      ? (isEn ? 'All layers healthy. No action required.' : '全部通道正常，无需修复')
+      : (isEn ? 'Review the affected checks in Service status.' : '请查看服务状态中未通过的项目');
 
   const lines = isEn
     ? [
