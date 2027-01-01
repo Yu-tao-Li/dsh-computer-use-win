@@ -5694,6 +5694,11 @@ export function verifyExpectEffect(expectEffect, before = {}, after = {}, result
   }
 }
 
+function pendingDownloadReceipt(v7) {
+  return v7.dispatch === 'sent' && v7.transitionVerified === false &&
+    v7.transitionDiff?.expected?.kind === 'download_start' && !v7.transitionDiff.observed?.downloadBlockedReason;
+}
+
 export function applyExpectEffectToV7(v7, verdict) {
   if (!v7 || typeof v7 !== 'object' || !verdict || typeof verdict !== 'object') return v7;
   if (verdict.verified === true) {
@@ -5752,6 +5757,15 @@ export function applyExpectEffectToV7(v7, verdict) {
       ? { recoveryHint: 'Download was observed, but its initiating action cannot be uniquely attributed (only native links, observed redirect chains, and synchronous in-click triggers are auto-confirmed; delayed script timers require read-only verification); inspect downloads and do not retry automatically.' }
       : (typeof verdict.recoveryHint === 'string' && verdict.recoveryHint ? { recoveryHint: verdict.recoveryHint } : {})),
   };
+  if (pendingDownloadReceipt(v7)) {
+    // The click may already have reached the server. Switching input methods can submit it twice.
+    v7.recovery.suggestedAction = 'read_only_recheck';
+    delete v7.recovery.nextUntriedStrategy;
+    delete v7.recovery.escalationLadder;
+    if (v7.reason === 'transition_mismatch') {
+      v7.recovery.recoveryHint = 'The requested download is not confirmed. Check downloads on this tab or read the export status. Do not repeat the action automatically.';
+    }
+  }
   return v7;
 }
 
@@ -5820,7 +5834,7 @@ async function fallbackLookupDiagnosticHint({ app, domain, errorCode, action, da
 }
 
 export async function maybeAttachLearnedHint(v7, context = {}) {
-  if (!v7 || typeof v7 !== 'object') return null;
+  if (!v7 || typeof v7 !== 'object' || pendingDownloadReceipt(v7)) return null;
   const isCircuitBreaker = Boolean(
     context.circuitBreaker === true ||
     v7.recovery?.loopDetected === true ||

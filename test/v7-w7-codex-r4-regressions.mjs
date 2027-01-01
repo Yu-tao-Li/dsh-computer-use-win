@@ -1662,6 +1662,13 @@ if (runPart('6')) {
       }
       if (tc.expected) {
         assert.notEqual(payload.v7?.noVisibleEffect, true, `download_start ${tc.query} must clear noVisibleEffect once verified`);
+      } else {
+        const recovery = payload.v7.recovery;
+        assert.equal(recovery.retryable, false);
+        assert.equal(recovery.suggestedAction, 'read_only_recheck');
+        assert.match(recovery.recoveryHint, /do not (?:repeat|retry).*automatically/i);
+        assert.equal(recovery.nextUntriedStrategy, undefined);
+        assert.equal(recovery.escalationLadder, undefined);
       }
       const seenNames = (payload.downloads ?? []).map(d => d?.suggestedFilename || d?.name || '');
       if (tc.expectSeen === null) {

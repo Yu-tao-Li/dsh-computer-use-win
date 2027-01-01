@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdtemp,stat} from 'node:fs/promises';
 import path from 'node:path';import os from 'node:os';
 import {BrowserPipe, needsEdgeLauncher, waitForEdgeLauncher} from '../mcp/browser-pipe.mjs';
-import {BrowserLane, agentChromiumArgs} from '../mcp/browser.mjs';
+import {BrowserLane, agentChromiumArgs, formatChromiumStartupFailure} from '../mcp/browser.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 // Readiness is a private control message, never a browser command or a
 // fallback on failure. Real split-token cases run in a disposable Windows VM.
@@ -28,6 +28,34 @@ import {setTimeout as delay} from 'node:timers/promises';
   direct.stderr.write('WCU_EDGE_DIRECT\n');
   assert.equal(await normal, null);
   assert.ok(direct.stdin.destroyed && direct.stdout.destroyed);
+  for (const tail of ['IRECT\r\n', '', 'IRECT', 'IRECT extra\n', '\nWCU_EDGE_PID=9876\n']) {
+    const child = makeChild(), waiting = waitForEdgeLauncher(child);
+    child.stderr.write('WCU_EDGE_D');
+    child.exitCode = 0;
+    child.emit('exit', 0, null);
+    child.stderr.write(tail);
+    child.emit('close', 0, null);
+    if (tail === 'IRECT\r\n') assert.equal(await waiting, null);
+    else await assert.rejects(waiting, {message:'Edge launcher unavailable'});
+    assert.equal(child.killed, undefined);
+    assert.equal(child.edgePid, undefined);
+    assert.equal(child.listenerCount('close'), 0);
+    assert.equal(child.stderr.listenerCount('data'), 0);
+  }
+  for (const event of ['end', 'error', 'cancel', 'nonzero', 'signal']) {
+    const child = makeChild(), cancel = new AbortController();
+    const reply = waitForEdgeLauncher(child, cancel.signal);
+    child.exitCode = event === 'signal' ? null : event === 'nonzero' ? 1 : 0;
+    child.signalCode = event === 'signal' ? 'SIGTERM' : null;
+    child.emit('exit', child.exitCode, child.signalCode);
+    if (event === 'end') child.stderr.end('WCU_EDGE_DIRECT'); // No terminating newline.
+    if (event === 'error') child.stderr.emit('error', new Error('fixture-private-text'));
+    if (event === 'cancel') cancel.abort();
+    await assert.rejects(reply, {message:'Edge launcher unavailable'});
+    assert.ok(child.stdin.destroyed && child.stdout.destroyed && child.stderr.destroyed);
+    assert.equal(child.listenerCount('close'), 0);
+    assert.equal(child.stderr.listenerCount('data'), 0);
+  }
   const missing = Object.assign(makeChild(), {pid: undefined, stderr: null});
   const failed = waitForEdgeLauncher(missing);
   missing.emit('error', new Error('fixture-private-text'));
@@ -39,10 +67,21 @@ import {setTimeout as delay} from 'node:timers/promises';
     if (event === 'cancel') controller.abort();
     else if (event === 'exit') { child.exitCode = 1; child.emit('exit', 1); }
     else if (event === 'error') child.emit('error', new Error('fixture-private-text'));
-    await assert.rejects(response, { message: 'Edge launcher unavailable' });
+    await assert.rejects(response, error => {
+      assert.equal(error.message, 'Edge launcher unavailable');
+      assert.equal(error.code, event === 'timeout' ? 'EDGE_LAUNCH_TIMEOUT' : undefined);
+      return true;
+    });
     assert.equal(Boolean(child.killed), event !== 'exit');
     assert.equal(child.listenerCount('exit'), 0);
   }
+}
+{
+  const startup = { stage:'devtools', phase:'launch', reason:'timeout', timeoutSec:10 };
+  const result = formatChromiumStartupFailure({appKey:'edge', serverElevated:true, startup});
+  assert.match(result.message, /^BROWSER_LANE_UNAVAILABLE: Microsoft Edge startup helper did not respond within 10 s$/);
+  assert.equal(result.browserStartup.reason, 'timeout');
+  assert.equal(result.browserStartup.processError, undefined);
 }
 const fake=new EventEmitter();fake.stdio=[null,null,null,new PassThrough(),new PassThrough()];
 const wire=new BrowserPipe(fake,{maxBytes:100}),messages=[];wire.onmessage=text=>messages.push(text);

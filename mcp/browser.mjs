@@ -1275,9 +1275,11 @@ const SHARED_HISTORY_FILE = '.wcu-signin-shared-history.json';
 const NO_COMPAT_RELAUNCH = '--edge-skip-compat-layer-relaunch';
 export { browserEnv };
 
-const EDGE_LAUNCH_FAILURE = Object.freeze({
-  stage: 'devtools', phase: 'launch', reason: 'spawn_error', processError: 'EDGE_STANDARD_USER_REQUIRED',
-});
+function edgeLaunchFailure(error) {
+  return error?.code === 'EDGE_LAUNCH_TIMEOUT'
+    ? { stage: 'devtools', phase: 'launch', reason: 'timeout', timeoutSec: EDGE_LAUNCH_MS / 1000 }
+    : { stage: 'devtools', phase: 'launch', reason: 'spawn_error', processError: 'EDGE_STANDARD_USER_REQUIRED' };
+}
 const STARTUP_STAGES = new Set(['devtools', 'host']);
 const STARTUP_PHASES = new Set(['launch', 'Browser.getVersion', 'Target.setAutoAttach', 'connect', 'ready']);
 const STARTUP_REASONS = new Set(['exit', 'signal', 'spawn_error', 'pipe_closed', 'timeout', 'cdp_error']);
@@ -1385,6 +1387,8 @@ export function formatChromiumStartupFailure({
       else if (facts.reason === 'cdp_error') detail = `${name} rejected kept-profile site guard (Target.setAutoAttach)`;
       else if (facts.reason === 'pipe_closed') detail = `${name} closed its DevTools pipe during site guard setup (Target.setAutoAttach)`;
       else detail = `${name} failed during site guard setup (Target.setAutoAttach)`;
+    } else if (appKey === 'edge' && facts.phase === 'launch' && facts.reason === 'timeout') {
+      detail = `${name} startup helper did not respond${facts.timeoutSec ? ` within ${facts.timeoutSec} s` : ''}`;
     } else if (facts.reason === 'timeout') {
       detail = `${name} did not answer DevTools startup handshake${facts.phase ? ` (${facts.phase})` : ''}${facts.timeoutSec ? ` within ${facts.timeoutSec} s` : ''}`;
     } else if (facts.reason === 'cdp_error') {
@@ -1550,8 +1554,8 @@ async function hostKeptProfile(configFile) {
   let supervisor;
   if (config.checkEdge && executableKey === 'edge') {
     try { supervisor = await launchLimitedEdge(executablePath, effectiveArgs, browserEnv()); }
-    catch {
-      writeReady(makeStartupFailureReady(EDGE_LAUNCH_FAILURE));
+    catch (error) {
+      writeReady(makeStartupFailureReady(edgeLaunchFailure(error)));
       return;
     }
   }
@@ -8819,13 +8823,23 @@ async function nameAgentDownload(source, name, kept, fsOps) {
   const { name: stem, ext } = path.parse(name);
   const length = process.platform === 'win32' ? s => s.length : s => Buffer.byteLength(s);
   const limit = (process.platform === 'win32' ? Math.min(255, 258 - dir.length) : 255) - length(ext);
-  const checked = await fsOps.lstat(source);
+  const checked = await fsOps.lstat(source, { bigint: true });
   if (!checked.isFile() || checked.nlink > 1) throw new Error('Invalid download file');
-  const retryBusy = async operation => {
+  const retryBusy = async (operation, checkFirst = false) => {
     for (const ms of [0, 40, 100]) {
       if (ms) await sleep(ms);
-      try { return await operation(); }
-      catch (error) {
+      try {
+        // The file at this path can change during a scanner lock or a long copy.
+        if (ms || checkFirst) {
+          const current = await fsOps.lstat(source, { bigint: true });
+          if (!current.isFile() || current.nlink > 1 || current.dev !== checked.dev ||
+              current.ino !== checked.ino || current.size !== checked.size ||
+              (current.mtimeNs ?? current.mtimeMs) !== (checked.mtimeNs ?? checked.mtimeMs)) {
+            throw new Error('Download changed while waiting for the file');
+          }
+        }
+        return await operation(source);
+      } catch (error) {
         if (ms === 100 || !['EBUSY', 'EACCES', 'EPERM'].includes(error.code)) throw error;
       }
     }
@@ -8845,16 +8859,16 @@ async function nameAgentDownload(source, name, kept, fsOps) {
     // frame, only the winner of this rename can publish the GUID.
     if (kept && i === 0) {
       const claim = path.join(dir, randomUUID() + '.tmp');
-      await retryBusy(() => fsOps.rename(source, claim));
+      await retryBusy(file => fsOps.rename(file, claim));
       source = claim;
     }
     try {
-      await fsCopyFile(source, target, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
+      await retryBusy(file => fsOps.copyFile(file, target, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE), kept || i > 0);
     } catch (error) {
       if (error.code === 'EEXIST') continue;
       throw error;
     }
-    await retryBusy(() => fsOps.unlink(source)).catch(() => {});
+    await retryBusy(file => fsOps.unlink(file), true).catch(() => {});
     return target;
   }
   throw new Error('Download filenames exhausted');
@@ -10091,7 +10105,8 @@ export class BrowserLane {
     this.downloadFsOps = {
       rename: fsRename,
       unlink: fsUnlink,
-      lstat: p => fsLstat(p),
+      copyFile: fsCopyFile,
+      lstat: fsLstat,
       realpath: p => fsRealpath(p),
     };
     // Optional cross-lane synergy callbacks (wired by server.mjs when present):
@@ -12194,11 +12209,11 @@ export class BrowserLane {
       try {
         supervisor = await launchLimitedEdge(executable.path, launchArgs, browserEnv(this.env), this.edgeStartup.signal);
         this.edgeStartup.signal.throwIfAborted();
-      } catch {
+      } catch (error) {
         supervisor?.kill();
         try { rmSync(profile, { recursive: true, force: true }); } catch { }
         if (this._closing) throw new Error('COMPUTER_USE_CANCELLED: Browser lane closed during startup');
-        throw createStartupFailureError(EDGE_LAUNCH_FAILURE);
+        throw createStartupFailureError(edgeLaunchFailure(error));
       }
     }
     const child = this.agentChild = supervisor ?? spawn(executable.path, launchArgs, {

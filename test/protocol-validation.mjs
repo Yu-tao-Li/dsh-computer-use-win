@@ -1,5 +1,6 @@
 import { copyExtensionFixture } from './copy-extension-fixture.mjs';
 import assert from 'node:assert/strict';import {cp,mkdir,mkdtemp,symlink,writeFile} from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {spawn} from 'node:child_process';
+import {createInterface} from 'node:readline';
 import {McpTestClient} from './mcp-test-client.mjs';
 const root=await mkdtemp(path.join(os.tmpdir(),'wcu-protocol-')),link=path.join(root,'linked-package');
 await symlink(path.resolve(import.meta.dirname,'..'),link,'junction');
@@ -57,7 +58,25 @@ const bad=new McpTestClient(process.execPath,[path.join(broken,'mcp/server.mjs')
 try{await bad.init();const start=Date.now(),result=await bad.call('windows_computer_use_wait',{milliseconds:1});assert.match(text(result),/WCU_BACKEND_PROTOCOL_ERROR/);assert(Date.now()-start<5000,'Bad response must fail promptly');}finally{bad.close();}
 const ps=spawn(process.env.WINDOWS_CU_POWERSHELL??'powershell.exe',['-NoProfile','-STA','-File',path.resolve(import.meta.dirname,'../scripts/windows-uia.ps1'),'-Persistent'],{env,windowsHide:true,stdio:['pipe','pipe','pipe']});
 try{
- const reply=await new Promise((resolve,reject)=>{let buffer='';const timer=setTimeout(()=>reject(Error('Bad request was silently dropped')),10000);ps.stdout.on('data',chunk=>{buffer+=chunk;const line=buffer.split(/\r?\n/).find(line=>line.startsWith('{')&&JSON.parse(line).type!=='ready');if(line){clearTimeout(timer);resolve(JSON.parse(line));}});ps.once('error',reject);ps.stdin.write('not JSON\n');});
+ // The ready record or the error reply can span multiple stdout chunks.
+ const reply=await new Promise((resolve,reject)=>{
+   const lines=createInterface({input:ps.stdout,crlfDelay:Infinity});
+   const timer=setTimeout(()=>finish(Error('Bad request was silently dropped')),10000);
+   function finish(error,packet) {
+     clearTimeout(timer);
+     lines.close();
+     if(error)reject(error);else resolve(packet);
+   }
+   ps.once('error',finish);
+   lines.on('line',line=>{
+     if(!line.startsWith('{'))return;
+     try {
+       const packet=JSON.parse(line);
+       if(packet.type!=='ready')finish(null,packet);
+     } catch(error) {finish(error);}
+   });
+   ps.stdin.write('not JSON\n');
+ });
  assert.equal(reply.ok,false);assert.match(reply.error,/INVALID_JSON|PROTOCOL|JSON/);
 }finally{ps.stdin.end();if(ps.exitCode===null)ps.kill();}
 console.log(JSON.stringify({passed:true,junctionStartup:true,schemaKeywordsCovered:true,stringBoundsEnforced:true,badResponseFailsFast:true,badRequestReplies:true}));

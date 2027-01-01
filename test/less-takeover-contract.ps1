@@ -33,8 +33,9 @@ public static class WindowsComputerUseNative {
  public static bool IsWindowVisible(IntPtr h){return Pids.ContainsKey(h.ToInt64());}
  public static bool InMenuMode(IntPtr h){return Menu;}
  public static int PaintPolls;
+ public static bool AlwaysPending;
  public static bool RequestPaint(IntPtr h){return true;}
- public static bool PaintPending(IntPtr h){return PaintPolls++ < 4;}
+ public static bool PaintPending(IntPtr h){return AlwaysPending || PaintPolls++ < 4;}
  public static long[] VisiblePopups(uint pid){return Popups.ToArray();}
  public static bool GiveForeground(IntPtr h){Gives++;if(RefuseGive)return false;Front=h.ToInt64();return true;}
  public static IntPtr SendMessageTimeout(IntPtr h,uint m,UIntPtr w,IntPtr l,uint f,uint t,out UIntPtr r){r=UIntPtr.Zero;return new IntPtr(1);}
@@ -64,11 +65,27 @@ $state=Start-Input -InputObject $target -Hwnd 200
 Assert-Equal $N::Front 200 'target in front for the input'
 $N::CursorX=40;$N::CursorY=50;$state.moved=@{x=40;y=50}
 $state.drain=$true;$N::PaintPolls=0
-$result=[ordered]@{};Complete-Input $state $result
+# This fake window clears on the fifth poll, independent of wall-clock time.
+$result=[ordered]@{}
+& {
+  $waits=[Collections.Generic.List[int]]::new()
+  function Start-Sleep {param([int]$Milliseconds) $waits.Add($Milliseconds)}
+  Complete-Input $state $result
+  Assert-Equal ($waits -join ',') '10,10,10,10' 'four waits while the window still has paint pending'
+}
+Assert-Equal $result.inputQueue $null 'a finished repaint needs no warning'
 Assert-Equal ($N::PaintPolls -ge 5) $true 'foreground release waits while the repaint is pending'
 Assert-Equal $result.foreground 'returned' 'foreground'; Assert-Equal $N::Front 100 'user window back in front'
 Assert-Equal $result.pointer 'returned' 'pointer'; Assert-Equal "$($N::CursorX),$($N::CursorY)" '500,600' 'pointer back where the user left it'
 Assert-Equal $script:InputWindow.hwnd 200 'input window remembered'; $checks+='borrow and give back'
+
+# If the window is still painting at the real deadline, do not report a clean drain.
+Scene
+$state=Start-Input -InputObject $target -Hwnd 200
+$state.drain=$true;$N::AlwaysPending=$true
+$result=[ordered]@{};try{Complete-Input $state $result}finally{$N::AlwaysPending=$false}
+Assert-Equal $result.inputQueue 'unconfirmed' 'repaint pending at deadline'
+Assert-Equal $N::Front 100 'user window back even after a slow repaint'
 
 # 2. The user moved the pointer meanwhile: it stays where they put it.
 Scene
