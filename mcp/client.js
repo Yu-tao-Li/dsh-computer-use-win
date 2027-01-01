@@ -3485,9 +3485,11 @@ window.__ModuleLoader__.load({
         warn:report.layers.filter(l=>isDoctorLayerIssue(l)&&l.status==='warn').length,
         error:report.layers.filter(l=>isDoctorLayerIssue(l)&&l.status==='error').length
       }):{ok:0,warn:0,error:0};
-      const desktopReady=settings&&desktopEnabled&&valid&&report.layers.some(layer=>
-        layer.id==='desktop_backend'&&layer.status==='ok'&&layer.healthy!==false&&!layer.idle);
-      const checkedSummary=[desktopReady?t('checkDesktopReady'):'',settings?connectionText:''].filter(Boolean).join(' · ')||t('doctorSummaryOk');
+      const service=valid&&report.layers.find(layer=>layer.id==='desktop_backend');
+      const desktopReady=settings&&desktopEnabled&&service?.status==='ok'&&service.healthy!==false&&!service.idle;
+      const readyState=service?.idle?'idle':connectionState??(desktopReady?'ok':'idle');
+      const controlText=service?.idle?service.summary:desktopReady?t('checkDesktopReady'):'';
+      const checkedSummary=[controlText,settings&&service?.code!=='CONTROLS_DISABLED'?connectionText:''].filter(Boolean).join(' · ')||t('doctorSummaryOk');
       const issueSummaryText=fill(t('doctorSummaryIssues'),{ok:counts.ok,warn:counts.warn+(wsl2&&wsl2HasIssue&&wsl2.status==='warn'?1:0),error:counts.error+(wsl2&&wsl2.status==='error'?1:0)});
       const recheck=()=>{
         if(loading||fixing)return;
@@ -3503,7 +3505,7 @@ window.__ModuleLoader__.load({
         const unsupported=loadError==='unsupported';
         const realError=Boolean(loadError)&&!unsupported;
         const error=unsupported?'checkUnsupported':realError?'doctorLoadFailed':'';
-        const barState=loading?'checking':unsupported?'idle':realError?'error':!valid?'checking':reportHasIssues?(counts.error>0||wsl2?.status==='error'?'error':'warning'):(connectionState??(desktopReady?'ok':'idle'));
+        const barState=loading?'checking':unsupported?'idle':realError?'error':!valid?'checking':reportHasIssues?(counts.error>0||wsl2?.status==='error'?'error':'warning'):readyState;
         const summary=loading?t('doctorChecking'):error?t(error):!valid?t('doctorChecking'):reportHasIssues?issueSummaryText:checkedSummary;
         return h('div',{className:'wcu-region wcu-doctor-head wcu-check-bar','data-wincu-check-bar':true,'data-state':barState,
           'data-wincu-doctor-load-error':realError?'true':undefined,'data-wincu-doctor-unsupported':unsupported?'true':undefined,role:'region','aria-label':t('autoDetect')},
@@ -3810,7 +3812,7 @@ window.__ModuleLoader__.load({
       const hasBody=visibleLayers.length>0||showWsl2Card;
       const summaryState=loading?'checking':reportHasIssues
         ?(counts.error||wsl2?.status==='error'?'error':'warning')
-        :connectionState??(desktopReady?'ok':'idle');
+        :readyState;
       return h('div',{role:'region',className:compact?'wcu-doctor-inline':'wcu-region wcu-doctor-card','data-wincu-doctor':report.overall||'ok','data-expanded':hasBody?'true':'false','data-show-all':showAllItems?'true':'false','aria-label':t(settings?'autoDetect':'doctorTitle')},
         compact&&h('style',null,inlineWidgetCss),
         h('div',{className:'wcu-doctor-head'},
@@ -7094,7 +7096,7 @@ window.__ModuleLoader__.load({
           Object.keys(defaults).some(key=>!supportsSetting(key))&&h('p',{className:'wcu-notice',role:'status','data-wincu-settings-restart':true},t('settingsRestartHint'))),
         h(DoctorPanel,{t,desktopEnabled:view.computerUseEnabled,connectionText,connectionState,browserApp:view.browserApp,onRecheck:recheckBrowsers,
           configKey:JSON.stringify([extensionBrowserKey,saved.browserEnabled,saved.browserExtension,saved.desktopTarget,saved.computerUseEnabled,
-            saved.vmBackend,saved.hypervVm,saved.virtualboxVm,saved.remoteHost]),
+            saved.toolPreset,saved.enabledTools,saved.vmBackend,saved.hypervVm,saved.virtualboxVm,saved.remoteHost]),
           connectionKey:extensionLoadedKey===extensionBrowserKey?JSON.stringify([hostIssue,connectedBrowsers.map(entry=>entry.id).sort()]):undefined,
           onOpenExtensionGuide:layer=>openExtensionGuide(doctorGuideTarget(layer),{scroll:true}),onOpenStore:layer=>openExtensionGuide(doctorGuideTarget(layer),{scroll:true})}),
         // 1. Main switches: symmetric 2x2 illustrated grid (Desktop, Browser,
@@ -8629,7 +8631,7 @@ window.__ModuleLoader__.load({
         const initialReport={ok:true,overall:block.overall||'ok',layers:Array.isArray(block.layers)?block.layers:[],fixActions:Array.isArray(block.fixActions)?block.fixActions:[],checkedAt:block.checkedAt,...(block.summaryCounts?{summaryCounts:block.summaryCounts}:{}),...(block.wsl2?{wsl2:block.wsl2}:{}),...(block.hibernation?{hibernation:block.hibernation}:{})};
         return h('div',{className:'wcu-cmd-block','data-wincu-command':'done','data-wincu-cmd-kind':'doctor'},
           h('style',null,commandCss+inlineWidgetCss),
-          h('div',{className:'wcu-command'},mouseIcon(),h('span',{className:'wcu-command-title'},t('cmdDoctorTitle')),h('span',{className:'wcu-command-sep','aria-hidden':true},'·'),h('span',{className:'wcu-command-text'},visibleText||t('doctorTitle'))),
+          h('div',{className:'wcu-command'},mouseIcon(),h('span',{className:'wcu-command-title'},t('cmdDoctorTitle')),h('span',{className:'wcu-command-sep','aria-hidden':true},'·'),h('span',{className:'wcu-command-text',style:{whiteSpace:'normal',overflowWrap:'anywhere'},title:visibleText},visibleText.split('\n')[0]||t('doctorTitle'))),
           h(DoctorPanel,{t,initialReport,compact:true,liveExtensionActions:true,onOpenExtensionGuide:()=>t('doctorExtGuideFallback'),onOpenStore:()=>t('doctorOpenStoreFallback')}));
       }
       if(block&&(block.cmd==='pause'||block.cmd==='resume')){

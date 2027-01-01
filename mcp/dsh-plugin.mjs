@@ -18,7 +18,7 @@ import { PLAN_NUDGE_TEXT, REDUNDANT_PLAN_ANCHOR_TAG, WORKING_ANCHOR_HANDOFF_STAT
 import { systemLocale } from './overlay-strings.mjs';
 import { DESKTOP_ONLY_TOOLS, TOOL_NAMES } from './catalog.mjs';
 import { defaultExtensionPipeName, pluginDataRoot, sharedExtensionDataPath, sharedExtensionDataRoot } from './data-paths.mjs';
-import { settingsMode,findOwnEntry,bridgeSupport,bridgeDiagnostics,resolveHostBridge,classifyBridgeStartupError } from './host-compat.mjs';
+import { settingsMode,findOwnEntry,bridgeSupport,bridgeDiagnostics,hostTools,resolveHostBridge,classifyBridgeStartupError } from './host-compat.mjs';
 import { effectiveSignInPolicyKey, isSignInPolicyTightening } from './browser-signin-policy.mjs';
 import {
   EVIDENCE_DIGEST_MAX_CHARS,
@@ -49,6 +49,20 @@ export {
 };
 
 const isWincuTool = name => /^(?:mcp__[^_]+__|web:)?windows_computer_use_[a-z_]+$/.test(name);
+// Code mode can present only run_code. Check the scoped tools behind that entry.
+function chatHasWincuTools(tools, agent) {
+  try {
+    const visible = tools?.visible?.(agent);
+    if (visible instanceof Map) return [...visible.keys()].some(isWincuTool);
+    const direct = hostTools(tools, agent);
+    if (!Array.isArray(direct)) return;
+    if (direct.some(tool => isWincuTool(tool.name))) return true;
+    if (!direct.some(tool => tool.name === 'run_code')) return false;
+    const sdk = tools.sdkSchemas?.(agent);
+    if (Array.isArray(sdk)) return sdk.some(tool => isWincuTool(tool.name));
+  } catch {}
+}
+
 const shortWincuName = name => String(name ?? '').replace(/^(?:mcp__[^_]+__|web:)?windows_computer_use_/, '');
 
 // Route paths and lightweight constants for non-startup modules that are
@@ -2213,11 +2227,13 @@ export function createHostDoctorProbes({
     },
     desktopBackend: async () => {
       const desired = getDesired();
-      const configuredTools = enabledToolsForSettings(desired).length;
+      const selected = enabledToolsForSettings(desired);
+      const configuredTools = selected.length;
       const diag = getBridgeDiag(desired, configuredTools);
       const anyEnabled = desired.computerUseEnabled || desired.browserEnabled;
-      const bridgeState = !anyEnabled
-        ? 'connected'
+      const idle = !anyEnabled || !selected.some(name => name !== 'tools');
+      const bridgeState = idle && !diag?.startupErrorCode
+        ? 'idle'
         : (getConnection() && (diag?.registeredToolCount ?? 0) > 0)
           ? 'connected'
           : (getSelectionPending() > 0 ? 'reconnecting' : 'disconnected');
@@ -2236,8 +2252,11 @@ export function createHostDoctorProbes({
         bridgeState,
         registeredTools: diag?.registeredToolCount ?? 0,
         configuredTools,
+        controlsDisabled: !anyEnabled,
+        browserOnly: !desired.computerUseEnabled && desired.browserEnabled,
+        lazyTools: desired.toolPreset === 'lazy',
         controlDirWritable,
-        desktopTarget: desired.desktopTarget,
+        desktopTarget: desired.computerUseEnabled === false ? 'disabled' : desired.desktopTarget,
         inWsl: Boolean(inWsl),
         hibernated,
         ...(stateInfo?.privilege ? { privilege: stateInfo.privilege } : {}),
@@ -2250,7 +2269,7 @@ export function createHostDoctorProbes({
         ...(stateLastError ? { lastError: stateLastError } : {}),
       };
 
-      if (desired.desktopTarget === 'hyperv') {
+      if (baseFacts.desktopTarget === 'hyperv') {
         const vmBackendId = desired.vmBackend || 'hyperv';
         const vmTarget = vmTargetOf(desired);
         let vmProbe = null;
@@ -2318,12 +2337,11 @@ export function createHostDoctorProbes({
       const configFile = path.join(path.dirname(secretFile), 'host-config.json');
       const diskSecretOk = checkSecretFileReadable(secretFile);
       const diskConfigOk = checkConfigFileReadable(configFile);
-      const secretReadable = extDiag?.secretReadable === false
-        ? false
-        : (diskSecretOk === false ? false : true);
-      const configReadable = extDiag?.configReadable === false
-        ? false
-        : (diskConfigOk === false ? false : true);
+      // An unconfigured host may not have files yet. After a connection attempt,
+      // missing files need repair just as much as unreadable ones do.
+      const waitingForPipe = !connected && extDiag?.hostStatus?.state === 'waiting' && extDiag.hostStatus.stage === 'connect';
+      const secretReadable = extDiag?.secretReadable !== false && (diskSecretOk ?? !waitingForPipe);
+      const configReadable = extDiag?.configReadable !== false && (diskConfigOk ?? !waitingForPipe);
       const aclRuleHint = sanitizeAclRuleHint(
         extDiag?.aclRuleHint ?? extDiag?.listener?.aclRuleHint,
         { includeRawSid: false },
@@ -8500,9 +8518,25 @@ export async function apply(ctx, config) {
                 if (ops.subcommand === 'doctor') {
                   const report = await runDoctorNow();
                   const layerSummary = report.layers.map(l => `${l.label || l.id}: ${l.status}`).join(' · ');
+                  const view = sessionId && resolveSessionState({
+                    sessionId, session, agent, excludeOpenSlashCommands: true,
+                    excludeCommandId: commandId ?? findOpenWincuCommandId(session, rawInput),
+                  });
+                  let chat = view ? statusFor(view) : '';
+                  if (view && !view.officialDesktop && report.layers[0]?.code === 'NO_CONTROL_TOOLS') {
+                    chat = report.layers[0].summary;
+                  } else if (agent && (view?.wincuDesktop || view?.browser) && report.layers[0]?.status === 'ok') {
+                    const visible = chatHasWincuTools(ctx.tools, agent);
+                    if (!visible) {
+                      const note = visible === false
+                        ? (isZh ? '当前工具列表中没有 CUWin，请检查本对话的工具权限' : 'CUWin is missing from this chat’s tool list. Check the tool permissions for this chat.')
+                        : (isZh ? '暂时无法确认本对话的工具列表' : 'This chat’s tool list could not be verified');
+                      chat = `${note} · ${chat}`;
+                    }
+                  }
                   const headline = isZh
-                    ? `自检结果：${report.overall.toUpperCase()}（${layerSummary}）`
-                    : `Doctor: ${report.overall.toUpperCase()} (${layerSummary})`;
+                    ? `全局自检：${report.overall.toUpperCase()}（${layerSummary}）`
+                    : `Global Doctor: ${report.overall.toUpperCase()} (${layerSummary})`;
                   const block = formatWincuCommandBlock({
                     cmd: 'doctor',
                     overall: report.overall,
@@ -8512,7 +8546,7 @@ export async function apply(ctx, config) {
                     hibernation: report.hibernation,
                     checkedAt: report.checkedAt,
                   });
-                  return { kind: 'success', text: `${headline}\n${block}` };
+                  return { kind: 'success', text: [chat, headline, block].filter(Boolean).join('\n') };
                 }
                 if (ops.subcommand === 'pause') {
                   const paused = handoffStore.requestPause({
