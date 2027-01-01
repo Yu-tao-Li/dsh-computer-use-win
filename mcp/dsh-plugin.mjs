@@ -49,6 +49,20 @@ export {
 };
 
 const isWincuTool = name => /^(?:mcp__[^_]+__|web:)?windows_computer_use_[a-z_]+$/.test(name);
+// Code mode can present only run_code. Check the scoped tools behind that entry.
+function chatHasWincuTools(tools, agent) {
+  try {
+    const visible = tools?.visible?.(agent);
+    if (visible instanceof Map) return [...visible.keys()].some(isWincuTool);
+    const direct = hostTools(tools, agent);
+    if (!Array.isArray(direct)) return;
+    if (direct.some(tool => isWincuTool(tool.name))) return true;
+    if (!direct.some(tool => tool.name === 'run_code')) return false;
+    const sdk = tools.sdkSchemas?.(agent);
+    if (Array.isArray(sdk)) return sdk.some(tool => isWincuTool(tool.name));
+  } catch {}
+}
+
 const shortWincuName = name => String(name ?? '').replace(/^(?:mcp__[^_]+__|web:)?windows_computer_use_/, '');
 
 // Route paths and lightweight constants for non-startup modules that are
@@ -8512,13 +8526,9 @@ export async function apply(ctx, config) {
                   if (view && !view.officialDesktop && report.layers[0]?.code === 'NO_CONTROL_TOOLS') {
                     chat = report.layers[0].summary;
                   } else if (agent && (view?.wincuDesktop || view?.browser) && report.layers[0]?.status === 'ok') {
-                    // A code-mode registry can expose only run_code. It cannot prove that tools are missing.
-                    let tools;
-                    try { tools = hostTools(ctx.tools, agent); } catch {}
-                    const visible = Array.isArray(tools) && tools.some(t => t?.name?.startsWith('mcp__wincu__'));
+                    const visible = chatHasWincuTools(ctx.tools, agent);
                     if (!visible) {
-                      const hidden = Array.isArray(tools) && !tools.some(t => t?.name === 'run_code');
-                      const note = hidden
+                      const note = visible === false
                         ? (isZh ? '当前工具列表中没有 CUWin' : 'CUWin is missing from this chat’s tool list')
                         : (isZh ? '暂时无法确认本对话的工具列表' : 'This chat’s tool list could not be verified');
                       chat = `${note} · ${chat}`;

@@ -44,6 +44,25 @@ const legacyPersistence = typeof persistencePlugin.apply !== 'function';
 const FileSettings = legacyPersistence ? (await load('@deepseek-ai/dsh-settings-file')).default : undefined;
 const commandsInvariant = legacyPersistence ? await load('@deepseek-ai/dsh-commands/invariant') : undefined;
 const eventsOf = session => session.snapshotEvents?.() ?? session.events;
+// A host restriction can hide tools independently of the conversation switch.
+async function checkScopedDoctor(host, agent, readNames, count) {
+  const diagnose = async () => (await executeCommand(host.commandRuntime, agent, '/wincu doctor')).result.text;
+  const names = () => readNames().filter(name => name.startsWith('mcp__wincu__'));
+  const deny = names();
+  assert.equal(deny.length, count);
+  const visible = await diagnose();
+  assert.doesNotMatch(visible, /当前工具列表中没有|missing from this chat|暂时无法确认|could not be verified/);
+  const limited = agent.ctx.inject(['tools'], ctx => ctx.tools.restrict({ deny }));
+  try {
+    await limited;
+    assert.deepEqual(names(), []);
+    const hidden = await diagnose();
+    assert.match(hidden, /当前工具列表中没有|missing from this chat/);
+    assert.match(hidden, statusRe(true, true));
+  } finally { await limited.dispose(); }
+  assert.deepEqual(names(), deny);
+}
+
 function executeCommand(runtime, agent, line) {
   const signal = new AbortController().signal;
   return CommandRuntime.prototype.execute.length === 3
@@ -481,17 +500,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       assert.match(diagnosis.result.text, /全局自检|Global Doctor/);
       assert.doesNotMatch(diagnosis.result.text, /当前工具列表中没有|missing from this chat/);
     }
-    // A separate host restriction can hide tools even though this chat is switched on.
-    const deny = hostTools(host.tools, agentB).map(t => t.name).filter(name => name.startsWith('mcp__wincu__'));
-    const limited = agentB.ctx.inject(['tools'], ctx => ctx.tools.restrict({ deny }));
-    try {
-      await limited;
-      assert.equal(hostTools(host.tools, agentB).some(t => deny.includes(t.name)), false);
-      const diagnosis = await executeCommand(host.commandRuntime, agentB, '/wincu doctor');
-      assert.match(diagnosis.result.text, /当前工具列表中没有|missing from this chat/);
-      assert.match(diagnosis.result.text, statusRe(true, true));
-    } finally { await limited.dispose(); }
-    assert.equal(hostTools(host.tools, agentB).filter(t => deny.includes(t.name)).length, 26);
+    await checkScopedDoctor(host, agentB, () => hostTools(host.tools, agentB).map(t => t.name), 26);
     assert.equal(hostTools(host.tools).filter(t => t.name.startsWith('mcp__wincu__')).length, 26);
 
     // tools.execute(agentA) & tools/pre-execute waterfall fail closed with 0 PS spawns
@@ -696,9 +705,10 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       disposeUnregCode?.dispose?.();
       unregScope.dispose();
 
+      await executeCommand(host.commandRuntime, agentA, '/wincu on');
+      await checkScopedDoctor(host, agentA, () => host.tools.sdkSchemas(agentA).map(t => t.name), 26);
       disposeCode();
       codeFork?.dispose?.();
-      await executeCommand(host.commandRuntime, agentA, '/wincu on');
     }
 
     // 7. HTTP route security & rapid POSTs
@@ -1747,8 +1757,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
         assert.equal(docL1.facts.bridgeState, 'connected');
         assert.equal(docL1.facts.registeredTools, 1);
         assert.match(docL1.detail, /按需加载|on demand/);
-        const ptcCheck = await executeCommand(ptcHost.commandRuntime, agentA, '/wincu doctor');
-        assert.doesNotMatch(ptcCheck.result.text, /当前工具列表中没有|missing from this chat/);
+        await checkScopedDoctor(ptcHost, agentA, () => [...ptcHost.tools.visible(agentA).keys()], 1);
         const officialCheck = await executeCommand(ptcHost.commandRuntime, agentB, '/wincu doctor');
         assert.match(officialCheck.result.text, /DSH 官方|DSH Official/);
         assert.equal(docL1.facts.bridgeStartupErrorCode, undefined);
