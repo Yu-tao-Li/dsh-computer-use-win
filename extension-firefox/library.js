@@ -1098,20 +1098,20 @@ export function classifyHostDiagnostics(status, lang = 'zh') {
     category = 'user_canceled_lock';
   } else if (status?.allowed === false || status?.state === 'paused') {
     category = 'paused_by_user';
+  } else if (status?.state === 'connected' || status?.state === 'working') {
+    category = 'connected';
   } else if (reason === 'native_host_missing' || /not found/i.test(errorText)) {
     category = 'native_host_missing';
   } else if (['host_forbidden', 'wrong_manifest', 'manifest_mismatch', 'invalid_manifest'].includes(reason) || /forbidden/i.test(errorText)) {
     category = 'host_forbidden';
-  } else if (reason === 'access_denied' || diag?.errorCode === 'EACCES' || diag?.win32Error === 5) {
-    category = 'access_denied_elevation';
   } else if (reason === 'config_unreadable' || reason === 'secret_unreadable') {
     category = 'config_or_secret_unreadable';
   } else if (['challenge_invalid', 'auth_denied', 'server_auth_failed', 'extension_hello_timeout', 'hello_timeout'].includes(reason)) {
     category = 'handshake_auth_failed';
   } else if (reason === 'EXTENSION_PIPE_HELD_BY_OTHER_SESSION' || reason === 'EXTENSION_BROKER_FAILOVER') {
     category = 'pipe_conflict_or_failover';
-  } else if (status?.state === 'connected' || status?.state === 'working') {
-    category = 'connected';
+  } else if (reason === 'access_denied' || diag?.errorCode === 'EACCES' || diag?.errorCode === 'EPERM' || diag?.win32Error === 5) {
+    category = 'access_denied_elevation';
   } else if (reason === 'waiting_for_dsh' || status?.state === 'waiting') {
     category = 'waiting_for_dsh';
   } else {
@@ -1121,6 +1121,8 @@ export function classifyHostDiagnostics(status, lang = 'zh') {
   return {
     category,
     ...cat[category],
+    connectionDenied: category === 'access_denied_elevation' && diag?.stage === 'connect'
+      && !status?.recording && (status?.state === 'off' || status?.state === 'waiting'),
     fields: {
       state: status?.state || 'off',
       stage: diag?.stage || '-',
@@ -1687,7 +1689,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     return names;
   }
 
-  function renderHeaderStatus(status) {
+  function renderHeaderStatus(status, diag = classifyHostDiagnostics(status, lang)) {
     const pill = byId('live-status-pill');
     const label = byId('live-status-text');
     const hostNames = connectedHostNamesOf(status);
@@ -1710,6 +1712,9 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     } else if (status?.state === 'paused') {
       cls = 'state-wait';
       text = copy.statePaused;
+    } else if (diag.connectionDenied) {
+      cls = 'state-danger';
+      text = diag.badge;
     } else if (status?.state === 'off') {
       cls = 'state-warn';
       text = copy.stateOff;
@@ -2501,8 +2506,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     }
   }
 
-  function renderDiagnostics(status) {
-    const diag = classifyHostDiagnostics(status, lang);
+  function renderDiagnostics(status, diag = classifyHostDiagnostics(status, lang)) {
     const badge = byId('diag-category-badge');
     const summaryBox = byId('diag-summary-box');
     const tabWarnBadge = byId('tab-badge-settings');
@@ -2520,7 +2524,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
 
     const diagReconnectBtn = byId('diag-reconnect-btn');
     if (diagReconnectBtn) {
-      const canDiagReconnect = !status?.recording
+      const canDiagReconnect = !status?.recording && !diag.connectionDenied
         && (status?.state === 'off' || status?.state === 'waiting')
         && status?.allowed !== false
         && status?.userCanceledLock !== true;
@@ -2535,7 +2539,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
       paused: copy.statePaused,
       off: copy.stateOff,
     };
-    const stateLabel = stateLabelMap[diag.fields.state] || diag.fields.state;
+    const stateLabel = diag.connectionDenied ? diag.badge : stateLabelMap[diag.fields.state] || diag.fields.state;
     const allowLabel = status?.allowed !== false ? copy.diagSwitchOn : copy.diagSwitchOff;
     const lockLabel = status?.userCanceledLock ? copy.diagLocked : copy.diagUnlocked;
     const pipeParts = [
@@ -2643,7 +2647,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     }
   }
 
-  function renderLiveOverview(status) {
+  function renderLiveOverview(status, diag = classifyHostDiagnostics(status, lang)) {
     byId('live-cancel-lock').hidden = status?.userCanceledLock !== true;
     const attached = Array.isArray(status?.tabs) ? status.tabs.length : 0;
     const borrowed = Array.isArray(status?.borrowedTabs) ? status.borrowedTabs.length : 0;
@@ -2673,7 +2677,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     const liveReconnectBtn = byId('live-reconnect-btn');
     if (liveReconnectBtn) {
       const isPaused = status?.allowed === false || status?.state === 'paused';
-      const showLiveReconnect = !status?.recording
+      const showLiveReconnect = !status?.recording && !diag.connectionDenied
         && status?.userCanceledLock !== true
         && (status?.state === 'off' || status?.state === 'waiting' || isPaused);
       liveReconnectBtn.hidden = !showLiveReconnect;
@@ -2698,6 +2702,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
         ? copy.liveTaskWorkingHost(workingHost, attached)
         : (hostNames.length && !hasDsh ? copy.liveTaskWorkingClient(attached) : copy.liveTaskWorking(attached));
     }
+    else if (diag.connectionDenied) summary = diag.advice;
     else if (status?.state === 'waiting') summary = copy.liveTaskWaiting;
     else if (status?.state === 'paused') summary = copy.liveTaskPaused;
     else if (status?.state === 'off') summary = copy.liveTaskOff;
@@ -2768,9 +2773,10 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     } catch { latestRecordAccess = null; }
     if (seq !== refreshSeq) return payload;
 
-    renderHeaderStatus(payload);
+    const diag = classifyHostDiagnostics(payload, lang);
+    renderHeaderStatus(payload, diag);
     renderDivergedBanner(payload);
-    renderLiveOverview(payload);
+    renderLiveOverview(payload, diag);
     await renderHandoff(payload.handoff, payload.pendingConfirmation);
     if (seq !== refreshSeq) return payload;
     renderPendingBorrows(payload.pendingBorrows);
@@ -2779,7 +2785,7 @@ export function createCompanionController({ api, doc, win, lang = 'zh', windowId
     renderDownloads(payload.downloads);
     renderWorkflows(payload);
     renderPolicyAndTrusted(payload.policy);
-    renderDiagnostics(payload);
+    renderDiagnostics(payload, diag);
     if (paletteOpen) renderPalette({ resetIndex: false });
     return payload;
   }

@@ -1,0 +1,10 @@
+import { spawnSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+const popup = process.argv[2] === 'before-popup';
+const run = spawnSync(process.execPath, [popup ? 'test/extension-v020-ui.mjs' : 'test/v7-iter5-w03-extension.mjs'], {encoding: 'utf8', timeout: 120000});
+console.log(run.status, run.stderr.slice(0, 650));
+assert.equal(run.status, 1);
+assert.match(run.stderr, /AssertionError/);
+assert.match(run.stderr, popup ? /等待连接/ : /Waiting for connection/);
+assert.match(run.stderr, popup ? /连接被拒绝/ : /Connection denied/);
+console.log('EXPECTED baseline still waiting after explicit denial');

@@ -519,6 +519,22 @@ const [libraryHtml, libraryJs, libraryCss, popupHtml, popupJs, zhRaw, enRaw] = a
     assert.ok(siteDoc.getElementById('site-grant-label').textContent.includes('2'));
     assert.equal(siteDoc.getElementById('revoke-site').textContent, expectedRevokeMulti);
     assert.equal(siteDoc.getElementById('revoke-site').getAttribute('title'), expectedRevokeMulti);
+
+    const blocked = { state: 'waiting', allowed: true, version: '0.2.0', hostDiag: { stage: 'connect', reason: 'access_denied', win32Error: 5 } };
+    const state = siteDoc.getElementById('state');
+    const reconnect = siteDoc.getElementById('reconnect-now');
+    siteCtx.show(blocked);
+    assert.equal(state.textContent, uiLang === 'zh-CN' ? '连接被拒绝' : 'Connection denied');
+    assert.equal(siteDoc.getElementById('hint').textContent, dict.popup_diag_access_denied.message);
+    assert.equal(reconnect.hidden, true);
+    siteCtx.show({ ...blocked, hostDiag: { stage: 'config', reason: 'secret_unreadable', errorCode: 'EACCES' } });
+    assert.equal(siteDoc.getElementById('hint').textContent, dict.popup_diag_config_error.message);
+    siteCtx.show({ ...blocked, hostDiag: { stage: 'connect', reason: 'waiting_for_dsh' } });
+    assert.equal(state.textContent, dict.state_waiting.message);
+    assert.equal(reconnect.hidden, false);
+    siteCtx.show({ ...blocked, state: 'connected' });
+    assert.equal(state.textContent, dict.state_connected.message);
+    assert.equal(siteDoc.getElementById('hint').textContent, '');
   }
 }
 
