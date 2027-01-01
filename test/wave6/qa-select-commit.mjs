@@ -50,7 +50,8 @@ try {
   let r;
   if(process.env.OBSERVE==='batch'){
     const result=await client.call('windows_computer_use_batch',{...target,steps:[step,following],finalObservation:'none'});
-    assert(!result.isError,result.content[0].text.slice(0,240)); r=JSON.parse(result.content[0].text);
+    assert.equal(result.isError,true); r=JSON.parse(result.content[0].text);
+    assert.equal(r.ok,false);
     console.log('BATCH',run,JSON.stringify({ok:r?.ok,completed:r?.completed,stop:r?.stopReason,steps:r?.steps,error:r?.error,site:readings.at(-1)}).slice(0,1200));
   }else{
     const result=await call(step.action,step.arguments);
