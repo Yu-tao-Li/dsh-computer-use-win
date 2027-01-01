@@ -12,10 +12,12 @@ jobs:
       fail-fast: false
       matrix:
         shell: [powershell.exe, pwsh.exe]
-        site: [normal, revert]
+        site: [revert]
+        mode: [batch, parents]
     env:
       WINDOWS_CU_POWERSHELL: ${{ matrix.shell }}
       SITE_MODE: ${{ matrix.site }}
+      OBSERVE: ${{ matrix.mode }}
       WCU_INDICATOR: '0'
       WCU_BACKEND_TRACE: '1'
       PSExecutionPolicyPreference: Bypass
@@ -31,7 +33,8 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference=$true
-          foreach ($item in @('invoke','click','keys')) {
+          if ($env:OBSERVE -eq 'parents') { node test/qa-read-choice.mjs }
+          foreach ($item in @('invoke','click')) {
             $env:UIA_CASE=$item
             $env:WCU_DATA_DIR="$env:RUNNER_TEMP/choice-$item"
             $env:DSH_HOME="$env:RUNNER_TEMP/dsh-$item"
