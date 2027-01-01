@@ -10202,10 +10202,23 @@ function Test-IsShellChromeWindow {
 # open; else the window in front. After the foreground went back to the user,
 # input and observations without a window target keep to DSH's window.
 function Get-WorkWindow {
+  param([switch]$StrictLost)
   $last = $script:InputWindow
   $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   $same = if ($null -ne $script:WcuSeries) { $last.series -eq $script:WcuSeries } else { $null -eq $last.series -and ($now - [int64]$last.at) -lt 120000 }
-  if ($same -and $last.hwnd -and [WindowsComputerUseNative]::IsWindow([IntPtr]$last.hwnd) -and [WindowsComputerUseNative]::IsWindowVisible([IntPtr]$last.hwnd) -and -not (Test-IsShellChromeWindow ([int64]$last.hwnd))) { return [int64]$last.hwnd }
+  if ($same -and $last.hwnd) {
+    $hwnd = [int64]$last.hwnd
+    $alive = [WindowsComputerUseNative]::IsWindow([IntPtr]$hwnd) -and [WindowsComputerUseNative]::IsWindowVisible([IntPtr]$hwnd) -and -not (Test-IsShellChromeWindow $hwnd)
+    $sameOwner = $true
+    if ($alive -and $last.ContainsKey('pid') -and [uint32]$last.pid -gt 0) {
+      $curPid = Get-WindowProcessId $hwnd
+      if ($curPid -ne [uint32]$last.pid) { $sameOwner = $false }
+    }
+    if ($alive -and $sameOwner) { return $hwnd }
+    if ($StrictLost -and $script:WcuLowDisruption) {
+      throw "INPUT_TARGET_LOST: The window DSH was working in (HWND $hwnd) is no longer available or now belongs to another process, so no untargeted input was sent to the current foreground window. Call list_windows and pass an explicit nativeWindowHandle."
+    }
+  }
   return [WindowsComputerUseNative]::GetForegroundWindow().ToInt64()
 }
 
@@ -10214,7 +10227,9 @@ function Get-WorkWindow {
 # as after real input. set_value on a field, then keypress Enter, issue #82.
 function Set-WorkWindow {
   param([long]$Hwnd)
-  if ($Hwnd -and -not (Test-IsShellChromeWindow $Hwnd)) { $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$Hwnd; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } }
+  if ($Hwnd -and -not (Test-IsShellChromeWindow $Hwnd)) {
+    $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$Hwnd; pid = [uint32](Get-WindowProcessId $Hwnd); at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+  }
 }
 
 # The window that input for this call goes to: the requested target, else the
@@ -10228,15 +10243,7 @@ function Resolve-InputWindow {
     $hwnd=[int64]$target.nativeWindowHandle
     $script:InputWindowVia = 'window target'
   } else {
-    if ($script:WcuLowDisruption) {
-      $last = $script:InputWindow
-      $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-      $same = if ($null -ne $script:WcuSeries) { $last.series -eq $script:WcuSeries } else { $null -eq $last.series -and ($now - [int64]$last.at) -lt 120000 }
-      if ($same -and $last.hwnd -and (-not [WindowsComputerUseNative]::IsWindow([IntPtr]$last.hwnd) -or -not [WindowsComputerUseNative]::IsWindowVisible([IntPtr]$last.hwnd))) {
-        throw "INPUT_TARGET_LOST: The window DSH was working in (HWND $($last.hwnd)) is no longer open or visible, so no untargeted input was sent to the current foreground window. Call list_windows and pass an explicit nativeWindowHandle."
-      }
-    }
-    $hwnd=Get-WorkWindow
+    $hwnd=Get-WorkWindow -StrictLost
     $script:InputWindowVia = if ($script:InputWindow.hwnd -and $hwnd -eq [int64]$script:InputWindow.hwnd) { 'last DSH window' } else { 'front window' }
   }
   Assert-NativeInputTarget $hwnd
@@ -10711,23 +10718,23 @@ function Complete-BorrowedInput {
     # (e.g., SearchHost / StartMenuExperienceHost); follow it instead of pinning the old target.
     if (-not $explicit -and $fgNow -and $State.target -and $fgNow -ne [int64]$State.target -and $fgNow -ne [int64]$State.user -and -not (Test-InputWindow $fgNow $State.target $State)) {
       if (Test-IsShellChromeWindow $fgNow) {
-        $script:InputWindow = @{ series = $null; hwnd = [int64]0; at = 0 }
+        $script:InputWindow = @{ series = $null; hwnd = [int64]0; pid = [uint32]0; at = 0 }
       } else {
-        $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$fgNow; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+        $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$fgNow; pid = [uint32](Get-WindowProcessId $fgNow); at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
       }
       return
     }
     # Never pin Windows shell chrome (taskbar/desktop) into $script:InputWindow.
     if ($cand -and (Test-IsShellChromeWindow $cand)) {
       if ($fgNow -and $fgNow -ne $cand -and $fgNow -ne [int64]$State.user -and -not (Test-IsShellChromeWindow $fgNow)) {
-        $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$fgNow; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+        $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$fgNow; pid = [uint32](Get-WindowProcessId $fgNow); at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
       } else {
-        $script:InputWindow = @{ series = $null; hwnd = [int64]0; at = 0 }
+        $script:InputWindow = @{ series = $null; hwnd = [int64]0; pid = [uint32]0; at = 0 }
       }
       return
     }
     if ($cand) {
-      $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$cand; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+      $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$cand; pid = [uint32](Get-WindowProcessId $cand); at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
     }
   }
   & $syncInputWindow
@@ -24394,7 +24401,7 @@ function Invoke-Action {
           $typed = Set-FocusedEditText $window $text
           if ($null -ne $typed) {
             if (-not (Test-Path function:Test-IsShellChromeWindow) -or -not (Test-IsShellChromeWindow $window)) {
-              $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$window; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+              $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$window; pid = [uint32](Get-WindowProcessId $window); at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
             }
             # Typed when the field grew by the text, or (in place of a selection)
             # now holds it. Sensitive/password controls are blocked fail-closed.
@@ -25581,7 +25588,7 @@ function Invoke-Action {
       if ($stillMinimized) { $result.activated = $false } else { Update-WindowCache $result.window }
       Update-WindowIdentity $inputObject $window
       # Kept in front by request; typing without a target goes here too.
-      if ($result.activated) { $script:InputWindow = @{ series = $script:WcuSeries; hwnd = $hwnd; at = [DateTimeOffset]::Now.ToUnixTimeMilliseconds() } }
+      if ($result.activated) { $script:InputWindow = @{ series = $script:WcuSeries; hwnd = $hwnd; pid = [uint32](Get-WindowProcessId $hwnd); at = [DateTimeOffset]::Now.ToUnixTimeMilliseconds() } }
       if ($result.activated -and $script:WcuLowDisruption -and [WcuInputHold]::ArmGuard([long[]]@($hwnd), [long[]]@([int64](Get-WindowProcessId $hwnd)))) { $result['userInput'] = [WcuInputHold]::GuardNote }
       if (-not $result.activated) {
         $result["targetResponsive"] = Get-WindowResponsive $window

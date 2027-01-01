@@ -53,6 +53,9 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
   [IO.File]::AppendAllText($env:WCU_FAKE_LOG, $line + [char]10)
   $r=$line | ConvertFrom-Json
   if ($r.action -eq 'input_state') {
+    if ($env:WCU_FAKE_INPUT_STATE_ERROR) {
+      [Console]::WriteLine((@{id=$r.id;ok=$false;error=$env:WCU_FAKE_INPUT_STATE_ERROR} | ConvertTo-Json -Compress)); continue
+    }
     $st = @{id=$r.id;ok=$true;action='input_state';held=($env:WCU_FAKE_HELD -eq '1');fullscreen=($env:WCU_FAKE_FULLSCREEN -eq '1');notification=5;foreground=[long]$env:WCU_FAKE_FOREGROUND}
     if ($env:WCU_FAKE_RECENT_KEY_AGE_MS -ne $null -and $env:WCU_FAKE_RECENT_KEY_AGE_MS -ne '') { $st.recentUserKeyAgeMs = [int]$env:WCU_FAKE_RECENT_KEY_AGE_MS }
     if ($env:WCU_FAKE_TARGET_ALIVE -eq '0') { $st.targetAlive = $false }
@@ -65,6 +68,12 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
   }
   if ($r.action -eq 'list_windows' -and $env:WCU_FAKE_MINIMIZED_HWND) {
     [Console]::WriteLine((@{id=$r.id;ok=$true;action='list_windows';windows=@(@{name='Min Win';className='Notepad';processId=4100;processName='notepad.exe';nativeWindowHandle=[long]$env:WCU_FAKE_MINIMIZED_HWND;minimized=$true})} | ConvertTo-Json -Depth 10 -Compress)); continue
+  }
+  if ($r.action -eq 'list_windows' -and $env:WCU_FAKE_BATCH_HWND) {
+    [Console]::WriteLine((@{id=$r.id;ok=$true;action='list_windows';windows=@(@{name='Batch Win';className='Notepad';processId=4100;processName='notepad.exe';nativeWindowHandle=[long]$env:WCU_FAKE_BATCH_HWND})} | ConvertTo-Json -Depth 10 -Compress)); continue
+  }
+  if ($r.action -eq 'find' -and $env:WCU_FAKE_BATCH_HWND) {
+    [Console]::WriteLine((@{id=$r.id;ok=$true;action='find';results=@(@{id='uia:rt:ok';name='Ready';controlType='Text'})} | ConvertTo-Json -Depth 10 -Compress)); continue
   }
   [Console]::WriteLine((@{id=$r.id;ok=$true;action=$r.action;verification='sent';windows=@()} | ConvertTo-Json -Depth 20 -Compress))
 }
@@ -177,6 +186,42 @@ await session({
   const reqs = await sent();
   assert.equal(reqs.filter(r => r.action === 'activate_window').length, 0, 'quiet mode must not auto-restore minimized window before Start-Input');
   assert.notEqual(data(res).autoRestored, true);
+});
+
+// input_state failure fails closed without leaking raw backend diagnostics (#45).
+await session({
+  WCU_SETTINGS_JSON: JSON.stringify({ desktopTarget: 'quiet' }),
+  WCU_FAKE_INPUT_STATE_ERROR: 'C:\\secret\\internal\\diag.ps1 failed',
+}, async call => {
+  const res = await call('click', { x: 5, y: 5 });
+  assert.equal(res.isError, true);
+  assert.match(res.content[0].text, /WCU_USER_STATE_UNAVAILABLE/);
+  assert.doesNotMatch(res.content[0].text, /secret|diag\.ps1/i, 'must not leak raw backend error path');
+  assert.ok(!(await sent()).some(r => r.action === 'click'), 'must not dispatch click when input_state fails');
+});
+
+// Desktop batch wait -> expect -> foreground write rechecks safe moment before the write (#45).
+await session({
+  WCU_SETTINGS_JSON: JSON.stringify({ desktopTarget: 'quiet' }),
+  WCU_FAKE_BATCH_HWND: '5050',
+}, async call => {
+  await rm(log, { force: true });
+  const res = await call('batch', {
+    nativeWindowHandle: 5050,
+    finalObservation: 'none',
+    steps: [
+      { action: 'click', arguments: { x: 5, y: 5 } },
+      { action: 'wait', arguments: { milliseconds: 20 } },
+      { action: 'expect', target: { name: 'Ready' }, arguments: { count: 1 } },
+      { action: 'keypress', arguments: { keys: ['a'] } },
+    ],
+  });
+  assert.ok(!res.isError, res.content[0].text);
+  const actions = (await sent()).map(r => r.action);
+  const keyIdx = actions.lastIndexOf('keypress');
+  const findIdx = actions.lastIndexOf('find');
+  const recheckIdx = actions.lastIndexOf('input_state');
+  assert.ok(keyIdx > findIdx && recheckIdx > findIdx && recheckIdx < keyIdx, `expected input_state recheck between expect(find) and keypress: ${JSON.stringify(actions)}`);
 });
 
 // Foreground: input keeps its window in front; reads do not; nothing is checked first.

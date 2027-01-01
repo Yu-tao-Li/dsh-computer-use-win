@@ -314,12 +314,31 @@ try {
     return { isError: Boolean(res.isError), raw, data, elapsedMs };
   };
 
-  // Warm the takeover helper once so case 1A measures steady-state timing cleanly too.
+  // --- Case 1C (#45): Cold-start continuous typing (BEFORE takeover helper has started) ---
+  await ask('clear', { name: 'userA' });
+  await ask('clear', { name: 'targetB' });
   await ask('front', { name: 'userA' });
-  const warmClick = await call('click', { nativeWindowHandle: ready.windows.targetB.hwnd, x: ready.windows.targetB.x, y: ready.windows.targetB.y });
-  assert.equal(warmClick.isError, false, warmClick.raw);
+  {
+    const text = 'cold start burst'; // 16 chars * 110ms ~ 1.76s (< 2.4s budget)
+    const tLines = [];
+    const typist = spawn(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', typistScript, '-Text', text, '-DelayMs', '110'], { windowsHide: true });
+    wireLines(typist, tLines);
+    await waitFor(tLines, m => m.typing, 20000, 'case1c cold typist');
+    await new Promise(r => setTimeout(r, 250));
+    const r = await call('type_text', { nativeWindowHandle: ready.windows.targetB.hwnd, text: 'COLD_OK', method: 'sendinput', focusMode: 'main' });
+    const callEnded = Date.now();
+    const done = await waitFor(tLines, m => m.done, 20000, 'case1c cold typist done');
+    await new Promise(r => setTimeout(r, 250));
+    const snap = await ask('read');
+    assert.equal(r.isError, false, 'cold-start burst must succeed after pause: ' + r.raw);
+    assert.ok((r.data?.waitedForUserMs ?? 0) >= 500, 'cold-start must wait for typing pause: ' + JSON.stringify(r.data));
+    assert.ok(callEnded >= done.finishedAt - 100, `cold-start must not borrow before typist finished (delta=${callEnded - done.finishedAt}ms)`);
+    assert.equal(snap.windows.userA.text, text, 'cold-start user text must stay 100% intact');
+    assert.equal(snap.windows.targetB.text, 'COLD_OK', 'cold-start DSH text lands only in TargetB');
+    summary.case1c_cold_start_defer = { waitedForUserMs: r.data?.waitedForUserMs, deltaMs: callEnded - done.finishedAt };
+  }
 
-  // --- Case 1A (#45): Continuous typing short burst -> defers until pause ---
+  // --- Case 1A (#45): Warm-helper continuous typing short burst -> defers until pause ---
   await ask('clear', { name: 'userA' });
   await ask('clear', { name: 'targetB' });
   await ask('front', { name: 'userA' });

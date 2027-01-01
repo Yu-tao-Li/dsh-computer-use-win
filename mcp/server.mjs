@@ -11912,7 +11912,9 @@ async function waitForSafeMoment(request, args = {}) {
   const started = Date.now();
   const target = Number(args.nativeWindowHandle);
   const queryArgs = Number.isFinite(target) && target > 0 ? { targetHwnd: target } : {};
+  const takeoverExpected = Boolean(takeover && !takeover.helperDisabled);
   let stateErrors = 0;
+  let tkErrors = 0;
   for (;;) {
     if (request?.cancelled) throw new Error(request.stoppedByUser ? STOPPED : 'COMPUTER_USE_CANCELLED');
     assertPrivacyCurtainClear('input_state');
@@ -11920,23 +11922,35 @@ async function waitForSafeMoment(request, args = {}) {
     try {
       state = await dispatchBackend('input_state', queryArgs, 5000, undefined, 'current');
       stateErrors = 0;
-    } catch (error) {
+    } catch {
       if (request?.cancelled) throw new Error(request.stoppedByUser ? STOPPED : 'COMPUTER_USE_CANCELLED');
       if (++stateErrors <= 1) {
         await new Promise(resolve => setTimeout(resolve, 60));
         continue;
       }
-      throw new Error(`WCU_USER_STATE_UNAVAILABLE: Could not read desktop input state in Low disruption mode (${error?.message || 'unknown error'}), so DSH did not borrow the foreground.`);
+      throw new Error('WCU_USER_STATE_UNAVAILABLE: Could not read desktop input state in Low disruption mode, so DSH did not borrow the foreground.');
     }
     const fullscreen = state?.fullscreen === true && !(Number.isFinite(target) && target === state.foreground);
     const held = state?.held === true;
     let tkState = null;
-    if (!held && !fullscreen) {
-      if (typeof takeover?.inputState === 'function') {
+    if (!held && !fullscreen && takeoverExpected) {
+      if (takeover.paused && takeover.pauseMessage) throw new Error(takeover.pauseMessage);
+      if (typeof takeover.inputState === 'function') {
         tkState = await takeover.inputState({ ensureStarted: true });
-      } else if (typeof takeover?.composing === 'function') {
-        tkState = { composing: await takeover.composing({ ensureStarted: true }) === true, lastUserKeyAgeMs: null, helperUptimeMs: null };
+      } else if (typeof takeover.composing === 'function') {
+        const comp = await takeover.composing({ ensureStarted: true });
+        if (comp !== null) tkState = { composing: comp === true, lastUserKeyAgeMs: null, helperUptimeMs: null };
       }
+      if (tkState === null) {
+        if (request?.cancelled) throw new Error(request.stoppedByUser ? STOPPED : 'COMPUTER_USE_CANCELLED');
+        if (takeover.paused && takeover.pauseMessage) throw new Error(takeover.pauseMessage);
+        if (++tkErrors <= 2) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          continue;
+        }
+        throw new Error('WCU_USER_STATE_UNAVAILABLE: Could not verify keyboard and IME state in Low disruption mode, so DSH did not borrow the foreground.');
+      }
+      tkErrors = 0;
     }
     const composing = !held && !fullscreen && tkState?.composing === true;
     const rawRecentKeyAge = tkState?.lastUserKeyAgeMs !== null && tkState?.lastUserKeyAgeMs !== undefined
@@ -12133,7 +12147,8 @@ async function runBackendOnce(action, args, timeoutMs, request, quiet, desk = 'c
   const prepared = takeoverSetup.then(async () => {
     if (request?.cancelled) throw new Error(request.stoppedByUser ? STOPPED : 'COMPUTER_USE_CANCELLED');
     if (!quiet && lowDisruption && BORROW_ACTIONS.has(action) && (!request?.batchForegroundLeaseActive || request?._recheckSafeMoment === true)) {
-      if (request?._recheckSafeMoment === true) request._recheckSafeMoment = false;
+      const recheckFlag = request?._recheckSafeMoment === true;
+      if (recheckFlag) request._recheckSafeMoment = false;
       if (request?._safeMomentChecked === true) {
         request._safeMomentChecked = false;
         waitedForUser = Number(request._safeMomentWaitedMs || 0);
@@ -12148,6 +12163,7 @@ async function runBackendOnce(action, args, timeoutMs, request, quiet, desk = 'c
         }
         waitedForUser = await waitForSafeMoment(request, { ...args, _wcuAction: action });
       }
+      if (recheckFlag && request) request._recheckSafeMomentConsumed = true;
     }
     if (changesDesktop && !acquired && !request?.batchForegroundLeaseActive) { await takeover.begin({ quiet }); acquired = true; }
     if(takeover.child && (['screenshot','ocr'].includes(action) || (action==='snapshot' && args.includeScreenshot!==false) || (action==='wait_for' && args.condition==='text') || Boolean(args._visualGuard))) {
@@ -19379,6 +19395,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
   let pendingTrailingNavigation = false, pendingNavTabKey = null, pendingNavFromUrl = '';
   let remappedUwpTarget = false, pinnedChildPid = 0;
   let batchForegroundHeldInPs = false;
+  let batchNeedsSafeRecheck = false;
   let batchFollowDesktopHwnd = null;
   let desktopTransitionOccurred = false;
   let priorMutatingStepRan = false;
@@ -20333,8 +20350,10 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       const prevCollectSettle = request._wcuCollectStepSettle;
       if (collectMode !== 'none' && isBrowserBatch) request._wcuCollectStepSettle = true;
       const prevRecheckSafeMoment = request._recheckSafeMoment;
-      if (isDesktopRealStep && index > 0 && plan[index - 1]?.action === 'wait') {
+      const prevRecheckConsumed = request._recheckSafeMomentConsumed;
+      if (isDesktopRealStep && batchNeedsSafeRecheck) {
         request._recheckSafeMoment = true;
+        request._recheckSafeMomentConsumed = false;
       }
       try { result = await callTool(step.name, stepArgs, request); }
       catch (error) {
@@ -20352,7 +20371,10 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       } finally {
         stepSentToPs = Boolean(request._wcuBatchStepSentToPs);
         stepIntermediateSentToPs = Boolean(request._wcuBatchIntermediateSentToPs);
+        if (request._recheckSafeMomentConsumed === true) batchNeedsSafeRecheck = false;
+        if (!isBrowserBatch && step.action === 'wait') batchNeedsSafeRecheck = true;
         request._recheckSafeMoment = prevRecheckSafeMoment;
+        request._recheckSafeMomentConsumed = prevRecheckConsumed;
         request._wcuCollectStepSettle = prevCollectSettle;
         request._wcuBatchIntermediate = prevBatchIntermediate;
         request._wcuBatchStep = prevBatchStep;
@@ -22949,6 +22971,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         }
       } else if (step.expect) {
         reason = await check(step, index);
+        if (!isBrowserBatch && Number(step.expect?.timeoutMs ?? 0) > 0) batchNeedsSafeRecheck = true;
       } else if (step.desktopLocator) {
         reason = await performOnDesktop(step, index, position);
       } else if (step.locator) {
@@ -22960,6 +22983,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
           steps.push({ index: index + 1, action: 'wait', ok: false, error: request.stoppedByUser || userStopped() ? STOPPED : 'COMPUTER_USE_CANCELLED' });
           reason = 'cancelled';
         } else {
+          if (!isBrowserBatch) batchNeedsSafeRecheck = true;
           const waitEntry = { index: index + 1, action: 'wait', ok: true, verification: 'sent', milliseconds: waitMs };
           steps.push(waitEntry);
           completedSteps++;

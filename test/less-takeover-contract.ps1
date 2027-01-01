@@ -218,15 +218,19 @@ Scene
 Invoke-Guarded { 'Toggle' } $element | Out-Null
 Assert-Equal $N::Gives 0 'nothing to give back'; $checks+='UIA guard'
 
-# 11. Low disruption (#82): closed recorded work window refuses untargeted input instead of falling back to user's front window.
+# 11. Low disruption (#82): closed or PID-reassigned recorded work window refuses untargeted input instead of falling back to user's front window.
 Scene
 $script:WcuLowDisruption=$true
 $script:WcuSeries='["s",1]'
-$script:InputWindow=@{series='["s",1]';hwnd=[int64]250;at=0}
+$script:InputWindow=@{series='["s",1]';hwnd=[int64]250;pid=[uint32]2;at=0}
 Expect-Error {Resolve-InputWindow ([pscustomobject]@{})} 'INPUT_TARGET_LOST'
-$script:InputWindow=@{series=$null;hwnd=[int64]0;at=0}
+$script:InputWindow=@{series='["s",1]';hwnd=[int64]200;pid=[uint32]99;at=0}
+Expect-Error {Resolve-InputWindow ([pscustomobject]@{})} 'INPUT_TARGET_LOST'
+$script:InputWindow=@{series='["s",1]';hwnd=[int64]200;pid=[uint32]2;at=0}
+Assert-Equal (Resolve-InputWindow ([pscustomobject]@{})) 200 'same live HWND and PID resolves cleanly'
+$script:InputWindow=@{series=$null;hwnd=[int64]0;pid=[uint32]0;at=0}
 Assert-Equal (Resolve-InputWindow ([pscustomobject]@{})) 100 'no recorded work window yet still resolves front window (unconfirmed)'
-$checks+='lost work window refused in quiet'
+$checks+='lost or reassigned work window refused in quiet'
 
 # 12. Low disruption (#82): minimized target window stays minimized and refuses real input.
 Scene
