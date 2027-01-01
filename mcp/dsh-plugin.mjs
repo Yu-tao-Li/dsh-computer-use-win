@@ -513,12 +513,21 @@ export function createRegisterCustomBrowserHandler({
         hasCustomBrowserPath,
       };
     }
-    const res = typeof setupExtensionHost === 'function' ? await setupExtensionHost(latest) : null;
     const customBrowserId = hasCustomBrowserPath ? resolveBrowserId(latest.browserPath) : null;
     const normalizedBrowserId =
       typeof customBrowserId === 'string' && SUPPORTED_CUSTOM_EXTENSION_BROWSERS.has(customBrowserId.trim().toLowerCase())
         ? customBrowserId.trim().toLowerCase()
         : null;
+    if (hasCustomBrowserPath && !normalizedBrowserId) {
+      return {
+        ok: false,
+        action: 'register_custom_browser',
+        registered: false,
+        hasCustomBrowserPath: true,
+        reason: 'unsupported_custom_browser',
+      };
+    }
+    const res = typeof setupExtensionHost === 'function' ? await setupExtensionHost(latest) : null;
     const regStatus = normalizedBrowserId ? res?.registrations?.[normalizedBrowserId] : null;
     const customOk = !hasCustomBrowserPath || (Boolean(normalizedBrowserId) && (regStatus === 'added' || regStatus === 'kept' || regStatus === true));
     const ok = !res?.nativeHostIssue && customOk;
@@ -529,7 +538,6 @@ export function createRegisterCustomBrowserHandler({
       hasCustomBrowserPath,
       ...(normalizedBrowserId ? { browser: normalizedBrowserId } : {}),
       ...(res?.nativeHostIssue ? { nativeHostIssue: res.nativeHostIssue } : {}),
-      ...(hasCustomBrowserPath && !normalizedBrowserId ? { reason: 'unsupported_custom_browser' } : {}),
       ...(normalizedBrowserId && !customOk && !res?.nativeHostIssue ? { reason: 'registry_write_failed' } : {}),
     };
   };
@@ -2102,6 +2110,7 @@ export function createHostDoctorProbes({
   getExtensionInProfiles,
   getInstalledBrowsers,
   getExtensionBrowserForPath,
+  isGeckoExecutable: isGeckoExecutableOpt,
   localAppData,
   getHandoffSnapshot,
   getHibernationState,
@@ -2394,10 +2403,23 @@ export function createHostDoctorProbes({
       const effExtensionInProfiles = typeof getExtensionInProfiles === 'function'
         ? getExtensionInProfiles
         : extInstallMod.extensionInProfiles;
+      const effIsGeckoExecutable = typeof isGeckoExecutableOpt === 'function'
+        ? isGeckoExecutableOpt
+        : isGeckoExecutable;
+      const isValidLocalExeFile = (executable) => {
+        if (typeof executable !== 'string') return false;
+        const trimmed = executable.trim();
+        if (!trimmed || !/^[a-z]:[\\/]/i.test(trimmed) || !/\.exe$/i.test(trimmed)) return false;
+        try { return statSync(trimmed).isFile(); } catch { return false; }
+      };
       const customBrowserPath = desired.browserApp === 'custom' ? String(desired.browserPath ?? '').trim() : '';
       const customBrowserId = customBrowserPath
         ? resolveCustomExtensionBrowser(customBrowserPath, { lookup: effExtensionBrowserForPath })
         : null;
+      const customExtensionSupported = customBrowserPath ? Boolean(customBrowserId) : undefined;
+      const customBrowserIsGecko = customBrowserPath && !customBrowserId && isValidLocalExeFile(customBrowserPath)
+        ? Boolean(effIsGeckoExecutable(customBrowserPath))
+        : false;
 
       let hostState = null;
       try {
@@ -2436,28 +2458,24 @@ export function createHostDoctorProbes({
 
       let customProfileRegistered;
       let customProfileExtensionEnabled;
-      if (customBrowserPath) {
-        if (!customBrowserId) {
-          customProfileRegistered = false;
-        } else if (hostState?.registrations && Object.hasOwn(hostState.registrations, customBrowserId)) {
+      if (customBrowserPath && customBrowserId) {
+        if (hostState?.registrations && Object.hasOwn(hostState.registrations, customBrowserId)) {
           customProfileRegistered = hostState.registrations[customBrowserId] === true;
         } else {
           customProfileRegistered = false;
         }
-        let customProf = customBrowserId ? profileMap[customBrowserId] : null;
+        let customProf = profileMap[customBrowserId] ?? null;
         // A standard Chrome/Chromium profile cannot establish the state of the selected portable one.
-        if (customBrowserId) {
-          const selected = resolvePortableProfileDirs(customBrowserId, {
-            settings: desired,
-            includeStandard: false,
-            lookup: effExtensionBrowserForPath,
-            portableDirsFor: extInstallMod.portableProfileDirsFor,
-          });
-          if (selected.length) {
-            try {
-              customProf = await effExtensionInProfiles(customBrowserId, { extraUserDataDirs: selected, includeDefault: false });
-            } catch { customProf = null; }
-          }
+        const selected = resolvePortableProfileDirs(customBrowserId, {
+          settings: desired,
+          includeStandard: false,
+          lookup: effExtensionBrowserForPath,
+          portableDirsFor: extInstallMod.portableProfileDirsFor,
+        });
+        if (selected.length) {
+          try {
+            customProf = await effExtensionInProfiles(customBrowserId, { extraUserDataDirs: selected, includeDefault: false });
+          } catch { customProf = null; }
         }
         if (customProf && customProf.profiles > 0) {
           customProfileExtensionEnabled = customProf.enabled === true;
@@ -2500,6 +2518,8 @@ export function createHostDoctorProbes({
         connected,
         connectedBrowsers,
         customBrowserPath,
+        ...(customExtensionSupported !== undefined ? { customExtensionSupported } : {}),
+        ...(customBrowserIsGecko ? { customBrowserEngine: 'gecko' } : {}),
         ...(customProfileRegistered !== undefined ? { customProfileRegistered } : {}),
         ...(customProfileExtensionEnabled !== undefined ? { customProfileExtensionEnabled } : {}),
         ...(extensionInstalled !== undefined ? { extensionInstalled } : {}),

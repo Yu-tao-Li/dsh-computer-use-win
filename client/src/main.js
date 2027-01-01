@@ -6411,6 +6411,65 @@ window.__ModuleLoader__.load({
       const [vmRefresh,setVmRefresh] = React.useState(0);
       const [vision,setVision] = React.useState({phase:'idle'});
       const [browserProbe,setBrowserCheck] = React.useState({phase:'idle'});
+      const [customEngineState,setCustomEngineState] = React.useState({path:'',engine:null});
+      const customEngineSeqRef = React.useRef(0);
+      const savedCustomPath = saved.browserApp==='custom'&&typeof saved.browserPath==='string'?saved.browserPath.trim():'';
+      const browserConfigPending =
+        (view.browserApp??'default')!==(saved.browserApp??'default')
+        ||String(view.browserPath??'').trim()!==String(saved.browserPath??'').trim();
+      React.useEffect(()=>{
+        const seq=++customEngineSeqRef.current;
+        if(!view.browserEnabled||saved.browserApp!=='custom'||!savedCustomPath||browserConfigPending){
+          setCustomEngineState(prev=>(prev.path===''&&prev.engine===null?prev:{path:'',engine:null}));
+          return undefined;
+        }
+        let cancelled=false;
+        void requestJson(BROWSER_CHECK_ROUTE,{method:'GET',headers:{'x-wcu-request':'1'},timeoutMs:8000})
+          .then(({status,data})=>{
+            if(cancelled||customEngineSeqRef.current!==seq)return;
+            const engine=
+              status===200
+              &&data?.ok===true
+              &&typeof data.path==='string'
+              &&data.path.trim()===savedCustomPath
+              &&(data.engine==='gecko'||data.engine==='chromium')
+                ? data.engine
+                : null;
+            setCustomEngineState({path:savedCustomPath,engine});
+          })
+          .catch(()=>{
+            if(cancelled||customEngineSeqRef.current!==seq)return;
+            setCustomEngineState({path:savedCustomPath,engine:null});
+          });
+        return ()=>{cancelled=true;};
+      },[view.browserEnabled,saved.browserApp,savedCustomPath,browserConfigPending]);
+      const checkedCustomEngine =
+        !browserConfigPending
+        &&view.browserApp==='custom'
+        &&savedCustomPath
+        &&browserProbe.phase==='done'
+        &&browserProbe.path===savedCustomPath
+        &&browserProbe.result?.ok===true
+        &&typeof browserProbe.result?.path==='string'
+        &&browserProbe.result.path.trim()===savedCustomPath
+          ? (browserProbe.result.engine==='gecko'||browserProbe.result.engine==='chromium'?browserProbe.result.engine:null)
+          : undefined;
+      const polledCustomEngine =
+        !browserConfigPending
+        &&view.browserApp==='custom'
+        &&savedCustomPath
+        &&customEngineState.path===savedCustomPath
+          ? customEngineState.engine
+          : null;
+      const customBrowserEngine = checkedCustomEngine!==undefined?checkedCustomEngine:polledCustomEngine;
+      const pendingCustomPath = view.browserApp==='custom'&&typeof view.browserPath==='string'?view.browserPath.trim():'';
+      const customEngineResolving =
+        view.browserEnabled
+        &&view.browserApp==='custom'
+        &&Boolean(pendingCustomPath)
+        &&checkedCustomEngine===undefined
+        &&(browserConfigPending||customEngineState.path!==savedCustomPath);
+      const isGeckoBrowser = view.browserApp==='firefox'||(view.browserApp==='custom'&&customBrowserEngine==='gecko');
       const [officialCuaAvailable,setOfficialCuaAvailable] = React.useState(false);
       React.useEffect(()=>{
         if(typeof fetch!=='function')return;
@@ -6496,11 +6555,11 @@ window.__ModuleLoader__.load({
         if(wasOn&&!view.browserSignIn){resetSignInClearConfirm();setSignInSiteError('');}
       },[view.browserSignIn,resetSignInClearConfirm]);
       React.useEffect(()=>{
-        if(!view.browserEnabled||view.browserApp==='firefox')return;
+        if(!view.browserEnabled||isGeckoBrowser||customEngineResolving)return;
         void loadSignInStore();
-      },[loadSignInStore,view.browserEnabled,view.browserApp,view.browserSignIn,view.browserSignInMode,view.browserSignInMatch,signInSitesKey]);
+      },[loadSignInStore,view.browserEnabled,isGeckoBrowser,customEngineResolving,view.browserApp,view.browserSignIn,view.browserSignInMode,view.browserSignInMatch,signInSitesKey]);
       React.useEffect(()=>{
-        if(!signInStore?.applying||!view.browserEnabled||view.browserApp==='firefox')return;
+        if(!signInStore?.applying||!view.browserEnabled||isGeckoBrowser||customEngineResolving)return;
         let cancelled=false,timer=0;
         const schedule=()=>{
           timer=setTimeout(()=>{
@@ -6510,7 +6569,7 @@ window.__ModuleLoader__.load({
         };
         schedule();
         return ()=>{cancelled=true;clearTimeout(timer);};
-      },[loadSignInStore,signInStore?.applying,view.browserEnabled,view.browserApp]);
+      },[loadSignInStore,signInStore?.applying,view.browserEnabled,isGeckoBrowser,customEngineResolving,view.browserApp]);
       const keptFolder=signInStore?.profileFolder || extension?.profileFolder || (extension ? '%LOCALAPPDATA%\\dsh-computer-use-win\\agent-browser' : null); // Hosts predating #117
       const extensionOn=view.browserEnabled&&view.browserExtension!==false&&supportsSetting('browserExtension');
       const extensionForegroundSeqRef=React.useRef(0);
@@ -6701,6 +6760,7 @@ window.__ModuleLoader__.load({
       const beforeFirefox=React.useRef(null);
       const chooseBrowserApp=value=>{
         const patch={browserApp:value};
+        if(value!==view.browserApp)setBrowserCheck({phase:'idle'});
         if(value==='firefox'&&view.browserApp!=='firefox'){beforeFirefox.current={browserVisible:view.browserVisible};patch.browserVisible=false;}
         else if(view.browserApp==='firefox'&&value!=='firefox'&&beforeFirefox.current){Object.assign(patch,beforeFirefox.current);beforeFirefox.current=null;}
         commit(patch);
@@ -7332,7 +7392,7 @@ window.__ModuleLoader__.load({
                 settingChoice({id:idPrefix+'-browserApp',value:view.browserApp,disabled:disabled||browserDisabled,onSelect:chooseBrowserApp},
                   ['default','edge','chrome','firefox','custom'].map(app=>[app,t('browserApp_'+app),app==='custom'&&!supportsSetting('browserPath')])))),
             h('div',{className:'wcu-grid'},
-              switchItem('browserVisible','browserVisible','browserVisibleHint',arts.browserVisible(view.browserVisible),browserDisabled||view.browserApp==='firefox',view.browserVisible),
+              switchItem('browserVisible','browserVisible','browserVisibleHint',arts.browserVisible(isGeckoBrowser?false:view.browserVisible),browserDisabled||isGeckoBrowser,isGeckoBrowser?false:view.browserVisible),
               switchItem('browserSignIn','browserSignIn','browserSignInHint',arts.signIn(view.browserSignIn),browserDisabled,view.browserSignIn)),
             // Custom: the browser program's path, and a check that starts it the
             // way DSH does and says why it did not start (#109).
@@ -7344,8 +7404,8 @@ window.__ModuleLoader__.load({
               h('p',{className:'wcu-hint'},t('browserPathNote'),' ',h('a',{href:BROWSER_SETUP_URL,target:'_blank',rel:'noopener noreferrer','data-wincu-browser-setup':true},t('browserSetupLink')))),
             // Kept sign-ins need nothing set up, but how to sign in, where the
             // sign-ins stay and the risks remain in view while the switch is on.
-            view.browserEnabled&&view.browserApp==='firefox'&&h('p',{className:'wcu-notice','data-wincu-firefox-notice':true},t('firefoxNotice'),' ',h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/main/docs/browser-bidi.md',target:'_blank',rel:'noopener noreferrer'},t('learnMore'))),
-            view.browserEnabled&&view.browserApp!=='firefox'&&(()=>{
+            view.browserEnabled&&isGeckoBrowser&&h('p',{className:'wcu-notice','data-wincu-firefox-notice':true},t('firefoxNotice'),' ',h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/main/docs/browser-bidi.md',target:'_blank',rel:'noopener noreferrer'},t('learnMore'))),
+            view.browserEnabled&&!isGeckoBrowser&&!customEngineResolving&&(()=>{
               const signInMode=view.browserSignInMode==='allowlist'?'allowlist':'all';
               const signInMatch=view.browserSignInMatch==='exact'?'exact':'subdomains';
               const signInIsolation=view.browserSignInIsolation==='shared'?'shared':'isolated';

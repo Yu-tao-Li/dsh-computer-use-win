@@ -2050,6 +2050,9 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
   const connectedBrowsers = sanitizeConnectedBrowsersList(rawConnectedList);
   const isConnected = raw.connected === true || connectedBrowsers.length > 0;
   const hasCustomBrowserPath = typeof raw.customBrowserPath === 'string' && raw.customBrowserPath.trim().length > 0;
+  const customExtensionSupported = raw.customExtensionSupported !== false;
+  const customBrowserEngine = raw.customBrowserEngine === 'gecko' ? 'gecko' : null;
+  const customUnsupported = hasCustomBrowserPath && !customExtensionSupported;
   const customProfileRegistered = raw.customProfileRegistered !== false;
   const customProfileExtensionEnabled = raw.customProfileExtensionEnabled !== false;
   const extensionInstalled = raw.extensionInstalled;
@@ -2062,6 +2065,7 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
     connected: isConnected,
     connectedBrowsers,
     hasCustomBrowserPath,
+    ...(customUnsupported ? { customExtensionSupported: false, ...(customBrowserEngine ? { customBrowserEngine } : {}) } : {}),
     customProfileRegistered,
     customProfileExtensionEnabled,
     minRecommendedVersion: minVersion,
@@ -2116,7 +2120,7 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
       fix: null,
     };
   }
-  if (hasCustomBrowserPath && !customProfileRegistered) {
+  if (hasCustomBrowserPath && customExtensionSupported && !customProfileRegistered) {
     return {
       id: 'extension_connection',
       label,
@@ -2146,6 +2150,25 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
       facts,
       fix: { action: 'open_extension_guide', labelKey: 'doctorOpenExtGuide' },
       askDshPromptKey: 'doctorAskDshExt',
+    };
+  }
+  if (!isConnected && customUnsupported && customBrowserEngine === 'gecko' && extensionInstalled !== true) {
+    return {
+      id: 'extension_connection',
+      label,
+      index: 3,
+      status: 'ok',
+      healthy: true,
+      idle: true,
+      code: 'CUSTOM_GECKO_EXT_UNSUPPORTED',
+      summary: isEn
+        ? 'Custom Gecko browser does not support automatic extension registration'
+        : '自定义 Gecko 浏览器暂不支持自动注册本地扩展',
+      detail: isEn
+        ? 'This browser can run in the background as the dedicated browser; for local browser extension control, use Chrome, Edge, or official Firefox.'
+        : '此浏览器可在后台作为专用浏览器使用；如需通过扩展连接本地浏览器，请使用 Chrome、Edge 或官方 Firefox。',
+      facts: { ...facts, idle: true },
+      fix: null,
     };
   }
   if (!isConnected && extensionInstalled === false) {
@@ -2186,7 +2209,7 @@ function evaluateLayer3ExtensionConnection(raw, _redact, context = {}) {
         askDshPromptKey: 'doctorAskDshExt',
       };
     }
-    if (hasCustomBrowserPath && !customProfileExtensionEnabled) {
+    if (hasCustomBrowserPath && customExtensionSupported && !customProfileExtensionEnabled) {
       return {
         id: 'extension_connection',
         label,
@@ -2791,7 +2814,8 @@ function applyCrossLayerGuidance(layers, { isEn = false } = {}) {
   const l3ChannelExempt =
     nextLayer3?.code === 'EXTENSION_DISABLED'
     || nextLayer3?.code === 'ISOLATED_IN_VM'
-    || nextLayer3?.code === 'ISOLATED_IN_WSL2';
+    || nextLayer3?.code === 'ISOLATED_IN_WSL2'
+    || nextLayer3?.code === 'CUSTOM_GECKO_EXT_UNSUPPORTED';
 
   if (layer4 && layer4.code === 'NO_ACTIVE_TAB' && layer4.idle === true) {
     // PR #223 rule: idle Layer 4 always stays status:'ok', healthy:true, idle:true, fix:null, no askDshPromptKey.
@@ -2819,6 +2843,10 @@ function applyCrossLayerGuidance(layers, { isEn = false } = {}) {
           ? 'Waiting for Step 2 local connection recovery and a browser connection; tabs open or request approval automatically when needed.'
           : '等待第 2 项本地连接恢复并连接浏览器后，有任务时会自动打开或请求授权标签页';
       }
+    } else if (nextLayer3?.code === 'CUSTOM_GECKO_EXT_UNSUPPORTED') {
+      idleDetail = isEn
+        ? 'No active browser task right now; tabs open in the background dedicated browser when needed.'
+        : '当前无进行中的浏览器任务，有任务时会在后台专用浏览器中打开标签页';
     } else if (nextLayer3?.code === 'EXT_NOT_INSTALLED') {
       idleDetail = isEn
         ? 'Waiting for the browser extension to be installed and connected in Step 3; tabs open or request approval automatically when needed.'
@@ -2908,7 +2936,7 @@ function applyCrossLayerGuidance(layers, { isEn = false } = {}) {
         };
       }
     } else {
-      const dedicatedDetail = nextLayer3?.code === 'EXTENSION_DISABLED'
+      const dedicatedDetail = (nextLayer3?.code === 'EXTENSION_DISABLED' || nextLayer3?.code === 'CUSTOM_GECKO_EXT_UNSUPPORTED')
         ? (isEn
           ? 'Open a regular web page in the dedicated browser and refresh.'
           : '请在专用浏览器中打开普通网页后刷新。')
@@ -3241,6 +3269,7 @@ const ENGLISH_CODE_SUMMARIES = Object.freeze({
   PIPE_HANDSHAKE_WARN: 'Recent extension handshake failed',
   NATIVE_HOST_NOT_REGISTERED: 'Browser bridge host not registered (com.dsh.computer_use)',
   CUSTOM_PROFILE_UNREGISTERED: 'Custom/portable browser Native Host unregistered',
+  CUSTOM_GECKO_EXT_UNSUPPORTED: 'Custom Gecko browser unsupported for automatic Native Host registration',
   EXT_DISABLED: 'Browser extension disabled in browser',
   EXT_NOT_INSTALLED: 'Browser extension not installed',
   EXT_VERSION_LEGACY: 'Browser extension connected on legacy version',

@@ -280,7 +280,7 @@
   "browserCheckTimeout": "浏览器未在 {seconds} 秒内就绪。",
   "browserCheckHeadlessOnly": "仅收到后台启动信息，未建立调试连接。请在 about:policies 中检查开发者工具是否被禁用。",
   "browserCheckExited": "浏览器启动后立即退出，退出码为 {code}。",
-  "firefoxNotice": "为避免抢占键盘焦点，专用 Firefox 仅在后台运行。显示窗口或手动登录请选 Chrome 或 Edge。",
+  "firefoxNotice": "为避免抢占键盘焦点，专用 Firefox 系列仅在后台运行。显示窗口或手动登录请选 Chrome 或 Edge。",
   "learnMore": "了解更多",
   "browserSignIn": "保留网站登录",
   "browserSignInHint": "将登录数据单独保存在本机。关闭后不再使用，已有数据不会删除。",
