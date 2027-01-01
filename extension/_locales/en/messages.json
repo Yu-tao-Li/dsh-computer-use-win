@@ -170,7 +170,7 @@
     "message": "Review in panel"
   },
   "popup_diag_access_denied": {
-    "message": "Local connection denied. Restart the browser and client under the same standard user account."
+    "message": "Local connection denied. Check that the browser and client use the same standard user account. If they do, check whether system policy blocks local connections."
   },
   "popup_diag_pipe_busy": {
     "message": "Another session is using this connection. Try again shortly."
