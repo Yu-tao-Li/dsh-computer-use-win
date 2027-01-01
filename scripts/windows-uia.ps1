@@ -10199,6 +10199,14 @@ function Resolve-InputWindow {
     $hwnd=[int64]$target.nativeWindowHandle
     $script:InputWindowVia = 'window target'
   } else {
+    if ($script:WcuLowDisruption) {
+      $last = $script:InputWindow
+      $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      $same = if ($null -ne $script:WcuSeries) { $last.series -eq $script:WcuSeries } else { $null -eq $last.series -and ($now - [int64]$last.at) -lt 120000 }
+      if ($same -and $last.hwnd -and (-not [WindowsComputerUseNative]::IsWindow([IntPtr]$last.hwnd) -or -not [WindowsComputerUseNative]::IsWindowVisible([IntPtr]$last.hwnd))) {
+        throw "INPUT_TARGET_LOST: The window DSH was working in (HWND $($last.hwnd)) is no longer open or visible, so no untargeted input was sent to the current foreground window. Call list_windows and pass an explicit nativeWindowHandle."
+      }
+    }
     $hwnd=Get-WorkWindow
     $script:InputWindowVia = if ($script:InputWindow.hwnd -and $hwnd -eq [int64]$script:InputWindow.hwnd) { 'last DSH window' } else { 'front window' }
   }
@@ -10215,6 +10223,11 @@ function Start-Input {
   if (-not $NoCornerFailsafe -and (Get-Command Test-Failsafe -ErrorAction SilentlyContinue)) { [void](Test-Failsafe -Corner) }
   Assert-NativeInputTarget $Hwnd
   if ($Hwnd -and (Test-Path function:Assert-NotModalBlocked)) { Assert-NotModalBlocked $Hwnd }
+  if ($script:WcuLowDisruption -and $Hwnd -gt 0 -and
+      ([WindowsComputerUseNative].GetMethod('IsIconic') -ne $null) -and
+      [WindowsComputerUseNative]::IsIconic([IntPtr]$Hwnd)) {
+    throw "WCU_TARGET_MINIMIZED: Target window (HWND $Hwnd) is minimized. In Low disruption mode, DSH kept it minimized and sent no input. Call activate_window only if foreground input is truly needed, then re-read the window before acting."
+  }
   # Low disruption: pre-snapshot user foreground before Begin so ArmGuard has
   # a valid pendingUser even if Stop-InputHold transitions back to Idle.
   if ($script:WcuLowDisruption -and -not $script:WcuHolding -and -not (Get-Prop $InputObject 'activate' $false)) {
@@ -15686,7 +15699,7 @@ function Test-IsRecoverableUiaPatternError {
     if ($null -ne $tNotAvailable -and $tNotAvailable.IsInstanceOfType($candEx)) { return $false }
     if ($candEx.HResult -in $hardDeniedHrs) { return $false }
   }
-  if ($allMsg -match '(?i)(WCU_TARGET_UNRESPONSIVE|WCU_TARGET_MODAL_BLOCKED|WCU_NEEDS_INPUT|WCU_USER_|WCU_PRIVACY_CURTAIN|ELEVATED_TARGET_DENIED|INPUT_TARGET_|PASSWORD_|CREDENTIAL_|COMPUTER_USE_|ELEMENT_READ_ONLY|ELEMENT_DISABLED|INVALID_ARGUMENTS|IM_SEARCHBOX_|CLIPBOARD_LEASE_LOST)') {
+  if ($allMsg -match '(?i)(WCU_TARGET_UNRESPONSIVE|WCU_TARGET_MODAL_BLOCKED|WCU_TARGET_MINIMIZED|WCU_NEEDS_INPUT|WCU_USER_|WCU_PRIVACY_CURTAIN|ELEVATED_TARGET_DENIED|INPUT_TARGET_|PASSWORD_|CREDENTIAL_|COMPUTER_USE_|ELEMENT_READ_ONLY|ELEMENT_DISABLED|INVALID_ARGUMENTS|IM_SEARCHBOX_|CLIPBOARD_LEASE_LOST)') {
     return $false
   }
   if ($allMsg -match '(?i)(0x80040200|0x80040201|0x80070005|UIA_E_ELEMENTNOTENABLED|UIA_E_ELEMENTNOTAVAILABLE|E_ACCESSDENIED|access\s+is\s+denied|element\s+not\s+available|no\s+longer\s+available|not\s+enabled|is\s+disabled|modal\s+dialog|unresponsive|\bhung\b|elevated|uipi|privacy\s+curtain|password|credential|cancelled|canceled)') {

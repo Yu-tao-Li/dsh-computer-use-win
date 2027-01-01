@@ -24165,12 +24165,14 @@ async function backendText(action, args, timeoutMs, request, desk) {
   }
 
   // Optional foreground-mode autoRestore when acting on a cached minimized window.
+  // In Low disruption (quiet) mode, keep minimized targets minimized rather than
+  // auto-restoring before modeArgs strips activate.
   let autoRestoredMinimized = false;
   if (
     cachedWin?.isMinimized === true
     && Number.isSafeInteger(Number(rawWinHandle)) && Number(rawWinHandle) > 0
     && !['activate_window', 'close_window', 'move_window', 'element_info', 'wait'].includes(action)
-    && (workMode() === 'fast' || args?.activate === true)
+    && (workMode() === 'fast' || (workMode() !== 'quiet' && args?.activate === true))
   ) {
     try {
       const restoreRes = desk
