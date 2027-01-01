@@ -719,6 +719,36 @@ const REPORT_ERROR_HINTS = Object.freeze({
     zh: '检测到你正在使用鼠标或键盘，已主动避让等待操作空闲。',
     en: 'Active user mouse/keyboard input detected; automation deferred safely.',
   },
+  WCU_USER_COMPOSING: {
+    tag: 'user_busy',
+    zh: '输入法里还有没上屏的文字。这一步已暂停，没有发送按键。',
+    en: 'Uncommitted IME text is still open. This step paused without stealing focus or sending keys.',
+  },
+  WCU_USER_BUSY: {
+    tag: 'user_busy',
+    zh: '你还在连续打字。这一步已暂停，没有抢前台或发送输入。',
+    en: 'You are still typing. This step paused without stealing focus or sending input.',
+  },
+  WCU_USER_STATE_UNAVAILABLE: {
+    tag: 'user_busy',
+    zh: '暂时读不到键鼠状态。这一步已暂停，没有抢前台或发送输入。',
+    en: 'Could not read keyboard/mouse state. This step paused without borrowing focus or sending input.',
+  },
+  WCU_USER_SWITCHED_WINDOW: {
+    tag: 'user_busy',
+    zh: '你已经切到了别的窗口。后续步骤已停止，没有把原窗口拉回，也没有继续发送输入。',
+    en: 'You switched to another window. Remaining steps stopped without pulling the old window back or sending input.',
+  },
+  WCU_TARGET_MINIMIZED: {
+    tag: 'target_minimized',
+    zh: '目标窗口现在是最小化的。这一步已暂停，没有把它弹出来，也没有发送输入。',
+    en: 'The target window is minimized. This step paused without restoring it or sending input.',
+  },
+  INPUT_TARGET_LOST: {
+    tag: 'target_lost',
+    zh: '刚才操作的窗口已经关了或不见了。这一步已停止，没有把输入发到你当前窗口。',
+    en: 'The previous target window closed or disappeared. This step stopped without sending input to your current window.',
+  },
   WCU_ARTIFACT_EXECUTABLE_FORBIDDEN: {
     tag: 'artifact_integrity',
     zh: '安全策略禁止传递或自动执行可执行程序文件。',

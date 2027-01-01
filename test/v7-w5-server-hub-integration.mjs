@@ -1079,11 +1079,13 @@ try {
   {
     const serverSrc = await readFile(SOURCE_SERVER_PATH, 'utf8');
     const waitIdx = serverSrc.indexOf('async function waitForSafeMoment');
+    const hiddenFreeIdx = serverSrc.indexOf('const HIDDEN_FREE', waitIdx);
     const runOnceIdx = serverSrc.indexOf('async function runBackendOnce');
-    assert.ok(waitIdx > 0 && runOnceIdx > waitIdx);
-    const waitBlock = serverSrc.slice(waitIdx, waitIdx + 1800);
+    assert.ok(waitIdx > 0 && hiddenFreeIdx > waitIdx && runOnceIdx > hiddenFreeIdx);
+    const waitBlock = serverSrc.slice(waitIdx, hiddenFreeIdx);
     const runOnceBlock = serverSrc.slice(runOnceIdx, runOnceIdx + 2400);
     assert.ok(waitBlock.includes('ensureStartedForComposing'), 'waitForSafeMoment must ensure takeover helper is started');
+    assert.ok(waitBlock.includes('takeover.inputState({ ensureStarted: true })'), 'waitForSafeMoment must pass ensureStarted: true to inputState()');
     assert.ok(waitBlock.includes('takeover.composing({ ensureStarted: true })'), 'waitForSafeMoment must pass ensureStarted: true to composing()');
     const ensurePos = runOnceBlock.indexOf('ensureStartedForComposing');
     const safeMomentPos = runOnceBlock.indexOf('waitForSafeMoment');

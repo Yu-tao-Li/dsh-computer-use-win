@@ -84,6 +84,11 @@ jobs:
         run: node test/input-hold-live.mjs
         timeout-minutes: 5
 
+      - name: Live low-interruption guards
+        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '3/8' }}
+        run: node test/low-interrupt-live.mjs
+        timeout-minutes: 5
+
       - name: Legacy settings page transport
         if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '1/8' }}
         run: node test/client-settings-contract.mjs
