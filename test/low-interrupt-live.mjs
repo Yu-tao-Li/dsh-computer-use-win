@@ -1,14 +1,15 @@
 // End-to-end live Windows verification for Low disruption guards (#45/#28/#82).
 // Runs alongside test/input-hold-live.mjs on CI runners (shard 3/8) or with --live.
-// Covers:
-//  1A. Continuous typing short burst -> defers until pause (waitedForUserMs > 0), zero steal/loss.
+// Covers 9 live scenarios:
+//  1C. Cold-start continuous typing (before takeover helper starts) -> defers until pause, zero steal/loss.
+//  1A. Warm continuous typing short burst -> defers until pause (waitedForUserMs >= 500), zero steal/loss.
 //  1B. Sustained continuous typing > budget -> refuses WCU_USER_BUSY, 0 foreground steals.
-//  2.  IME composing > budget -> refuses WCU_USER_COMPOSING (no force-steal).
-//  3.  Batch mid-step user window switch -> stops with WCU_USER_SWITCHED_WINDOW, keeps user's window.
+//  2.  Simulated WeaselCandidate IME window > budget -> refuses WCU_USER_COMPOSING (no force-steal).
+//  7.  Negative control: minor mouse jitter does not trigger WCU_USER_BUSY.
+//  3.  Batch mid-step user window switch (triggered after real targetB MouseUp) -> stops with WCU_USER_SWITCHED_WINDOW, 0 writes to TargetB/UserC/UserA.
 //  4.  Closed recorded work window -> untargeted keypress/type_text refuse INPUT_TARGET_LOST (0 leak).
 //  5.  Minimized target in quiet mode -> stays minimized (WCU_TARGET_MINIMIZED), works after explicit activate_window.
-//  6.  Negative control: background UIA (invoke/set_value) runs uninterrupted while user continuously types.
-//  7.  Negative control: minor mouse jitter does not trigger WCU_USER_BUSY.
+//  6.  Negative control: background UIA (invoke/set_value) overlaps and completes while user is still typing.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile } from 'node:fs/promises';
@@ -93,7 +94,7 @@ public static class LiveGuardFixture {
 [void][LiveGuardFixture]::SetProcessDpiAwarenessContext([IntPtr](-4))
 
 $script:bgClickCount = 0
-function New-Box([string]$Title, [int]$X, [int]$Y, [switch]$WithButton) {
+function New-Box([string]$Name, [string]$Title, [int]$X, [int]$Y, [switch]$WithButton) {
   $form = New-Object System.Windows.Forms.Form
   $form.Text = $Title
   $form.StartPosition = 'Manual'
@@ -104,6 +105,11 @@ function New-Box([string]$Title, [int]$X, [int]$Y, [switch]$WithButton) {
   $edit.AccessibleName = "$Title Edit"
   $edit.Location = New-Object System.Drawing.Point 10, 10
   $edit.Size = New-Object System.Drawing.Size 320, 120
+  $edit.Tag = $Name
+  $edit.Add_MouseUp({
+    param($s, $e)
+    [Console]::WriteLine((@{ event = 'mouse_up'; name = [string]$s.Tag; foreground = [LiveGuardFixture]::GetForegroundWindow().ToInt64(); at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } | ConvertTo-Json -Compress))
+  })
   $form.Controls.Add($edit)
   $btn = $null
   if ($WithButton) {
@@ -118,11 +124,11 @@ function New-Box([string]$Title, [int]$X, [int]$Y, [switch]$WithButton) {
 }
 
 $wins = @{
-  userA   = (New-Box 'WCU Live UserA' 40 60)
-  targetB = (New-Box 'WCU Live TargetB' 430 60)
-  userC   = (New-Box 'WCU Live UserC' 820 60)
-  targetM = (New-Box 'WCU Live TargetMin' 430 310)
-  targetG = (New-Box 'WCU Live TargetBg' 820 310 -WithButton)
+  userA   = (New-Box 'userA' 'WCU Live UserA' 40 60)
+  targetB = (New-Box 'targetB' 'WCU Live TargetB' 430 60)
+  userC   = (New-Box 'userC' 'WCU Live UserC' 820 60)
+  targetM = (New-Box 'targetM' 'WCU Live TargetMin' 430 310)
+  targetG = (New-Box 'targetG' 'WCU Live TargetBg' 820 310 -WithButton)
 }
 foreach ($k in @('targetG','targetM','userC','targetB','userA')) { $wins[$k].form.Show() }
 $script:candHwnd = [IntPtr]::Zero
@@ -250,13 +256,14 @@ function wireLines(child, list) {
     }
   });
 }
-function waitFor(list, pred, ms, label) {
+function waitFor(list, pred, ms, label, fromIndex = 0) {
   return new Promise((resolve, reject) => {
     const start = Date.now();
     const t = setInterval(() => {
-      const hit = list.find(pred);
-      if (hit) { clearInterval(t); resolve(hit); }
-      else if (Date.now() - start > ms) { clearInterval(t); reject(new Error('Timeout waiting for ' + label)); }
+      for (let i = fromIndex; i < list.length; i++) {
+        if (pred(list[i])) { clearInterval(t); resolve(list[i]); return; }
+      }
+      if (Date.now() - start > ms) { clearInterval(t); reject(new Error('Timeout waiting for ' + label)); }
     }, 20);
   });
 }
@@ -281,6 +288,9 @@ try {
   const ready = await waitFor(fixLines, m => m.ready, 60000, 'fixture ready: ' + fixErr);
   const f0 = await ask('front', { name: 'userA' });
   if (!f0.front) {
+    if (process.env.CI) {
+      throw new Error('CI runner failed to bring fixture window userA to the foreground');
+    }
     console.log(JSON.stringify({ skipped: 'this machine did not bring a fixture window to the foreground' }));
     process.exit(0);
   }
@@ -413,32 +423,46 @@ try {
   }
 
   // --- Case 3 (#28): Batch step 2/3 respects user switching to UserC ---
+  await ask('clear', { name: 'userA' });
   await ask('clear', { name: 'targetB' });
   await ask('clear', { name: 'userC' });
   await ask('front', { name: 'userA' });
   {
+    const markIdx = fixLines.length;
+    const case3Start = Date.now();
     const batchPromise = call('batch', {
       nativeWindowHandle: ready.windows.targetB.hwnd,
       finalObservation: 'none',
       steps: [
         { action: 'click', arguments: { x: ready.windows.targetB.x, y: ready.windows.targetB.y } },
-        { action: 'wait', arguments: { milliseconds: 1200 } },
+        { action: 'wait', arguments: { milliseconds: 1800 } },
         { action: 'type_text', arguments: { text: 'STOLEN_BATCH', method: 'sendinput' } },
       ],
     });
-    await new Promise(r => setTimeout(r, 700));
+    const clickEvt = await waitFor(
+      fixLines,
+      m => m.event === 'mouse_up' && m.name === 'targetB' && m.foreground === ready.windows.targetB.hwnd,
+      15000,
+      'case3 targetB foreground mouse_up',
+      markIdx,
+    );
+    await new Promise(r => setTimeout(r, 150));
     const sw = await ask('front', { name: 'userC' });
     assert.equal(sw.front, true, 'fixture switched to UserC');
     const bRes = await batchPromise;
     await new Promise(r => setTimeout(r, 200));
     const snap = await ask('read');
     assert.equal(bRes.isError, true, 'batch must stop after user switched windows');
+    const step1 = (bRes.data?.steps ?? []).find(s => s.index === 1);
     const step3 = (bRes.data?.steps ?? []).find(s => s.index === 3);
+    assert.ok(step1 && step1.ok === true, 'step 1 click must have completed before switch: ' + JSON.stringify(bRes.data));
     assert.ok(step3 && step3.ok === false, 'step 3 must fail: ' + JSON.stringify(bRes.data));
     assert.match(String(step3.error ?? ''), /WCU_USER_SWITCHED_WINDOW/, 'must report WCU_USER_SWITCHED_WINDOW: ' + JSON.stringify(step3));
-    assert.equal(snap.windows.targetB.text, '', '0 stolen batch writes after user switch');
+    assert.equal(snap.windows.targetB.text, '', '0 stolen batch writes to TargetB after user switch');
+    assert.equal(snap.windows.userC.text, '', '0 leaked batch writes to UserC after user switch');
+    assert.equal(snap.windows.userA.text, '', '0 leaked batch writes to UserA after user switch');
     assert.equal(snap.foreground, ready.windows.userC.hwnd, 'UserC must remain in front');
-    summary.case3_batch_user_switch_respected = { stopReason: bRes.data?.stopReason };
+    summary.case3_batch_user_switch_respected = { stopReason: bRes.data?.stopReason, clickSignalMs: clickEvt.at - case3Start };
   }
 
   // --- Case 4 (#82): Closed recorded work window -> untargeted input refuses INPUT_TARGET_LOST ---
@@ -498,12 +522,19 @@ try {
   await ask('clear', { name: 'targetG' });
   await ask('front', { name: 'userA' });
   {
-    const text = 'bg uia never pauses typing 99';
+    const text = 'bg uia never pauses typing live 9988'; // 36 chars * 125ms ~ 4.5s
     const tLines = [];
-    const typist = spawn(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', typistScript, '-Text', text, '-DelayMs', '110'], { windowsHide: true });
+    const typist = spawn(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', typistScript, '-Text', text, '-DelayMs', '125'], { windowsHide: true });
     wireLines(typist, tLines);
     await waitFor(tLines, m => m.typing, 20000, 'case6 typist');
-    await new Promise(r => setTimeout(r, 300));
+    await new Promise(r => setTimeout(r, 350));
+    let snapStart = await ask('read');
+    for (let tries = 0; tries < 10 && snapStart.windows.userA.text.length < 1; tries++) {
+      await new Promise(r => setTimeout(r, 80));
+      snapStart = await ask('read');
+    }
+    const userCharsBeforeBg = snapStart.windows.userA.text.length;
+    assert.ok(userCharsBeforeBg >= 1 && userCharsBeforeBg < text.length, `typist must be mid-sentence before background UIA starts (chars=${userCharsBeforeBg}/${text.length})`);
     const foundBtn = await call('find', { nativeWindowHandle: ready.windows.targetG.hwnd, query: 'Bg Action', ocrFallback: false });
     const btnId = foundBtn.data?.results?.[0]?.id;
     assert.ok(btnId, 'found Bg Action button');
@@ -515,13 +546,28 @@ try {
     assert.ok(editId, 'found TargetBg Edit');
     const sv = await call('set_value', { nativeWindowHandle: ready.windows.targetG.hwnd, elementId: editId, value: 'bg ok' });
     assert.equal(sv.isError, false, 'background set_value must succeed during typing: ' + sv.raw);
-    await waitFor(tLines, m => m.done, 30000, 'case6 typist done');
+    const bgDoneAt = Date.now();
+    const snapMid = await ask('read');
+    const userCharsAfterBg = snapMid.windows.userA.text.length;
+    const done = await waitFor(tLines, m => m.done, 30000, 'case6 typist done');
     await new Promise(r => setTimeout(r, 250));
     const snap = await ask('read');
+    assert.ok(userCharsAfterBg >= userCharsBeforeBg && userCharsAfterBg < text.length, `background UIA must overlap active typing instead of waiting for completion (before=${userCharsBeforeBg}, after=${userCharsAfterBg}/${text.length})`);
+    assert.ok(bgDoneAt < done.finishedAt, `background UIA must complete before typist finishes (delta=${done.finishedAt - bgDoneAt}ms)`);
+    assert.equal(snapMid.bgClicks, 1, 'background BM_CLICK executed while typing was still in progress');
+    assert.equal(snapMid.windows.targetG.text, 'bg ok', 'background set_value applied while typing was still in progress');
     assert.equal(snap.bgClicks, 1, 'background BM_CLICK executed');
     assert.equal(snap.windows.targetG.text, 'bg ok', 'background set_value applied');
     assert.equal(snap.windows.userA.text, text, 'user typing 100% intact during background UIA');
-    summary.case6_bg_uia_uninterrupted = { invokeMs: inv.elapsedMs, setValueMs: sv.elapsedMs, method: inv.data?.method };
+    summary.case6_bg_uia_uninterrupted = {
+      invokeMs: inv.elapsedMs,
+      setValueMs: sv.elapsedMs,
+      method: inv.data?.method,
+      userCharsBeforeBg,
+      userCharsAfterBg,
+      totalUserChars: text.length,
+      overlapBeforeTypistDoneMs: done.finishedAt - bgDoneAt,
+    };
   }
 
   console.log(JSON.stringify({ passed: true, powershell, ...summary }));

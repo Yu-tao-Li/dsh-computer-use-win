@@ -59,6 +59,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
     $st = @{id=$r.id;ok=$true;action='input_state';held=($env:WCU_FAKE_HELD -eq '1');fullscreen=($env:WCU_FAKE_FULLSCREEN -eq '1');notification=5;foreground=[long]$env:WCU_FAKE_FOREGROUND}
     if ($env:WCU_FAKE_RECENT_KEY_AGE_MS -ne $null -and $env:WCU_FAKE_RECENT_KEY_AGE_MS -ne '') { $st.recentUserKeyAgeMs = [int]$env:WCU_FAKE_RECENT_KEY_AGE_MS }
     if ($env:WCU_FAKE_TARGET_ALIVE -eq '0') { $st.targetAlive = $false }
+    if ($env:WCU_FAKE_TARGET_MINIMIZED -eq '1') { $st.targetMinimized = $true }
     if ($env:WCU_FAKE_HELD_ONCE -eq '1') {
       $cnt = if (Test-Path ($env:WCU_FAKE_LOG + '.held')) { [int](Get-Content ($env:WCU_FAKE_LOG + '.held') -Raw) } else { 0 }
       Set-Content ($env:WCU_FAKE_LOG + '.held') ([string]($cnt + 1))
@@ -200,6 +201,29 @@ await session({
   assert.ok(!(await sent()).some(r => r.action === 'click'), 'must not dispatch click when input_state fails');
 });
 
+// Target closed or minimized even at 0ms wait (#45/#82): refuse immediately without sending input.
+await session({
+  WCU_SETTINGS_JSON: JSON.stringify({ desktopTarget: 'quiet' }),
+  WCU_FAKE_TARGET_ALIVE: '0',
+}, async call => {
+  const lost = await call('click', { x: 5, y: 5, nativeWindowHandle: 7778 });
+  assert.equal(lost.isError, true);
+  assert.match(lost.content[0].text, /INPUT_TARGET_LOST/);
+  assert.ok(!(await sent()).some(request => request.action === 'click'), 'no click when target is already gone at 0ms wait');
+});
+await session({
+  WCU_SETTINGS_JSON: JSON.stringify({ desktopTarget: 'quiet' }),
+  WCU_FAKE_TARGET_MINIMIZED: '1',
+}, async call => {
+  const minBlocked = await call('keypress', { keys: ['a'], nativeWindowHandle: 7779 });
+  assert.equal(minBlocked.isError, true);
+  assert.match(minBlocked.content[0].text, /WCU_TARGET_MINIMIZED/);
+  assert.ok(!(await sent()).some(request => request.action === 'keypress'), 'no keypress when target is minimized at 0ms wait');
+  await rm(log, { force: true });
+  assert.ok(!(await call('activate_window', { nativeWindowHandle: 7779 })).isError, 'activate_window remains allowed on minimized target');
+  assert.deepEqual((await sent()).map(r => r.action), ['input_state', 'activate_window']);
+});
+
 // Desktop batch wait -> expect -> foreground write rechecks safe moment before the write (#45).
 await session({
   WCU_SETTINGS_JSON: JSON.stringify({ desktopTarget: 'quiet' }),
@@ -222,6 +246,29 @@ await session({
   const findIdx = actions.lastIndexOf('find');
   const recheckIdx = actions.lastIndexOf('input_state');
   assert.ok(keyIdx > findIdx && recheckIdx > findIdx && recheckIdx < keyIdx, `expected input_state recheck between expect(find) and keypress: ${JSON.stringify(actions)}`);
+});
+
+// Standalone desktop batch timed expect (without wait) -> foreground write must also recheck safe moment (#45).
+await session({
+  WCU_SETTINGS_JSON: JSON.stringify({ desktopTarget: 'quiet' }),
+  WCU_FAKE_BATCH_HWND: '5050',
+}, async call => {
+  await rm(log, { force: true });
+  const res = await call('batch', {
+    nativeWindowHandle: 5050,
+    finalObservation: 'none',
+    steps: [
+      { action: 'click', arguments: { x: 5, y: 5 } },
+      { action: 'expect', arguments: { target: { name: 'Ready' }, count: 1, timeoutMs: 1000 } },
+      { action: 'keypress', arguments: { keys: ['a'] } },
+    ],
+  });
+  assert.ok(!res.isError, res.content[0].text);
+  const actions = (await sent()).map(r => r.action);
+  const keyIdx = actions.lastIndexOf('keypress');
+  const findIdx = actions.lastIndexOf('find');
+  const recheckIdx = actions.lastIndexOf('input_state');
+  assert.ok(keyIdx > findIdx && recheckIdx > findIdx && recheckIdx < keyIdx, `expected input_state recheck after standalone timed desktop expect(find) and before keypress: ${JSON.stringify(actions)}`);
 });
 
 // Foreground: input keeps its window in front; reads do not; nothing is checked first.
@@ -252,4 +299,4 @@ await session({}, async call => {
   assert.ok(requests.every(request => request.args._wcuLowDisruption === undefined));
 });
 
-console.log(JSON.stringify({ passed: true, quietBorrowsAtOnce: true, quietMarksHold: true, heldKeyRefused: true, fullscreenRefused: true, activeTypingRefused: true, targetLostAfterWaitRefused: true, quietNoAutoRestoreMinimized: true, foregroundKeepsFront: true, directUnchanged: true, legacyChoicesMigrated: true }));
+console.log(JSON.stringify({ passed: true, quietBorrowsAtOnce: true, quietMarksHold: true, heldKeyRefused: true, fullscreenRefused: true, activeTypingRefused: true, targetLostAfterWaitRefused: true, zeroWaitTargetGuard: true, quietNoAutoRestoreMinimized: true, standaloneTimedExpectRechecked: true, foregroundKeepsFront: true, directUnchanged: true, legacyChoicesMigrated: true }));

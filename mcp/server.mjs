@@ -11968,9 +11968,9 @@ async function waitForSafeMoment(request, args = {}) {
       && Number.isFinite(rawLastInputAge) && rawLastInputAge >= 0 && rawLastInputAge < COLD_START_OBSERVE_MS
       && waited < COLD_START_OBSERVE_MS;
     if (!held && !fullscreen && !composing && !recentKey && !coldStartObserve) {
-      if (waited > 0 && Number.isFinite(target) && target > 0) {
+      if (Number.isFinite(target) && target > 0) {
         if (state?.targetAlive === false) {
-          throw new Error(`INPUT_TARGET_LOST: Target window (HWND ${target}) closed or became invisible while waiting for user input to pause, so nothing was sent.`);
+          throw new Error(`INPUT_TARGET_LOST: Target window (HWND ${target}) is no longer open or visible, so nothing was sent.`);
         }
         if (state?.targetMinimized === true && args._wcuAction !== 'activate_window') {
           throw new Error(`WCU_TARGET_MINIMIZED: Target window (HWND ${target}) is minimized. In Low disruption mode, DSH kept it minimized and sent no input. Call activate_window only if foreground input is truly needed, then re-read the window before acting.`);
@@ -22960,6 +22960,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       } else if (step.desktopScrollUntil || step.desktopExpect) {
         try {
           reason = await (step.desktopExpect ? checkDesktopExpect : runDesktopScrollUntilStep)(step, index);
+          if (reason === null && Number(step.desktopExpect?.timeoutMs ?? 0) > 0) batchNeedsSafeRecheck = true;
         } catch (error) {
           reason = request.cancelled ? 'cancelled' : 'error';
           steps.push({ index: index + 1, action: step.action, ok: false, error: sanitizeStepError(index + 1, error.message) });
@@ -22971,7 +22972,6 @@ async function runBatch(args, request, deferredBatchTaint = null) {
         }
       } else if (step.expect) {
         reason = await check(step, index);
-        if (!isBrowserBatch && Number(step.expect?.timeoutMs ?? 0) > 0) batchNeedsSafeRecheck = true;
       } else if (step.desktopLocator) {
         reason = await performOnDesktop(step, index, position);
       } else if (step.locator) {
