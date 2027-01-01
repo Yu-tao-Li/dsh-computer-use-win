@@ -1073,6 +1073,41 @@ function parseSimpleHtmlDocument(html) {
   assert.match(failToast, /Reconnect failed:.*connection config mismatch or blocked/i);
   assert.doesNotMatch(failToast, /Layered diagnostics refreshed/i);
 
+  const blocked = { stage: 'connect', reason: 'access_denied', errorCode: 'EACCES' };
+  const reconCount = () => sentMsgs.filter(m => m.type === 'reconnect-now').length;
+  const beforeDenied = reconCount();
+  const liveState = doc.getElementById('live-status-text');
+  const diagButton = doc.getElementById('diag-reconnect-btn');
+  for (const state of ['waiting', 'off']) {
+    Object.assign(swUiState, { state, hostDiag: blocked });
+    await ctrl.refresh();
+    assert.equal(liveState.textContent, 'Connection denied');
+    assert.equal(doc.getElementById('live-task-summary').textContent, realAccessDenied.advice);
+    assert.equal(liveReconBtn.hidden, true);
+    assert.equal(diagButton.hidden, true);
+  }
+  swUiState.userCanceledLock = true;
+  await ctrl.refresh();
+  assert.equal(liveState.textContent, 'Locked');
+  assert.equal(liveReconBtn.hidden, true);
+  swUiState.userCanceledLock = false;
+  swUiState.recording = { origin: 'https://portal.example.com' };
+  await ctrl.refresh();
+  assert.equal(liveState.textContent, 'Demo recording (REC)');
+  assert.equal(liveReconBtn.hidden, true);
+  swUiState.recording = null;
+  swUiState.hostDiag = { stage: 'connect', reason: 'waiting_for_dsh' };
+  await ctrl.refresh();
+  assert.equal(liveReconBtn.hidden, false);
+  assert.equal(diagButton.hidden, false);
+  assert.equal(reconCount(), beforeDenied);
+  swUiState.hostDiag = blocked;
+  swUiState.state = 'connected';
+  await ctrl.refresh();
+  assert.equal(liveState.textContent, 'Connected');
+  assert.equal(doc.getElementById('diag-category-badge').textContent, 'Connected');
+  assert.equal(classifyHostDiagnostics({ state: 'waiting', hostDiag: { reason: 'secret_unreadable', errorCode: 'EACCES' } }).category, 'config_or_secret_unreadable');
+
   // Tab 1 button shows "Enable & connect" when paused
   swUiState.allowed = false;
   swUiState.state = 'paused';

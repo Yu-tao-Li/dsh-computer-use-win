@@ -268,9 +268,6 @@ function resolveStructuredDiag(status) {
   const errorText = String(status?.error ?? '');
 
   if (diag) {
-    if (rawReason === 'access_denied' || errorCode === 'EACCES' || errorCode === 'EPERM' || diag.win32Error === 5) {
-      return { reason: rawReason || 'access_denied', message: text('popup_diag_access_denied') };
-    }
     if (rawReason === 'EXTENSION_PIPE_HELD_BY_OTHER_SESSION') {
       return { reason: rawReason, message: text('popup_diag_pipe_busy') };
     }
@@ -298,6 +295,9 @@ function resolveStructuredDiag(status) {
           ? `本地宿主清单不匹配或拒绝连接（${rawReason}）：请在 Computer Use Win 设置中重新开启“浏览器扩展”以修复清单。`
           : `Native host manifest mismatch or forbidden (${rawReason}). Re-enable “Browser extension” in Computer Use Win settings to repair the manifest.`,
       };
+    }
+    if (rawReason === 'access_denied' || errorCode === 'EACCES' || errorCode === 'EPERM' || diag.win32Error === 5) {
+      return { reason: rawReason || 'access_denied', connectionDenied: diag.stage === 'connect', message: text('popup_diag_access_denied') };
     }
     if (['disconnected', 'port_disconnected', 'io_error'].includes(rawReason) || errorCode === 'EPIPE' || errorCode === 'ECONNRESET') {
       const tag = rawReason && errorCode ? `${rawReason}/${errorCode}` : (rawReason || errorCode || 'disconnected');
@@ -344,10 +344,9 @@ function resolveStructuredDiag(status) {
   return null;
 }
 
-function readableDiagHint(status) {
+function readableDiagHint(status, structured = resolveStructuredDiag(status)) {
   if (!status || status.state === 'connected' || status.state === 'working') return '';
   if (status.state === 'paused') return text('popup_paused_hint');
-  const structured = resolveStructuredDiag(status);
   if (structured) return structured.message;
   if (status.state === 'off') return text('popup_off_hint');
   if (status.state === 'waiting') return text('popup_waiting_hint');
@@ -565,7 +564,11 @@ function show(status) {
   $('version').textContent = 'v' + status.version;
   const rec = status.recording ?? null;
   const working = status.state === 'working';
-  const effectiveState = rec ? 'recording' : status.state;
+  const disconnected = status.state === 'off' || status.state === 'waiting';
+  const diag = !rec && disconnected ? resolveStructuredDiag(status) : null;
+  const canConnect = !rec && disconnected && status.allowed !== false && !status.userCanceledLock;
+  const denied = canConnect && diag?.connectionDenied;
+  const effectiveState = rec ? 'recording' : denied ? 'off' : status.state;
   const tabCount = Array.isArray(status.tabs) ? status.tabs.length : 0;
   const hosts = getConnectedHosts(status);
   latestConnectedHosts = hosts;
@@ -602,7 +605,7 @@ function show(status) {
       : hostNames.join(sep);
     stateText = text('state_connected_host', hostSummary);
   } else {
-    stateText = text('state_' + status.state);
+    stateText = denied ? (isZhUi() ? '连接被拒绝' : 'Connection denied') : text('state_' + status.state);
   }
   $('state').textContent = stateText;
   $('state').style.setProperty('--dot', `var(${DOTS[effectiveState] ?? '--wait'})`);
@@ -611,11 +614,7 @@ function show(status) {
   $('stop').hidden = !working || Boolean(rec);
   const reconnectBtn = ensureReconnectButton();
   if (reconnectBtn) {
-    const canReconnect = !rec
-      && (status.state === 'off' || status.state === 'waiting')
-      && status.allowed !== false
-      && status.userCanceledLock !== true;
-    reconnectBtn.hidden = !canReconnect;
+    reconnectBtn.hidden = !canConnect || Boolean(denied);
     if (!reconnecting) {
       reconnectBtn.disabled = false;
       reconnectBtn.textContent = reconnectLabel(false);
@@ -625,8 +624,7 @@ function show(status) {
     if (rec) {
       applyHint(rec.blockedCount > 0 ? text('popup_recording_blocked') : text('popup_recording_hint', rec.origin || ''));
     } else {
-      const diag = (status.state === 'off' || status.state === 'waiting') ? resolveStructuredDiag(status) : null;
-      applyHint(readableDiagHint(status), diag?.reason || '');
+      applyHint(readableDiagHint(status, diag), diag?.reason || '');
     }
   }
   $('allow').checked = status.allowed;
