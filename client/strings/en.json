@@ -280,7 +280,7 @@
   "browserCheckTimeout": "Not ready within {seconds} s.",
   "browserCheckHeadlessOnly": "The browser started in the background without opening a debugging connection; an enterprise policy may have disabled developer tools. Open about:policies in this browser.",
   "browserCheckExited": "The browser exited at once (exit code {code}).",
-  "firefoxNotice": "Dedicated Firefox runs in the background because opening its window can take keyboard focus. For a visible window or manual sign-in, choose Chrome or Edge.",
+  "firefoxNotice": "Dedicated Firefox-family browsers run in the background because opening a window can take keyboard focus. Choose Chrome or Edge for a visible window.",
   "learnMore": "Learn more",
   "browserSignIn": "Keep sign-ins",
   "browserSignInHint": "Sites you sign in to stay signed in, kept apart from your own browser.",

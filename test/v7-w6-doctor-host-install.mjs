@@ -52,8 +52,10 @@ import {
   createHostHandoffRoute,
   createHostHypervRoute,
   createHostTurnReportRoute,
+  createRegisterCustomBrowserHandler,
   resolveHostRequestSessionId,
 } from '../mcp/dsh-plugin.mjs';
+import { formatDoctorTroubleshootingSummary } from '../mcp/doctor.mjs';
 import {
   HANDOFF_ROUTE,
   createHandoffHttpHandler,
@@ -601,6 +603,200 @@ try {
     assert.equal(customExtMissRep.layers[2].status, 'warn');
     assert.equal(customExtMissRep.layers[2].code, 'CUSTOM_PROFILE_EXT_MISSING');
     assert.equal(customExtMissRep.layers[2].askDshPromptKey, 'doctorAskDshExt');
+
+    // (5) Custom Gecko derivatives (non-firefox.exe, e.g. Iceweasel.exe) vs official firefox.exe / Chromium / unknown:
+    //     fixture files test engine/path detection only (not a real upstream portable distribution test).
+    {
+      const customRoot = path.join(root, 'custom-gecko-fixtures');
+      const iceDir = path.join(customRoot, 'Iceweasel', 'App');
+      const iceExe = path.join(iceDir, 'Iceweasel.exe');
+      const iceSubDir = path.join(customRoot, 'IceweaselSub', 'App');
+      const iceSubExe = path.join(iceSubDir, 'Iceweasel.exe');
+      const fxDir = path.join(customRoot, 'FirefoxPortable', 'App');
+      const fxExe = path.join(fxDir, 'firefox.exe');
+      const crDir = path.join(customRoot, 'ChromiumPortable', 'App');
+      const crExe = path.join(crDir, 'chrome.exe');
+      const unknownDir = path.join(customRoot, 'UnknownTool');
+      const unknownExe = path.join(unknownDir, 'tool.exe');
+      const missingExe = path.join(customRoot, 'Missing', 'Iceweasel.exe');
+      const geckoIni = '[App]\nName=Firefox\nCodeName=Iceweasel\nVersion=162.0\nID={ec8030f7-c20a-464f-9b0e-13a3a9e97384}\n';
+      await mkdir(iceDir, { recursive: true });
+      await writeFile(iceExe, 'fixture');
+      await writeFile(path.join(iceDir, 'application.ini'), geckoIni, 'utf8');
+      await mkdir(path.join(iceSubDir, 'browser'), { recursive: true });
+      await writeFile(iceSubExe, 'fixture');
+      await writeFile(path.join(iceSubDir, 'browser', 'application.ini'), geckoIni, 'utf8');
+      await mkdir(fxDir, { recursive: true });
+      await writeFile(fxExe, 'fixture');
+      await writeFile(path.join(fxDir, 'application.ini'), '[App]\nName=Firefox\nVersion=162.0\nID={ec8030f7-c20a-464f-9b0e-13a3a9e97384}\n', 'utf8');
+      await mkdir(crDir, { recursive: true });
+      await writeFile(crExe, 'fixture');
+      await writeFile(path.join(crDir, 'chrome.dll'), 'fixture');
+      await mkdir(unknownDir, { recursive: true });
+      await writeFile(unknownExe, 'fixture');
+
+      for (const [label, exePath] of [['root-ini', iceExe], ['browser-subdir-ini', iceSubExe]]) {
+        const repZh = await runFourLayerDoctor(makeHostProbes({
+          desired: { browserApp: 'custom', browserPath: exePath },
+          hostState: { registrations: { edge: true, chrome: true }, seen: {} },
+          profilesByBrowser: { edge: { profiles: 1, installed: false, enabled: false } },
+        }), { deps: { platform: 'win32' }, locale: 'zh' });
+        assert.equal(repZh.layers[2].code, 'CUSTOM_GECKO_EXT_UNSUPPORTED', `${label}: Iceweasel must not report CUSTOM_PROFILE_UNREGISTERED`);
+        assert.equal(repZh.layers[2].status, 'ok', label);
+        assert.equal(repZh.layers[2].healthy, true, label);
+        assert.equal(repZh.layers[2].idle, true, label);
+        assert.equal(repZh.layers[2].fix, null, `${label}: must not expose failing register_custom_browser fix`);
+        assert.equal(repZh.layers[2].askDshPromptKey, undefined, label);
+        assert.equal(repZh.layers[2].facts.connected, false, `${label}: must never claim connected`);
+        assert.equal(repZh.layers[2].facts.customExtensionSupported, false, label);
+        assert.equal(repZh.layers[2].facts.customBrowserEngine, 'gecko', label);
+        assert.equal(JSON.stringify(repZh.layers[2].facts).includes('Iceweasel'), false, `${label}: must not leak local path`);
+        assert.equal(repZh.layers[3].code, 'NO_ACTIVE_TAB', label);
+        assert.equal(repZh.layers[3].status, 'ok', label);
+        assert.doesNotMatch(repZh.layers[3].detail, /第\s*3\s*项/, `${label}: L4 idle must not point back to L3 dead loop`);
+
+        const repEn = await runFourLayerDoctor(makeHostProbes({
+          desired: { browserApp: 'custom', browserPath: exePath },
+          hostState: { registrations: { edge: true, chrome: true }, seen: {} },
+          profilesByBrowser: { edge: { profiles: 1, installed: false, enabled: false } },
+        }), { deps: { platform: 'win32' }, locale: 'en' });
+        assert.equal(repEn.layers[2].code, 'CUSTOM_GECKO_EXT_UNSUPPORTED', label);
+        assert.equal(repEn.layers[2].fix, null, label);
+        assert.doesNotMatch(repEn.layers[3].detail, /Step 3/i, `${label}: EN L4 must not dead-loop to Step 3`);
+        const summaryEn = formatDoctorTroubleshootingSummary(repEn, { locale: 'en' });
+        assert.match(summaryEn, /CUSTOM_GECKO_EXT_UNSUPPORTED/);
+      }
+
+      // Non-idle L4 with custom Gecko must also avoid "Complete Step 3 first" dead loop.
+      const nonIdleL4Rep = await runFourLayerDoctor({
+        desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },
+        extensionPipe: { enabled: true, listener: { state: 'listening' }, hostStatus: { state: 'waiting' } },
+        extensionConnection: {
+          enabled: true,
+          connected: false,
+          customBrowserPath: iceExe,
+          customExtensionSupported: false,
+          customBrowserEngine: 'gecko',
+          extensionInstalled: false,
+        },
+        targetProbe: { activeTabs: 0, expectedActiveTab: true, browserTaskActive: true },
+      }, { deps: { platform: 'win32' }, locale: 'en' });
+      assert.equal(nonIdleL4Rep.layers[2].code, 'CUSTOM_GECKO_EXT_UNSUPPORTED');
+      assert.equal(nonIdleL4Rep.layers[3].code, 'NO_ACTIVE_TAB');
+      assert.doesNotMatch(nonIdleL4Rep.layers[3].detail, /Step 3/i, 'Non-idle L4 must not tell user to complete Step 3');
+      assert.match(nonIdleL4Rep.layers[3].detail, /dedicated browser/i);
+
+      // Official firefox.exe + Gecko application.ini stays supported for HKCU registration.
+      const officialFxRep = await runFourLayerDoctor(makeHostProbes({
+        desired: { browserApp: 'custom', browserPath: fxExe },
+        hostState: { registrations: { firefox: false, edge: true }, seen: {} },
+      }), { deps: { platform: 'win32' } });
+      assert.equal(officialFxRep.layers[2].code, 'CUSTOM_PROFILE_UNREGISTERED');
+      assert.equal(officialFxRep.layers[2].fix?.action, 'register_custom_browser');
+
+      // Supported Chromium chrome.exe stays supported for HKCU registration.
+      const portableCrRep = await runFourLayerDoctor(makeHostProbes({
+        desired: { browserApp: 'custom', browserPath: crExe },
+        hostState: { registrations: { chrome: false, edge: true }, seen: {} },
+      }), { deps: { platform: 'win32' } });
+      assert.equal(portableCrRep.layers[2].code, 'CUSTOM_PROFILE_UNREGISTERED');
+      assert.equal(portableCrRep.layers[2].fix?.action, 'register_custom_browser');
+
+      // Missing or unknown non-Gecko executable must NOT trigger dead-loop CUSTOM_PROFILE_UNREGISTERED nor claim Gecko.
+      for (const badPath of [unknownExe, missingExe]) {
+        const badRep = await runFourLayerDoctor(makeHostProbes({
+          desired: { browserApp: 'custom', browserPath: badPath },
+          hostState: { registrations: { edge: true }, seen: {} },
+          profilesByBrowser: { edge: { profiles: 1, installed: false, enabled: false } },
+        }), { deps: { platform: 'win32' } });
+        assert.notEqual(badRep.layers[2].code, 'CUSTOM_PROFILE_UNREGISTERED');
+        assert.notEqual(badRep.layers[2].code, 'CUSTOM_GECKO_EXT_UNSUPPORTED');
+        assert.equal(badRep.layers[2].code, 'EXT_NOT_INSTALLED');
+      }
+
+      // Existing supported browser connection, legacy version warning, and disabled fault stay unmasked!
+      const connectedWithIce = await runFourLayerDoctor(makeHostProbes({
+        desired: { browserApp: 'custom', browserPath: iceExe },
+        extDiagOverride: {
+          listener: { state: 'listening' },
+          connectedBrowsers: [{ app: 'edge', extensionVersion: '0.2.1' }],
+          connected: true,
+        },
+      }), { deps: { platform: 'win32' } });
+      assert.equal(connectedWithIce.layers[2].code, 'OK');
+      assert.equal(connectedWithIce.layers[2].facts.connected, true);
+
+      const legacyWithIce = await runFourLayerDoctor(makeHostProbes({
+        desired: { browserApp: 'custom', browserPath: iceExe },
+        extDiagOverride: {
+          listener: { state: 'listening' },
+          connectedBrowsers: [{ app: 'chrome', extensionVersion: '0.1.0' }],
+          connected: true,
+        },
+      }), { deps: { platform: 'win32' } });
+      assert.equal(legacyWithIce.layers[2].code, 'EXT_VERSION_LEGACY');
+
+      const disabledWithIce = await runFourLayerDoctor(makeHostProbes({
+        desired: { browserApp: 'custom', browserPath: iceExe },
+        profilesByBrowser: { edge: { profiles: 1, installed: true, enabled: false } },
+      }), { deps: { platform: 'win32' } });
+      assert.equal(disabledWithIce.layers[2].code, 'EXT_DISABLED');
+
+      // Disabled extension, VM mode, and WSL2 preserve their exempt statuses with custom Gecko path.
+      const extOffIce = await runFourLayerDoctor(makeHostProbes({
+        desired: { browserApp: 'custom', browserPath: iceExe, browserExtension: false },
+      }), { deps: { platform: 'win32' } });
+      assert.equal(extOffIce.layers[2].code, 'EXTENSION_DISABLED');
+
+      const vmIce = await runFourLayerDoctor(makeHostProbes({
+        desired: { browserApp: 'custom', browserPath: iceExe, desktopTarget: 'hyperv' },
+      }), { deps: { platform: 'win32' } });
+      assert.equal(vmIce.layers[2].code, 'ISOLATED_IN_VM');
+
+      const wslIce = await runFourLayerDoctor(makeHostProbes({
+        desired: { browserApp: 'custom', browserPath: iceExe, browserExtension: false },
+        inWsl: true,
+      }), { deps: { platform: 'linux' } });
+      assert.equal(wslIce.layers[2].code, 'ISOLATED_IN_WSL2');
+
+      // createRegisterCustomBrowserHandler must reject unsupported custom paths BEFORE setupExtensionHost (zero writes!).
+      let setupCalls = 0;
+      const runReg = (settings, enabled = true) => createRegisterCustomBrowserHandler({
+        getLatestSettings: () => settings,
+        isExtensionSetupEnabled: () => enabled,
+        setupExtensionHost: async () => {
+          setupCalls += 1;
+          return { registrations: { firefox: 'added', chrome: 'added' } };
+        },
+      })();
+
+      const regIce = await runReg({ browserApp: 'custom', browserPath: iceExe });
+      assert.equal(regIce.ok, false);
+      assert.equal(regIce.registered, false);
+      assert.equal(regIce.reason, 'unsupported_custom_browser');
+      assert.equal(setupCalls, 0, 'Unsupported custom path must never invoke setupExtensionHost');
+
+      const regMissing = await runReg({ browserApp: 'custom', browserPath: missingExe });
+      assert.equal(regMissing.ok, false);
+      assert.equal(regMissing.reason, 'unsupported_custom_browser');
+      assert.equal(setupCalls, 0, 'Missing custom path must never invoke setupExtensionHost');
+
+      const regDisabled = await runReg({ browserApp: 'custom', browserPath: iceExe }, false);
+      assert.equal(regDisabled.ok, true);
+      assert.equal(regDisabled.skipped, true);
+      assert.equal(regDisabled.reason, 'extension_setup_disabled');
+      assert.equal(setupCalls, 0);
+
+      const regNoCustom = await runReg({ browserApp: 'default', browserPath: '' });
+      assert.equal(regNoCustom.ok, true);
+      assert.equal(regNoCustom.hasCustomBrowserPath, false);
+      assert.equal(setupCalls, 1, 'No custom path preserves setupExtensionHost contract');
+
+      const regOfficialFx = await runReg({ browserApp: 'custom', browserPath: fxExe });
+      assert.equal(regOfficialFx.ok, true);
+      assert.equal(regOfficialFx.browser, 'firefox');
+      assert.equal(setupCalls, 2, 'Official firefox.exe with Gecko application.ini registers normally');
+    }
 
     // 3d. Zero internal issue numbers (#92/#115/#145/#154/#159) in user-facing output + Win11 Smart App Control guidance
     const issueCheckReps = [

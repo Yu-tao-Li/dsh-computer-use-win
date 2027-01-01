@@ -634,6 +634,84 @@ app.whenReady().then(async()=>{
   await until("!!document.querySelector('[data-wincu-browser-result=failed]')");
   await evaluate("window.setOverlayInput('browserPath',"+JSON.stringify(iceweasel)+");window.enterInput('browserPath')");
   await until("window.snapshot.value.browserPath==="+JSON.stringify(iceweasel));
+  // #301: Custom Gecko path disables the dedicated window switch via read-only GET
+  // without overwriting saved browserVisible, hides Chromium sign-in allowlist,
+  // rejects stale/failed GET responses, and preserves preference across app switches.
+  {
+    const portableChrome='D:\\便携\\Chrome\\chrome.exe';
+    await evaluate(`(()=>{
+      window.geckoGetReply={status:200,body:{ok:true,path:${JSON.stringify(iceweasel)},exists:true,engine:'gecko',name:'Firefox',version:'162.0'}};
+      window.geckoPostReply={status:200,body:{ok:true,path:${JSON.stringify(iceweasel)},engine:null,started:false,failure:{reason:'unknownEngine'}}};
+      window.geckoCalls=[];
+      window.fakeFetch=call=>{
+        if(call.url==='/dsh-computer-use-win/api/browser-check'){
+          window.geckoCalls.push(call.method+'|'+(call.headers['x-wcu-request']||''));
+          return call.method==='GET'?window.geckoGetReply:window.geckoPostReply;
+        }
+        return window.beforeBrowserCheck(call);
+      };
+    })()`);
+    // Ensure saved browserVisible starts true on chrome, plus browserSignIn=true so Chromium panel visibility is observable.
+    await chooseApp('chrome');
+    await until("window.snapshot.value.browserApp==='chrome'");
+    if(!await evaluate('window.snapshot.value.browserVisible')){
+      await evaluate("document.getElementById('wincu-page-browserVisible').click()");
+      await until("window.snapshot.value.browserVisible===true");
+    }
+    if(!await evaluate('window.snapshot.value.browserSignIn')){
+      await evaluate("document.getElementById('wincu-page-browserSignIn').click()");
+      await until("window.snapshot.value.browserSignIn===true");
+    }
+    await until("!!document.querySelector('[data-wincu-signin-panel]')");
+    // Switch to custom (saved path is already iceweasel): read-only GET identifies Gecko with zero POST.
+    await evaluate("window.geckoCalls=[];void 0");
+    await chooseApp('custom');
+    await until("window.snapshot.value.browserApp==='custom'&&document.getElementById('wincu-page-browserVisible').disabled&&!!document.querySelector('[data-wincu-firefox-notice]')");
+    assert.deepEqual(await evaluate("window.geckoCalls"),['GET|1'],'Custom Gecko identification uses read-only GET without starting browser');
+    assert.deepEqual(await evaluate("(()=>{const s=document.getElementById('wincu-page-browserVisible');return [s.checked,s.disabled]})()"),[false,true],'Custom Gecko shows dedicated window switch off and disabled');
+    assert.equal(await evaluate('window.snapshot.value.browserVisible'),true,'Custom Gecko must not overwrite saved non-Gecko browserVisible preference');
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-signin-panel]')"),false,'Custom Gecko hides Chromium-only sign-in allowlist panel');
+    assert.equal(await evaluate("document.getElementById('wincu-page-browserSignIn').disabled"),false,'Keep sign-ins toggle itself remains usable for Gecko');
+    assert.ok(await evaluate("!document.getElementById('wincu-page-browserExtension').disabled&&!document.getElementById('wincu-page-browserAttachUser').disabled"),'Custom Gecko does not disable local extension or attach toggles');
+    // Firefox -> Custom Gecko -> Chrome preserves non-Gecko browserVisible=true preference.
+    await chooseApp('firefox');
+    await until("window.snapshot.value.browserApp==='firefox'&&window.snapshot.value.browserVisible===false");
+    await chooseApp('custom');
+    await until("window.snapshot.value.browserApp==='custom'&&window.snapshot.value.browserVisible===true&&document.getElementById('wincu-page-browserVisible').disabled");
+    await chooseApp('chrome');
+    await until("window.snapshot.value.browserApp==='chrome'&&!document.getElementById('wincu-page-browserVisible').disabled");
+    assert.deepEqual(await evaluate("(()=>{const s=document.getElementById('wincu-page-browserVisible');return [s.checked,s.disabled]})()"),[true,false],'Leaving Custom Gecko to Chrome restores visible window switch');
+    // Stale GET returning Gecko for old path must NOT poison a newly saved Chromium custom path.
+    await evaluate("window.geckoGetReply=new Promise(resolve=>window.finishStaleGeckoGet=resolve);window.geckoCalls=[];void 0");
+    await chooseApp('custom');
+    await until("window.geckoCalls.includes('GET|1')");
+    await evaluate(`window.geckoGetReply={status:200,body:{ok:true,path:${JSON.stringify(portableChrome)},exists:true,engine:'chromium',name:'chrome',version:null}};window.setOverlayInput('browserPath',${JSON.stringify(portableChrome)});window.enterInput('browserPath')`);
+    await until(`window.snapshot.value.browserPath===${JSON.stringify(portableChrome)}&&!document.getElementById('wincu-page-browserVisible').disabled`);
+    await evaluate(`window.finishStaleGeckoGet({status:200,body:{ok:true,path:${JSON.stringify(iceweasel)},exists:true,engine:'gecko',name:'Firefox',version:'162.0'}});new Promise(resolve=>setTimeout(resolve,30))`);
+    assert.deepEqual(await evaluate("(()=>{const s=document.getElementById('wincu-page-browserVisible');return [s.checked,s.disabled]})()"),[true,false],'Stale Gecko GET must not lock a Chromium custom path');
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-firefox-notice]')"),false);
+    // Older host GET 404 must clear prior Gecko detection cleanly without error banner.
+    await evaluate(`window.geckoGetReply={status:200,body:{ok:true,path:${JSON.stringify(iceweasel)},exists:true,engine:'gecko',name:'Firefox',version:'162.0'}};window.setOverlayInput('browserPath',${JSON.stringify(iceweasel)});window.enterInput('browserPath')`);
+    await until(`window.snapshot.value.browserPath===${JSON.stringify(iceweasel)}&&document.getElementById('wincu-page-browserVisible').disabled`);
+    await evaluate("window.geckoGetReply={status:404,body:null};void 0");
+    await chooseApp('chrome');
+    await until("window.snapshot.value.browserApp==='chrome'");
+    await chooseApp('custom');
+    await until("window.snapshot.value.browserApp==='custom'&&!document.getElementById('wincu-page-browserVisible').disabled");
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-firefox-notice]')"),false);
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-browser-result=failed]')"),false);
+    // Manual POST returning engine:null corrects an earlier GET engine:'gecko' verdict.
+    await evaluate(`window.geckoGetReply={status:200,body:{ok:true,path:${JSON.stringify(iceweasel)},exists:true,engine:'gecko',name:'Firefox',version:'162.0'}};void 0`);
+    await chooseApp('chrome');
+    await until("window.snapshot.value.browserApp==='chrome'");
+    await chooseApp('custom');
+    await until("window.snapshot.value.browserApp==='custom'&&document.getElementById('wincu-page-browserVisible').disabled&&!!document.querySelector('[data-wincu-firefox-notice]')");
+    await evaluate("document.querySelector('[data-wincu-browser-check]').click()");
+    await until("!document.getElementById('wincu-page-browserVisible').disabled&&!document.querySelector('[data-wincu-firefox-notice]')");
+    // Restore browserSignIn=false to match state expected by subsequent #112 assertions.
+    await evaluate("document.getElementById('wincu-page-browserSignIn').click()");
+    await until("window.snapshot.value.browserSignIn===false");
+  }
   await evaluate("window.fakeFetch=window.beforeBrowserCheck;void 0");
   await chooseApp('default');
   await until("window.snapshot.value.browserApp==='default'&&!document.querySelector('[data-wincu-browser-custom]')");
