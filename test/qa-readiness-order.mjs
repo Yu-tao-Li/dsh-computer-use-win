@@ -36,3 +36,16 @@ for (const [mode,count] of [['control',4],['busy',4],['holdStream',3]]) {
   assert.equal(ok,count);
   if(mode==='holdStream')assert.equal(late,count);
 }
+for(const readout of ['direct', 'pid', 'empty']){
+  const marker=readout==='direct'?'WCU_EDGE_DIRECT':readout==='pid'?'WCU_EDGE_PID=123':'';
+  const status=readout==='direct'?1:0;
+  const child=spawn(process.execPath,['-e','console.error(process.argv[1]);process.exitCode=Number(process.argv[2])',marker,String(status)],{windowsHide:true,stdio:'pipe'});
+  const done=once(child,'close');
+  const outcome=waitForEdgeLauncher(child);
+  child.stderr.pause();
+  child.once('exit',()=>setImmediate(()=>child.stderr.resume()));
+  await assert.rejects(outcome,{message:'Edge launcher unavailable'});
+  assert.equal((await done)[0],status);
+  assert.ok(!child.edgePid && child.stdin.destroyed && child.stdout.destroyed);
+  console.log('REFUSED',readout,status);
+}

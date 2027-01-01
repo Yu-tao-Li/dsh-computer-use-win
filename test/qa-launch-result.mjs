@@ -18,12 +18,16 @@ try{
  const at=performance.now();
  await assert.rejects(lane.run('set_value',{elementId:'new-tab',value:'data:text/html,<title>no navigation</title>'},{}),err=>{
    const elapsed=Math.round(performance.now()-at);
-   console.log('CLASSIFIED',JSON.stringify({kept,elapsed,reason:err.browserStartup?.reason,phase:err.browserStartup?.phase,stage:err.browserStartup?.stage,hasAdminHint:/administrator/i.test(err.message)}));
+   const state=lane.agentStartup();
+   assert.equal(state.state,'failed');
+   const details=state.error;
+   assert.ok(details.detail.length<320);
+   console.log('CLASSIFIED',JSON.stringify({kept,elapsed,reason:details.reason,phase:details.phase,stage:details.stage,hasAdminHint:/administrator/i.test(err.message)}));
    assert.ok(elapsed>=9950);
-   assert.equal(err.browserStartup?.phase,'launch');
-   assert.equal(err.browserStartup?.reason,'timeout');
-   assert.equal(err.browserStartup?.stage,'devtools');
-   assert.equal(err.browserStartup?.processError,undefined);
+   assert.equal(details.phase,'launch');
+   assert.equal(details.reason,'timeout');
+   assert.equal(details.stage,'devtools');
+   assert.equal(details.processError,undefined);
    assert.match(err.message,/Microsoft Edge startup helper did not respond within 10 s/);
    assert.doesNotMatch(err.message,/administrator|STANDARD_USER|ws[%+]|[a-z]:\\/i);
    return true;

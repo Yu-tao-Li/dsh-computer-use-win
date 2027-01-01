@@ -43,3 +43,82 @@ jobs:
           $env:WCU_TEST_SUITES='browser-private-transport,browser-crash-recovery,observation-contract,browser-lane,browser-frames'
           $env:WINDOWS_CU_POWERSHELL=$env:SUITE
           node test/run-tests.mjs
+  install-origin:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Yu-tao-Li/dsh-computer-use-win' && github.ref == 'refs/heads/ci/check-edge-result-order'
+    runs-on: windows-11-arm
+    timeout-minutes: 19
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Inspect the signed x64 host from the official Desktop download
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer=Join-Path $env:RUNNER_TEMP 'dsh-desktop.exe'
+          $exePath='https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe'
+          curl.exe --fail --location --silent --show-error --max-time 210 --proto '=https' --proto-redir '=https' --output $installer $exePath
+          if($LASTEXITCODE) {throw 'Official installer unavailable'}
+          function Test-HostSignature([string]$file) {
+            $signature=Get-AuthenticodeSignature -LiteralPath $file
+            $version=[Diagnostics.FileVersionInfo]::GetVersionInfo($file).ProductVersion
+            $hash=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $publisher=$signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false)
+            Write-Host "OFFICIAL publisher=$publisher status=$($signature.Status) version=$version sha256=$hash"
+            if($signature.Status -ne 'Valid' -or $publisher -notmatch 'deepseek|\u6df1\u5ea6\u6c42\u7d22') {throw 'Required publisher signature missing'}
+          }
+          Test-HostSignature $installer
+          $dir=Join-Path $env:RUNNER_TEMP 'desktop runtime'
+          $files=Join-Path $env:RUNNER_TEMP 'installer package'
+          $tool=(Get-Command 7z.exe -CommandType Application | Select-Object -First 1).Source
+          & $tool x -y -bso0 -bsp0 "-o$files" $installer
+          if($LASTEXITCODE) {throw 'Could not unpack installer'}
+          $contents = @(Get-ChildItem -LiteralPath $files -File -Recurse | Sort-Object -Property Length -Descending)
+          $contents | Select-Object -First 6 | ForEach-Object { Write-Host "PAYLOAD $($_.Name) $($_.Length)" }
+          $bundle = $contents | Where-Object {$_.Name -match 'app.*\.7z$'} | Select-Object -First 1
+          if ($bundle) {
+            & $tool x -y -bso0 -bsp0 "-o$dir" $bundle.FullName
+            if($LASTEXITCODE) {throw 'Could not unpack Desktop binary'}
+          } else {
+            $candidate=$contents | Where-Object {$_.Name -ceq 'DeepSeek Harness.exe'} | Select-Object -First 1
+            if(!$candidate) {throw 'Did not find an unpacked application'}
+            Copy-Item -LiteralPath $candidate.DirectoryName -Recurse -Destination $dir
+          }
+          $exe=Join-Path $dir 'DeepSeek Harness.exe'
+          Test-HostSignature $exe
+          $env:ELECTRON_RUN_AS_NODE='1'
+          & $exe --expose-internals -p "JSON.stringify([process.arch,process.versions.node,process.versions.electron])"
+          if ($LASTEXITCODE) {throw 'Application runtime refused the Node role'}
+      - name: Check native manifest, pack and extract the actual candidate
+        shell: powershell
+        run: .\scripts\build-native.ps1 -Check
+      - name: Package the worktree in isolation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'edge-packed'
+          New-Item -Path $dir -ItemType Directory | Out-Null
+          $meta=(npm.cmd pack --ignore-scripts --json --pack-destination $dir | ConvertFrom-Json)
+          if ($LASTEXITCODE -or $meta.filename -ne 'dsh-computer-use-win-0.7.4.tgz') {throw 'Unable to pack'}
+          $archive=Join-Path $dir $meta.filename
+          $sum=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "PACKED $sum files=$($meta.entryCount)"
+          tar.exe -xzf $archive -C $dir
+          if ($LASTEXITCODE) {throw 'Archive extraction failed'}
+          foreach($key in @('mcp/browser.mjs','mcp/browser-pipe.mjs','scripts/windows-uia.ps1','scripts/native/manifest.json','scripts/native/wcu-native-netfx.dll')) {
+            $copy=Join-Path "$dir\package" $key
+            if ((Get-FileHash -LiteralPath $key).Hash -cne (Get-FileHash -LiteralPath $copy).Hash) { throw "Changed packed bytes for $key" }
+          }
+          $target=Join-Path $dir 'from-npm'
+          New-Item -Path $target -ItemType Directory | Out-Null
+          npm.cmd install --prefix $target --no-audit --no-fund --ignore-scripts --offline $archive
+          if ($LASTEXITCODE) {throw 'Local npm install failed'}
+          foreach($key in @('mcp/browser.mjs','mcp/browser-pipe.mjs','scripts/windows-uia.ps1','scripts/native/manifest.json','scripts/native/wcu-native-netfx.dll')) {
+            $copy=Join-Path "$target\node_modules\dsh-computer-use-win" $key
+            if ((Get-FileHash -LiteralPath $key).Hash -cne (Get-FileHash -LiteralPath $copy).Hash) { throw "Changed installed bytes for $key" }
+          }
+      - name: Run ordinary, elevated, and script policy control
+        shell: powershell
+        env:
+          LAB_KIND: ${{ runner.environment }}
+        run: .\test\edge-origin-fixture.ps1

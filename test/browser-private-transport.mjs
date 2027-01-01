@@ -42,6 +42,20 @@ import {setTimeout as delay} from 'node:timers/promises';
     assert.equal(child.listenerCount('close'), 0);
     assert.equal(child.stderr.listenerCount('data'), 0);
   }
+  for (const event of ['end', 'error', 'cancel', 'nonzero', 'signal']) {
+    const child = makeChild(), cancel = new AbortController();
+    const reply = waitForEdgeLauncher(child, cancel.signal);
+    child.exitCode = event === 'signal' ? null : event === 'nonzero' ? 1 : 0;
+    child.signalCode = event === 'signal' ? 'SIGTERM' : null;
+    child.emit('exit', child.exitCode, child.signalCode);
+    if (event === 'end') child.stderr.end('WCU_EDGE_DIRECT'); // No terminating newline.
+    if (event === 'error') child.stderr.emit('error', new Error('fixture-private-text'));
+    if (event === 'cancel') cancel.abort();
+    await assert.rejects(reply, {message:'Edge launcher unavailable'});
+    assert.ok(child.stdin.destroyed && child.stdout.destroyed && child.stderr.destroyed);
+    assert.equal(child.listenerCount('close'), 0);
+    assert.equal(child.stderr.listenerCount('data'), 0);
+  }
   const missing = Object.assign(makeChild(), {pid: undefined, stderr: null});
   const failed = waitForEdgeLauncher(missing);
   missing.emit('error', new Error('fixture-private-text'));
