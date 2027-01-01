@@ -184,7 +184,7 @@ try {
     try {
       lane.seriesActive=()=>true;
       await page.send('Page.bringToFront');
-      const reading = await lane.run('accessibility_tree',{browserTab:tab.id},{});
+      const reading = await lane.run('tree',{browserTab:tab.id},{});
       assert.ok(pageText(reading).includes('Visible test '+k));
       await waitFor(async()=>Boolean((await page.cursor())?.working));
       const during = await page.evaluate('({href:document.querySelector("link[rel~=icon]")?.href || "", title:document.title, changes:writes.length})');
