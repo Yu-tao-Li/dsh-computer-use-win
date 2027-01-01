@@ -1006,7 +1006,7 @@ async function resolveProbe(probes, camelKey, snakeKey) {
 
 function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
   const isEn = normalizeDoctorLocale(context.locale) === 'en';
-  const label = layerLabelFor('desktop_backend', isEn);
+  const label = raw.browserOnly ? (isEn ? 'Browser tools' : '浏览器工具') : layerLabelFor('desktop_backend', isEn);
   const bridgeState = typeof raw.bridgeState === 'string' ? raw.bridgeState : 'connected';
   const registeredTools = Number.isSafeInteger(raw.registeredTools) ? raw.registeredTools : null;
   const configuredTools = Number.isSafeInteger(raw.configuredTools) ? raw.configuredTools : null;
@@ -1251,6 +1251,21 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       askDshPromptKey: 'doctorAskDshDesktopRuntime',
     };
   }
+  // A management entry can remain registered even when there are no control tools.
+  if (bridgeState === 'idle' && !bridgeStartupErrorCode && !raw.error && uiaOk && screenshotOk) {
+    return {
+      id: 'desktop_backend', label, index: 1, status: 'ok', healthy: true, idle: true,
+      code: raw.controlsDisabled ? 'CONTROLS_DISABLED' : 'NO_CONTROL_TOOLS',
+      summary: raw.controlsDisabled
+        ? (isEn ? 'Desktop and browser controls off' : '桌面和浏览器操控均已关闭')
+        : (isEn ? 'No control tools selected' : '未选用操控工具'),
+      detail: raw.controlsDisabled
+        ? (isEn ? 'Turn on the control you need in Settings.' : '需要时，在总开关里打开对应的操控。')
+        : (isEn ? 'Choose a tool preset or select the tools you need.' : '在工具预设中选择一个预设，或勾选需要的工具。'),
+      facts: { ...facts, idle: true },
+      fix: null,
+    };
+  }
   if (bridgeState === 'disconnected' || bridgeState === 'error') {
     const abiMismatchDetail = bridgeStartupErrorCode === 'BRIDGE_HOST_ABI_MISMATCH'
       ? (isEn
@@ -1263,11 +1278,13 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       index: 1,
       status: 'error',
       code: 'BRIDGE_DISCONNECTED',
-      summary: isEn ? 'Desktop control service not connected' : '桌面操控服务未连接',
+      summary: raw.browserOnly
+        ? (isEn ? 'Browser tools not connected' : '浏览器工具未连接')
+        : (isEn ? 'Desktop control service not connected' : '桌面操控服务未连接'),
       detail: abiMismatchDetail
         || (raw.error
           ? redactOneLine(raw.error, redact, 200)
-          : (isEn ? 'Desktop automation backend process is not ready.' : '桌面操控后端进程未就绪')),
+          : (isEn ? 'The control service is not ready.' : '操控服务未就绪')),
       facts,
       fix: { action: 'restart_bridge', labelKey: 'doctorRestartBridge' },
       askDshPromptKey: 'doctorAskDshDesktopBackend',
@@ -1392,6 +1409,9 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       : ` · 最近拦截 ${lastInterception.code || lastInterception.reason}${lastInterception.channel ? `(${lastInterception.channel})` : ''}`)
     : '';
   const vmNote = vmMode ? ` · VM ${vmBackend}${vmTarget ? `(${vmTarget})` : ''}` : '';
+  const registration = registeredTools === null ? '' : raw.lazyTools && registeredTools === 1
+    ? (isEn ? 'One global entry, tools loaded on demand' : '全局已注册 1 个入口，工具按需加载')
+    : (isEn ? `Globally registered tools: ${registeredTools}` : `全局已注册 ${registeredTools} 项工具`);
 
   return {
     id: 'desktop_backend',
@@ -1399,12 +1419,12 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
     index: 1,
     status: 'ok',
     code: 'OK',
-    summary: vmMode
-      ? (isEn ? `VM desktop service ready (${vmBackend})` : `虚拟机桌面服务已就绪（${vmBackend}）`)
-      : (isEn ? 'Desktop service ready' : '桌面服务已就绪'),
-    detail: isEn
-      ? `${registeredTools !== null ? `${registeredTools} tools loaded · ` : ''}${privilegeLabel} privileges${vmNote}${interceptNote}`
-      : `${registeredTools !== null ? `已加载 ${registeredTools} 项工具 · ` : ''}${privilegeLabel}权限${vmNote}${interceptNote}`,
+    summary: raw.browserOnly
+      ? (isEn ? 'Browser tools registered' : '浏览器工具已注册')
+      : vmMode
+        ? (isEn ? `VM desktop service ready (${vmBackend})` : `虚拟机桌面服务已就绪（${vmBackend}）`)
+        : (isEn ? 'Desktop service ready' : '桌面服务已就绪'),
+    detail: [registration, isEn ? `${privilegeLabel} privileges` : `${privilegeLabel}权限`].filter(Boolean).join(' · ') + vmNote + interceptNote,
     facts,
     fix: null,
   };
@@ -1825,6 +1845,9 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
       hostElevated !== null &&
       serverElevated !== hostElevated,
     );
+    // Rewriting local configuration cannot change the running processes' permissions.
+    const unreadable = !secretReadable || !configReadable ||
+      hostReason === 'secret_unreadable' || hostReason === 'config_unreadable';
     return {
       id: 'extension_pipe',
       label,
@@ -1836,11 +1859,13 @@ function evaluateLayer2ExtensionPipe(raw, redact, context = {}) {
         ? (isEn
           ? 'The client and browser appear to be running at different privilege levels. Quit any administrator client processes, then restart both the browser and client under the same standard user account.'
           : '客户端与浏览器可能使用了不同的权限级别运行。请完全退出以管理员身份运行的客户端，再以同一普通用户账号重开浏览器和客户端。')
-        : (isEn
-          ? 'Local extension connection was denied by system permission policy. Run both the browser and client under the same standard user account, then repair the local connection config.'
-          : '本地扩展连接被系统权限策略拒绝。请以同一普通用户账号运行浏览器和客户端，再点「修复本地连接配置」。'),
+        : unreadable
+          ? (isEn ? 'The local connection settings could not be read. Repair the local configuration.'
+            : '无法读取本地连接配置。请修复本地连接配置后重新检查。')
+          : (isEn ? 'Check that the browser and DSH run under the same standard Windows account. If so, check application access policies.'
+            : '请确认浏览器和 DSH 都以同一个普通 Windows 用户运行。如果已一致，请检查应用访问策略。'),
       facts: privilegeMismatchSuspected ? { ...facts, privilegeMismatchSuspected: true } : facts,
-      fix: { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' },
+      fix: unreadable ? { action: 'repair_native_host', labelKey: 'doctorFixNativeHost' } : null,
       askDshPromptKey: 'doctorAskDshPipe',
     };
   }

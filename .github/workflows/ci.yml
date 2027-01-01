@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [global, 0.2.2-rc.3, 0.4.0-rc.2]
+        scope: [global, settings, 0.2.2-rc.3, 0.4.0-rc.2]
     env:
       SCOPE: ${{ matrix.scope }}
       WCU_INDICATOR: '0'
@@ -32,6 +32,14 @@ jobs:
           $ErrorActionPreference='Stop'
           if ($env:SCOPE -eq 'global') {
             node test/observe-service.mjs
+            node test/doctor-and-report.mjs
+            node test/v7-w5-doctor-honest-probes.mjs
+            node test/issue-187-pipe-user-dacl.mjs
+          } elseif ($env:SCOPE -eq 'settings') {
+            npm run check:client
+            node test/install-electron.mjs
+            node test/client-settings-contract.mjs
+            npm run check:pack
           } else {
             node test/install-host-fixture.mjs "$env:SCOPE" "$env:RUNNER_TEMP/host"
             node test/session-tool-toggle.mjs "$env:RUNNER_TEMP/host/node_modules"

@@ -4180,6 +4180,25 @@ app.whenReady().then(async()=>{
       'ReparsePoint split must copy dedicated reparse templates across L2/L3/L4'
     );
 
+    for(const [controlsDisabled,expected] of [[true,'桌面和浏览器操控均已关闭'],[false,'未选用操控工具']]){
+      const idleReport=await runDoc({
+        desktopBackend:{bridgeState:'idle',controlsDisabled,registeredTools:0},
+        extensionPipe:{enabled:false},extensionConnection:{enabled:false},targetProbe:{activeTabs:0}
+      });
+      await setDoctorReportAndRefresh(idleReport);
+      await until("document.querySelector('[data-wincu-settings] .wcu-doctor-summary')?.textContent.includes("+JSON.stringify(expected)+")");
+      assert.equal(await evaluate("!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-fix=restart_bridge]')"),false);
+    }
+
+    const accessDenied=await runDoc({
+      extensionPipe:{...okL2Probe(),hostStatus:{stage:'connect',reason:'access_denied',win32Error:5}},
+      extensionConnection:{enabled:true,connected:false,extensionInstalled:true},targetProbe:{activeTabs:0}
+    });
+    await setDoctorReportAndRefresh(accessDenied);
+    await until("document.querySelector('[data-wincu-settings] [data-wincu-doctor-layer=extension_pipe]')?.textContent.includes('同一个普通 Windows 用户')");
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-layer=extension_pipe] [data-wincu-doctor-fix]')"),false);
+    assert.equal(await evaluate("window._g2PostCalls.length"),0);
+
     await setDoctorReportAndRefresh(pipeSecretZh,'zh');
     await until("!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-ask-dsh=extension_pipe]')");
     await evaluate("window._g2Copied=[];document.querySelector('[data-wincu-settings] [data-wincu-doctor-ask-dsh=extension_pipe]').click()");

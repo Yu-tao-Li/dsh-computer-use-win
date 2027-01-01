@@ -126,7 +126,16 @@ try {
   assert.equal(diagReport.layers[1].status, 'error');
   assert.equal(diagReport.layers[1].code, 'PIPE_ACCESS_DENIED');
   assert.equal(diagReport.layers[1].facts.win32Error, 5);
-  assert.equal(diagReport.layers[1].fix?.action, 'repair_native_host');
+  assert.equal(diagReport.layers[1].fix, null);
+  assert.doesNotMatch(diagReport.layers[1].detail, /修复|repair/i);
+  for (const field of ['configReadable', 'secretReadable']) {
+    const unreadable = await runFourLayerDoctor({
+      extensionPipe: { enabled: true, [field]: false, hostStatus: { reason: 'access_denied', win32Error: 5 } },
+    }, { locale: 'en' });
+    assert.equal(unreadable.layers[1].code, 'PIPE_ACCESS_DENIED');
+    assert.equal(unreadable.layers[1].fix?.action, 'repair_native_host');
+    assert.match(unreadable.layers[1].detail, /repair/i);
+  }
   assert.equal(diagReport.layers[1].askDshPromptKey, 'doctorAskDshPipe');
 
   assert.equal(diagReport.layers[2].status, 'error');

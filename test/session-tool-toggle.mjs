@@ -474,12 +474,12 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
 
     // hostTools(tools, agentA) is empty while global remains 26 (no MCP server restart)
     assert.equal(hostTools(host.tools, agentA).filter(t => t.name.startsWith('mcp__wincu__')).length, 0);
-    for (const [a, state] of [[agentA,false],[agentB,true]]) {
-      const diagnosis=await executeCommand(host.commandRuntime,a,'/wincu doctor');
-      assert.equal(diagnosis.result.kind,'success');
-      console.log('CHAT',state,JSON.stringify({scope:statusRe(state,state).test(diagnosis.result.text),visible:hostTools(host.tools,a).filter(t=>t.name.startsWith('mcp__wincu__')).length,global:hostTools(host.tools).filter(t=>t.name.startsWith('mcp__wincu__')).length}));
+    for (const [agent, enabled] of [[agentA, false], [agentB, true]]) {
+      const diagnosis = await executeCommand(host.commandRuntime, agent, '/wincu doctor');
+      assert.equal(diagnosis.result.kind, 'success');
+      assert.match(diagnosis.result.text, statusRe(enabled, enabled));
+      assert.match(diagnosis.result.text, /全局自检|Global Doctor/);
     }
-
     assert.equal(hostTools(host.tools).filter(t => t.name.startsWith('mcp__wincu__')).length, 26);
 
     // tools.execute(agentA) & tools/pre-execute waterfall fail closed with 0 PS spawns
@@ -1734,6 +1734,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
         const docL1 = docBody.layers.find(l => l.id === 'desktop_backend');
         assert.equal(docL1.facts.bridgeState, 'connected');
         assert.equal(docL1.facts.registeredTools, 1);
+        assert.match(docL1.detail, /按需加载|on demand/);
         assert.equal(docL1.facts.bridgeStartupErrorCode, undefined);
 
         const runPtcCode = async (agent, toolStep, id, payload) => (await ptcHost.tools.execute({

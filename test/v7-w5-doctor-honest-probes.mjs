@@ -738,6 +738,34 @@ try {
       createRepairNativeHostHandler,
       createSerializedExtensionHostController,
     } = await import('../mcp/dsh-plugin.mjs');
+    // Exercise the same settings filter and bridge accounting used by the host.
+    const configFile = path.join(root, 'control-settings.json');
+    await writeFile(configFile, '{}');
+    for (const [settings, count, expected, copy] of [
+      [{ computerUseEnabled: false, browserEnabled: false }, 0, 'CONTROLS_DISABLED', /均已关闭/],
+      [{ computerUseEnabled: false, browserEnabled: false }, 1, 'CONTROLS_DISABLED', /均已关闭/],
+      [{ toolPreset: 'custom', enabledTools: [] }, 0, 'NO_CONTROL_TOOLS', /未选用/],
+      [{ toolPreset: 'custom', enabledTools: ['tools'] }, 1, 'NO_CONTROL_TOOLS', /未选用/],
+      [{ computerUseEnabled: false }, 23, 'OK', /浏览器工具已注册/],
+      [{}, 0, 'BRIDGE_DISCONNECTED', /未连接/],
+    ]) {
+      const probe = createHostDoctorProbes({
+        root, runtime: { configFile }, platform: 'win32',
+        getDesired: () => ({ computerUseEnabled: true, browserEnabled: true, toolPreset: 'full', ...settings }),
+        getBridgeDiag: () => ({ registeredToolCount: count }),
+        getConnection: () => count ? {} : null,
+        getSelectionPending: () => 0,
+      });
+      const report = await runFourLayerDoctor({ desktopBackend: await probe.desktopBackend() }, { locale: 'zh' });
+      const layer = report.layers[0];
+      assert.equal(layer.code, expected);
+      assert.match(layer.summary, copy);
+      assert.equal(layer.facts.registeredTools, count);
+      if (expected === 'BRIDGE_DISCONNECTED') assert.equal(layer.fix?.action, 'restart_bridge');
+      else assert.equal(layer.fix, null);
+      assert.equal(Boolean(layer.idle), ['NO_CONTROL_TOOLS', 'CONTROLS_DISABLED'].includes(expected));
+    }
+
     const probeRoot = path.join(root, 'issue-208-probes');
     const hostDir = path.join(probeRoot, 'browser-host');
     const stateFile = path.join(probeRoot, 'ext-state.json');

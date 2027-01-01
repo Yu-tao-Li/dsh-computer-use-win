@@ -3484,9 +3484,10 @@ window.__ModuleLoader__.load({
         warn:report.layers.filter(l=>isDoctorLayerIssue(l)&&l.status==='warn').length,
         error:report.layers.filter(l=>isDoctorLayerIssue(l)&&l.status==='error').length
       }):{ok:0,warn:0,error:0};
-      const desktopReady=settings&&desktopEnabled&&valid&&report.layers.some(layer=>
-        layer.id==='desktop_backend'&&layer.status==='ok'&&layer.healthy!==false&&!layer.idle);
-      const checkedSummary=[desktopReady?t('checkDesktopReady'):'',settings?connectionText:''].filter(Boolean).join(' · ')||t('doctorSummaryOk');
+      const service=valid&&report.layers.find(layer=>layer.id==='desktop_backend');
+      const desktopReady=settings&&desktopEnabled&&service?.status==='ok'&&service.healthy!==false&&!service.idle;
+      const controlText=service?.idle?service.summary:desktopReady?t('checkDesktopReady'):'';
+      const checkedSummary=[controlText,settings&&service?.code!=='CONTROLS_DISABLED'?connectionText:''].filter(Boolean).join(' · ')||t('doctorSummaryOk');
       const issueSummaryText=fill(t('doctorSummaryIssues'),{ok:counts.ok,warn:counts.warn+(wsl2&&wsl2HasIssue&&wsl2.status==='warn'?1:0),error:counts.error+(wsl2&&wsl2.status==='error'?1:0)});
       const recheck=()=>{
         if(loading||fixing)return;
@@ -7093,7 +7094,7 @@ window.__ModuleLoader__.load({
           Object.keys(defaults).some(key=>!supportsSetting(key))&&h('p',{className:'wcu-notice',role:'status','data-wincu-settings-restart':true},t('settingsRestartHint'))),
         h(DoctorPanel,{t,desktopEnabled:view.computerUseEnabled,connectionText,connectionState,browserApp:view.browserApp,onRecheck:recheckBrowsers,
           configKey:JSON.stringify([extensionBrowserKey,saved.browserEnabled,saved.browserExtension,saved.desktopTarget,saved.computerUseEnabled,
-            saved.vmBackend,saved.hypervVm,saved.virtualboxVm,saved.remoteHost]),
+            saved.toolPreset,saved.enabledTools,saved.vmBackend,saved.hypervVm,saved.virtualboxVm,saved.remoteHost]),
           connectionKey:extensionLoadedKey===extensionBrowserKey?JSON.stringify([hostIssue,connectedBrowsers.map(entry=>entry.id).sort()]):undefined,
           onOpenExtensionGuide:layer=>openExtensionGuide(doctorGuideTarget(layer),{scroll:true}),onOpenStore:layer=>openExtensionGuide(doctorGuideTarget(layer),{scroll:true})}),
         // 1. Main switches: symmetric 2x2 illustrated grid (Desktop, Browser,

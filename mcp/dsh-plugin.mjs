@@ -2213,11 +2213,13 @@ export function createHostDoctorProbes({
     },
     desktopBackend: async () => {
       const desired = getDesired();
-      const configuredTools = enabledToolsForSettings(desired).length;
+      const selected = enabledToolsForSettings(desired);
+      const configuredTools = selected.length;
       const diag = getBridgeDiag(desired, configuredTools);
       const anyEnabled = desired.computerUseEnabled || desired.browserEnabled;
-      const bridgeState = !anyEnabled
-        ? 'connected'
+      const idle = !anyEnabled || !selected.some(name => name !== 'tools');
+      const bridgeState = idle && !diag?.startupErrorCode
+        ? 'idle'
         : (getConnection() && (diag?.registeredToolCount ?? 0) > 0)
           ? 'connected'
           : (getSelectionPending() > 0 ? 'reconnecting' : 'disconnected');
@@ -2236,6 +2238,9 @@ export function createHostDoctorProbes({
         bridgeState,
         registeredTools: diag?.registeredToolCount ?? 0,
         configuredTools,
+        controlsDisabled: !anyEnabled,
+        browserOnly: !desired.computerUseEnabled && desired.browserEnabled,
+        lazyTools: desired.toolPreset === 'lazy',
         controlDirWritable,
         desktopTarget: desired.desktopTarget,
         inWsl: Boolean(inWsl),
@@ -8500,9 +8505,14 @@ export async function apply(ctx, config) {
                 if (ops.subcommand === 'doctor') {
                   const report = await runDoctorNow();
                   const layerSummary = report.layers.map(l => `${l.label || l.id}: ${l.status}`).join(' · ');
+                  // Chat switches and global registration answer different questions.
+                  const chat = sessionId ? statusFor(resolveSessionState({
+                    sessionId, session, agent, excludeOpenSlashCommands: true,
+                    excludeCommandId: commandId ?? findOpenWincuCommandId(session, rawInput),
+                  })) : '';
                   const headline = isZh
-                    ? `自检结果：${report.overall.toUpperCase()}（${layerSummary}）`
-                    : `Doctor: ${report.overall.toUpperCase()} (${layerSummary})`;
+                    ? `全局自检：${report.overall.toUpperCase()}（${layerSummary}）`
+                    : `Global Doctor: ${report.overall.toUpperCase()} (${layerSummary})`;
                   const block = formatWincuCommandBlock({
                     cmd: 'doctor',
                     overall: report.overall,
@@ -8512,7 +8522,7 @@ export async function apply(ctx, config) {
                     hibernation: report.hibernation,
                     checkedAt: report.checkedAt,
                   });
-                  return { kind: 'success', text: `${headline}\n${block}` };
+                  return { kind: 'success', text: [chat, headline, block].filter(Boolean).join('\n') };
                 }
                 if (ops.subcommand === 'pause') {
                   const paused = handoffStore.requestPause({
