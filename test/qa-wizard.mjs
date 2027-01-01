@@ -56,6 +56,7 @@ execFileSync(ps, ['-NoProfile', '-NonInteractive', '-Command', build], {
 });
 
 // Test only a user-opened sample window. Keep launch approvals completely separate.
+const current=process.env.SURFACE==='current';
 const desktop=startBackgroundDesktop();
 await desktop.ready;
 const stateFile=path.join(root,'desktop.json');
@@ -63,7 +64,7 @@ await writeFile(stateFile,JSON.stringify({name:desktop.name}));
 // Only the worker starts with SW_HIDE. The GUI stays in the worker's private desktop and job.
 await writeFile(path.join(root,'worker.mjs'),"import {spawn} from 'node:child_process'; const fixture=spawn(process.env.LOCAL_WIZ,[],{stdio:'ignore',windowsHide:false}); fixture.once('exit',c=>process.exitCode=c??1);");
 process.env.LOCAL_WIZ=executable;
-const sample=spawn(ps,[...backgroundDesktopArgs(desktop.name),'-Executable',process.execPath,'-EntryPath',path.join(root,'worker.mjs')],{cwd:root,windowsHide:true,stdio:['pipe','ignore','inherit']});
+const sample=current?spawn(executable,[],{cwd:root,windowsHide:false,stdio:['pipe','ignore','inherit']}):spawn(ps,[...backgroundDesktopArgs(desktop.name),'-Executable',process.execPath,'-EntryPath',path.join(root,'worker.mjs')],{cwd:root,windowsHide:true,stdio:['pipe','ignore','inherit']});
 sample.stdin.on('error',()=>{});
 const client=new McpTestClient(process.execPath,['mcp/server.mjs'],{env:{...process.env,WCU_DSH_HOST:'1',WCU_BACKGROUND_FILE:stateFile,WCU_DATA_DIR:path.join(root,'data'),DSH_HOME:path.join(root,'dsh'),WCU_INDICATOR:'0',WCU_BROWSER_LANE:'off',WCU_WORK_MODE:'quiet'}});
 const call=async (name,args={})=>{
@@ -99,9 +100,9 @@ try {
   const app={processId:pid};
   const owner=await visibleWindow(app.processId,'CUWin Local Setup Example');
   console.log('SETUP_EXISTING_WINDOW',owner.desktop);
-  assert.equal(owner.desktop,'background');
+  assert.equal(owner.desktop==='background',!current);
   const other=await visibleWindow(app.processId,'CUWin Sample Notes');
-  assert.equal(other.desktop,'background');
+  assert.equal(other.desktop==='background',!current);
   const target={nativeWindowHandle:owner.nativeWindowHandle};
   const button=await findItem(target,'Inspect options');assert.ok(button?.id);
   const invoked=await call('invoke',{...target,elementId:button.id,action:'default',fallbackClick:false});
@@ -121,7 +122,7 @@ try {
     await delay(1200);
     const dlg2=await visibleWindow(app.processId,'CUWin Example Setup');
     assert.equal(dlg2.nativeWindowHandle,w.nativeWindowHandle);
-    assert.equal(dlg2.desktop,'background');
+    assert.equal(dlg2.desktop==='background',!current);
     tree=await call('accessibility_tree',dlg);
     console.log('SAME_WINDOW_AFTER_TTL',Math.round(performance.now()-first));
   }
@@ -132,7 +133,10 @@ try {
   assert.equal(await notes(),'started;open;');
   assert.equal((await liveFixtures()).length,1);
   const adjacent=await call('accessibility_tree',{nativeWindowHandle:other.nativeWindowHandle});
-  console.log('READ_NEIGHBOR',Boolean(adjacent.tree),tree.windowObservation?.desktop);
+  console.log('READ_NEIGHBOR',Boolean(adjacent.tree),tree.desktop);
+  assert.ok(adjacent.tree);
+  assert.equal(tree.nativeDialog?.kind,selectKind);
+  if(process.env.BUILD==='candidate')assert.equal(tree.desktop==='background',!current);
   // Let the original desktop listing expire while the application awaits a human decision.
   await delay(1200);
   const action={elementId:no.id,action:'default',fallbackClick:false};
@@ -145,9 +149,9 @@ try {
   assert.equal(receipt,'started;open;');
   assert.equal((await liveFixtures()).length,1);
   if(process.env.BUILD==='candidate') assert.equal(missed,false);
-  if(result.code!=='WCU_BACKGROUND_DESKTOP_LIMIT') {
+  if(current || (process.env.BUILD==='shipped' && direct)) {
     assert.ok(ans.handoffSuspend||result.handoffSuspend||ans.handoff);
-    console.log('UNREACHABLE_HANDOFF',selectKind,process.env.CHECK_MODE);
+    console.log(current?'VISIBLE_HANDOFF':'UNREACHABLE_HANDOFF',selectKind,process.env.CHECK_MODE);
   } else {
   assert.equal(result.code,'WCU_BACKGROUND_DESKTOP_LIMIT');
   assert.equal(result.outcomeState,'not_dispatched');
@@ -159,6 +163,7 @@ try {
   client.child.stdin.end();
   if(!await Promise.race([closed,delay(8000,null,{ref:false})]))client.close();
   sample.stdin.end();
+  if(current && sample.exitCode===null) sample.kill();
   await desktop.dispose();
 }
 for(let n=0;n<40&&(await liveFixtures()).length;n++)await delay(100);

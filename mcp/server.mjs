@@ -11997,6 +11997,9 @@ async function runBackendOn(desk, action, args = {}, timeoutMs = 30000, request)
     try {
       const result = await runBackendOnce(action, { ...backgroundArgs, _wcuQuiet: true }, timeoutMs, request, true, desk);
       if (!backgroundDesktop && args.nativeWindowHandle != null) rememberWindow('background', args.nativeWindowHandle);
+      // Keep the desktop that supplied this tree with its modal classification,
+      // even if another window becomes the last target before the next action.
+      if (result.tree) result.desktop = 'background';
       // A ValuePattern write alone proves nothing. Keep an exact read of the
       // same control (not a formatted approximation). This never verifies Save.
       if ((action === 'type_text' && result.verified === false) ||

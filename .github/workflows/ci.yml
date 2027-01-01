@@ -11,12 +11,17 @@ jobs:
       matrix:
         build: [shipped, candidate]
         suite: [direct, batch]
-    name: Installed ${{ matrix.build }} / ${{ matrix.suite }}
+        surface: [background, current]
+        exclude:
+          - build: shipped
+            surface: current
+    name: ${{ matrix.surface }} / Installed ${{ matrix.build }} / ${{ matrix.suite }}
     runs-on: windows-latest
     timeout-minutes: 13
     env:
       BUILD: ${{ matrix.build }}
       SUITE: ${{ matrix.suite }}
+      SURFACE: ${{ matrix.surface }}
       WCU_INDICATOR: '0'
       WCU_BROWSER_HEADLESS: '1'
       WINDOWS_CU_POWERSHELL: powershell.exe
