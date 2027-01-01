@@ -11,6 +11,7 @@
 //  5.  Minimized target in quiet mode -> stays minimized (WCU_TARGET_MINIMIZED), works after explicit activate_window.
 //  6.  Negative control: background UIA (invoke/set_value) overlaps and completes while user is still typing.
 import assert from 'node:assert/strict';
+import { writeFixtureCommand } from './fixture-command.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -373,7 +374,7 @@ fixture.stderr.on('data', d => { fixErr += d; });
 let cmdId = 0;
 async function ask(action, extra = {}) {
   const id = ++cmdId;
-  await writeFile(path.join(dir, 'command.json'), JSON.stringify({ id, action, ...extra }));
+  await writeFixtureCommand(path.join(dir, 'command.json'), { id, action, ...extra });
   return waitFor(fixLines, m => m.id === id, 10000, action);
 }
 

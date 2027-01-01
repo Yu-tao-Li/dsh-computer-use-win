@@ -1,5 +1,5 @@
 name: CI
-run-name: "Windows · Installed candidate acceptance"
+run-name: "Windows · Observe deferred input after a brief composition"
 on:
   workflow_dispatch:
 permissions:
@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         build: [candidate]
-        suite: [form, handoff, transfer, desktop, quiet-ps51, quiet-ps7, wizard-background, wizard-current]
+        suite: [quiet-ps51, quiet-ps7]
     name: Installed ${{ matrix.build }} / ${{ matrix.suite }}
     runs-on: windows-latest
     timeout-minutes: 13
@@ -64,76 +64,6 @@ jobs:
           "SITE=$site" | Add-Content $env:GITHUB_ENV
           "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
-      - name: Check actual browser and desktop receipts
-        if: matrix.suite == 'form'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          $env:OBSERVE='batch'
-          foreach($mode in 'normal','revert') {
-            foreach($inputKind in 'invoke','click') {
-              $env:WCU_DATA_DIR="$env:RUNNER_TEMP/data-$inputKind-$mode"
-              $env:DSH_HOME="$env:RUNNER_TEMP/dsh-$inputKind-$mode"
-              $env:SITE_MODE=$mode
-              $env:UIA_CASE=$inputKind
-              node test/wave6/qa-choice.mjs
-            }
-          }
-      - name: Check settled and interrupted human assistance
-        if: matrix.suite == 'handoff'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          foreach($scenario in 'superseded','ended','late_stop','late_complete','parallel','stop','complete'){
-            $env:SCENARIO=$scenario
-            node test/qa-handoff.mjs
-          }
-      - name: Verify actual Windows password fields and host settings
-        if: always() && matrix.suite == 'handoff' && env.SITE != ''
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/qa-privacy.mjs
-      - name: Check downloads, native editing, draft and authorized submissions
-        if: matrix.suite == 'transfer'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/wave6/qa-transfer.mjs
-      - name: Test recovery with a draft and a second window
-        if: matrix.suite == 'desktop'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/background-desktop.mjs
-      - name: Verify installer and exit choice behavior
-        if: always() && matrix.suite == 'desktop' && env.SITE != ''
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/v7-w5-os-dialog-relay.mjs
-          node test/v7-w5-qa-dialog-and-ime.mjs
-
-      - name: Check late choices after moving to a different window
-        if: startsWith(matrix.suite, 'wizard-')
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          $env:SURFACE=$env:SUITE.Substring(7)
-          foreach ($kind in 'direct','batch') {
-            $env:CHECK_MODE=$kind
-            foreach ($scenario in 'choice','exit') {
-              $env:WIZARD_TEXT=$scenario
-              node test/qa-wizard.mjs
-            }
-          }
       - name: Require real foreground, typing, and a safe hand back
         if: startsWith(matrix.suite, 'quiet-')
         shell: pwsh
@@ -141,7 +71,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference=$true
           Set-Location -LiteralPath "$env:SITE"
           if ($env:SUITE -eq 'quiet-ps7') { $env:WINDOWS_CU_POWERSHELL='pwsh.exe' }
-          foreach($test in 'qa-real-idle','input-hold-live') {
+          foreach($test in 'qa-real-idle','input-hold-live','low-interrupt-live') {
             $log=node "test/$test.mjs"
             $log | Write-Host
             if ($LASTEXITCODE -ne 0 -or "$log" -notmatch '"passed":true' -or "$log" -match '"skipped":') { throw "Not verified: $test" }
