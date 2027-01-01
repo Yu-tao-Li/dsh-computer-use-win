@@ -1,5 +1,5 @@
 name: CI
-run-name: "Windows · Hidden installer consent checks"
+run-name: "Windows · Local Gecko diagnosis and settings"
 on:
   workflow_dispatch:
 permissions:
@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         build: [shipped, candidate]
-        suite: [direct, batch]
+        suite: [custom]
     name: Installed ${{ matrix.build }} / ${{ matrix.suite }}
     runs-on: windows-latest
     timeout-minutes: 13
@@ -57,13 +57,16 @@ jobs:
           "SITE=$site" | Add-Content $env:GITHUB_ENV
           "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
-      - name: Verify responses and the fixture receipt on a real hidden desktop
+      - name: Verify saved paths, browser checks and settings preferences in Electron
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference=$true
+          node test/install-electron.mjs
+          $env:QA_ELECTRON = node -p "require('electron')"
+          $env:WCU_REACT_ENTRY = node -p "require.resolve('react')"
+          $env:WCU_REACT_DOM_ENTRY = node -p "require.resolve('react-dom/client')"
+          node test/install-host-fixture.mjs '0.4.0-rc.2' "$env:RUNNER_TEMP/host"
+          $env:WCU_HOST_MODULES="$env:RUNNER_TEMP/host/node_modules"
           Set-Location -LiteralPath "$env:SITE"
-          $env:CHECK_MODE=$env:SUITE
-          foreach ($scenario in 'choice','exit') {
-            $env:WIZARD_TEXT=$scenario
-            node test/qa-wizard.mjs
-          }
+          New-Item -ItemType Junction -Path "$env:SITE/node_modules" -Target "$env:WCU_HOST_MODULES" | Out-Null
+          node test/qa-family.mjs
