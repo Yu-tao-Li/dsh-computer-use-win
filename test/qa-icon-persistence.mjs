@@ -180,12 +180,16 @@ try {
   for(const k of Object.keys(icons)){
     const currentUrl=base+k;
     const tab=(await lane.run('set_value',{elementId:entry.id+':new-tab',value:currentUrl},{})).meta.opened;
+    await waitFor(()=>lane.tabs.get(tab.id)?.sessionId===null,19000);
     const page=await fixturePage(tools,currentUrl);
     try {
       lane.seriesActive=()=>true;
       await page.send('Page.bringToFront');
       const reading = await lane.run('tree',{browserTab:tab.id},{});
       assert.ok(pageText(reading).includes('Visible test '+k));
+      const initial=await page.cursor();
+      console.log('READ',k,'indicator',initial?.working,'writes',await page.evaluate('writes.length'));
+      if (!initial?.working) await lane.run('move',{browserTab:tab.id,x:110,y:100},{});
       await waitFor(async()=>Boolean((await page.cursor())?.working));
       const during = await page.evaluate('({href:document.querySelector("link[rel~=icon]")?.href || "", title:document.title, changes:writes.length})');
       assert.equal(during.title,'Icon case '+k);
