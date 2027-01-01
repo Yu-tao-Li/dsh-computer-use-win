@@ -1695,6 +1695,14 @@ export async function assertNoOrphanProcesses(
     await delay(Math.min(intervalMs, Math.max(10, Math.ceil(deadline - performance.now()))));
   }
 
+  console.log('FIRST_FAIL_RECORDED',label,Date.now(),lastOrphans.map(p=>[p.pid,p.parentPid,p.name]));
+  const since = performance.now();
+  for(const ms of [500,2000,5000,10000,20000,30000,45000,60000]){
+    await delay(Math.max(0,since+ms-performance.now()));
+    const live=await findOrphanProcesses(roots,{excludePids,minStartUnixMs,sampler});
+    console.log('TAIL_EXIT',ms,live.map(p=>[p.pid,p.parentPid,p.name]));
+    if (!live.length)break;
+  }
   const summary = lastOrphans.map(p => `${p.name}(pid=${p.pid},ppid=${p.parentPid})`).join(', ');
   assert.fail(
     `Orphan process leak detected in "${label}": ${lastOrphans.length} process(es) still alive after exit: [${summary}]`,
@@ -1713,6 +1721,7 @@ export function createProcessGuard({ sampler = null } = {}) {
     const pid = normalizePid(childOrPid);
     if (pid === null || seenPids.has(pid)) return pid;
     seenPids.add(pid);
+    console.log('TRACK_OWNED',label,pid,Date.now());
     tracked.push({
       pid,
       child: childOrPid && typeof childOrPid === 'object' ? childOrPid : null,
