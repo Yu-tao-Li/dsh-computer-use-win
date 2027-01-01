@@ -2217,6 +2217,18 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
   //     (3) Empty / non-integer / out-of-range numeric input blocked with bilingual inline validation
   //     (4) reset_storage_acl button hidden when ruleHint?.kind === 'owner' (manual icacls guidance preserved)
   {
+    // Pairing and recovery run in fire-and-forget listeners. Their final status follows
+    // the settings response and any follow-up doctor request, including a 409 reload.
+    const waitForStatusChange = async (els, start) => {
+      const bar = els.get('status-bar');
+      const before = bar.textContent;
+      start();
+      const deadline = performance.now() + 5000;
+      while (bar.textContent === before) {
+        assert.ok(performance.now() < deadline, 'Settings UI did not report a result');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    };
     const buildRichUiHarness = async (srv, { doctorOverrideRef, interceptFetch } = {}) => {
       const shellRes = await rawHttpRequest({ port: srv.port, reqPath: '/', headers: { Host: srv.host } });
       assert.equal(shellRes.status, 200);
@@ -2334,8 +2346,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
         },
         console,
       };
-      vm.runInNewContext(appJs.text, sandbox);
-      await new Promise(r => setTimeout(r, 150));
+      await waitForStatusChange(els, () => vm.runInNewContext(appJs.text, sandbox));
       return { els, fetchLog, shellText: shellRes.text };
     };
 
@@ -2409,8 +2420,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
           settings: { toolPreset: 'lazy', progressOverlayOpacity: 91 },
         }, null, 2) + '\n', 'utf8');
 
-        els.get('btn-corrupt-confirm').click();
-        await new Promise(r => setTimeout(r, 180));
+        await waitForStatusChange(els, () => els.get('btn-corrupt-confirm').click());
 
         assert.equal(els.get('corrupt-recovery-box').classList.contains('hidden'), true, 'Recovery box must hide after reloading repaired file');
         assert.equal(els.get('settings-root').classList.contains('hidden'), false, 'Repaired settings must load into UI');
@@ -2462,8 +2472,7 @@ function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, bod
 
         // Re-open and confirm -> sends POST /api/settings/recover with confirmed:true + expectedCorruptHash
         els.get('btn-corrupt-recover').click();
-        els.get('btn-corrupt-confirm').click();
-        await new Promise(r => setTimeout(r, 150));
+        await waitForStatusChange(els, () => els.get('btn-corrupt-confirm').click());
 
         const recoverCalls = fetchLog.filter(r => r.url === '/api/settings/recover');
         assert.equal(recoverCalls.length, 1, 'Confirm click must send exactly one POST /api/settings/recover');

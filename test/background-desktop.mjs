@@ -32,6 +32,12 @@ static class Fixture {
     changed.Click += (sender, args) => File.AppendAllText("unexpected.txt","1");
     field.TextChanged += (sender, args) => { changed.Text="Send message"; };
     window.Controls.Add(changed);
+    var inspect = new Button { Text="Preferences", Left=410, Top=64, Width=100 };
+    inspect.Click += (sender, args) => window.BeginInvoke((Action)(() => {
+      MessageBox.Show(window, "Keep personal settings?", "Setup options", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+      File.WriteAllText("decision.txt", "answered");
+    }));
+    window.Controls.Add(inspect);
     var status = new Label { Text="Ready", Name="saveStatus", Top=95, Left=20, Width=250 };
     window.Controls.Add(status);
     // Like most apps: editing clears an old "saved" message.
@@ -367,7 +373,39 @@ static class Fields {
   assert.ok(paged.steps[0].scrollsPerformed>0 && paged.steps[0].scrollsPerformed<=6);
   assert.deepEqual((await readFile(path.join(root,'flow.log'),'utf8')).trim().split(/\r?\n/),['on','South','ready','trace','Report 19']);
   assert.deepEqual(await liveFixtures(), [other, reopened, launched].map(r => r.meta.processId+'.alive').sort());
-  console.log(JSON.stringify({desktopBatchScenarios:true,nativeReads:replay.meta.observations,visualReads:drawn.meta.observations,restartedAppReads:fresh.meta.observations,preexistingCheckpointStopped:true,staleStatusStopped:true,wrongApplicationStopped:true}));
+  // A normal server routes between the user's desktop and the still-running hidden apps.
+  // A dialog may open less than a second after its owner was located.
+  await closeWorker();
+  const stateFile = path.join(root, 'desktop.json');
+  await writeFile(stateFile, JSON.stringify({name:owner.name}));
+  client = new McpTestClient(process.execPath, [path.join(repo, 'mcp/server.mjs')], {
+    env: {...process.env, WCU_BACKGROUND_FILE:stateFile, WCU_DSH_HOST:'1', WCU_WORK_MODE:'quiet', WCU_BROWSER_LANE:'off'},
+  });
+  await client.init();
+  const setup = {nativeWindowHandle:newWindow.nativeWindowHandle};
+  const inspect = (await call('find',{...setup,query:'Preferences',ocrFallback:false})).meta.results[0];
+  await call('invoke',{...setup,elementId:inspect.id,fallbackClick:false});
+  let dialog;
+  for (let i=0; i<20 && !dialog; i++) {
+    const {meta} = await call('list_windows');
+    dialog = meta.windows.find(w=>w.processId===reopened.meta.processId && w.name==='Setup options');
+    if (!dialog) await delay(100);
+  }
+  assert.equal(dialog?.desktop,'background');
+  const dlg = {nativeWindowHandle:dialog.nativeWindowHandle};
+  const view = (await call('accessibility_tree',dlg)).meta;
+  assert.equal(view.nativeDialog?.kind,'confirm_choice');
+  // Neither the last target nor the one-second window cache still identifies the dialog.
+  await call('accessibility_tree',{nativeWindowHandle:twin.nativeWindowHandle});
+  await delay(1100);
+  const reply = await client.call('windows_computer_use_close_window',dlg);
+  assert.equal(reply.isError,true);
+  const blocked = JSON.parse(reply.content[0].text);
+  assert.equal(blocked.code,'WCU_BACKGROUND_DESKTOP_LIMIT');
+  assert.equal(blocked.outcomeState,'not_dispatched');
+  assert.ok(!blocked.handoffSuspend && !blocked.handoff);
+  await assert.rejects(readFile(path.join(root,'decision.txt')),{code:'ENOENT'});
+  console.log(JSON.stringify({hiddenChoicePreserved:true,desktopBatchScenarios:true,nativeReads:replay.meta.observations,visualReads:drawn.meta.observations,restartedAppReads:fresh.meta.observations,preexistingCheckpointStopped:true,staleStatusStopped:true,wrongApplicationStopped:true}));
 } finally {
   try { await closeWorker(); }
   finally { await owner.dispose(); }

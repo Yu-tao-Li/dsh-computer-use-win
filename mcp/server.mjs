@@ -12060,6 +12060,9 @@ async function runBackendOn(desk, action, args = {}, timeoutMs = 30000, request)
     try {
       const result = await runBackendOnce(action, { ...backgroundArgs, _wcuQuiet: true }, timeoutMs, request, true, desk);
       if (!backgroundDesktop && args.nativeWindowHandle != null) rememberWindow('background', args.nativeWindowHandle);
+      // Keep the desktop that supplied this tree with its modal classification,
+      // even if another window becomes the last target before the next action.
+      if (result.tree) result.desktop = 'background';
       // A ValuePattern write alone proves nothing. Keep an exact read of the
       // same control (not a formatted approximation). This never verifies Save.
       if ((action === 'type_text' && result.verified === false) ||
@@ -13944,6 +13947,9 @@ async function callToolInner(name, args, request) {
       // Windows on DSH's hidden desktop follow the user's, marked as such.
       if (hiddenOutcome) {
         if (hiddenOutcome.ok) {
+          // A new dialog may have opened since the last routing lookup. The public
+          // list can be filtered, so invalidate the full cache rather than replacing it.
+          hiddenList.at = 0;
           const windows = (hiddenOutcome.hidden.windows ?? []).map(window => ({ ...window, desktop: 'background' }));
           result.windows = [...(result.windows ?? []), ...windows];
           if (windows.length) result.hiddenDesktop = 'Windows marked desktop:"background" are on DSH\'s hidden desktop, apart from the user\'s screen. Target them by nativeWindowHandle; they take UI Automation and window-message actions, not real pointer or keyboard input.';
