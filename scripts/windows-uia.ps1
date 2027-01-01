@@ -9563,6 +9563,21 @@ function Add-ActionMicroProbe {
     $parts.Add("focus: $focusSummary")
   }
   if ($null -ne $stateAfter -and $stateAfter.Count -gt 0) {
+    # Chromium can select an option while its combo box is still open.
+    # Read only the immediate parent's role and expansion state, never send a key to close it.
+    if ($metaType -eq 'ListItem' -and $stateAfter['isSelected'] -and
+        (($actionName -eq 'invoke' -and -not $invokeAction) -or
+         ($actionName -in @('click','double_click') -and (Get-Prop $Result 'button' 'left') -eq 'left'))) {
+      try {
+        $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($Element)
+        $expand = $null
+        if ($null -ne $parent -and $parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::ComboBox -and
+            $parent.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand) -and
+            $expand.Current.ExpandCollapseState.ToString() -in @('Expanded','PartiallyExpanded')) {
+          $stateAfter['comboBoxExpanded'] = $true
+        }
+      } catch {} # The popup can disappear after the selection.
+    }
     $Result['stateAfter'] = $stateAfter
     if ($hadComparableState) {
       $Result['stateChanged'] = [bool]$anyStateDiff
