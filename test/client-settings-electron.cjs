@@ -643,7 +643,11 @@ app.whenReady().then(async()=>{
       window.geckoGetReply={status:200,body:{ok:true,path:${JSON.stringify(iceweasel)},exists:true,engine:'gecko',name:'Firefox',version:'162.0'}};
       window.geckoPostReply={status:200,body:{ok:true,path:${JSON.stringify(iceweasel)},engine:null,started:false,failure:{reason:'unknownEngine'}}};
       window.geckoCalls=[];
+      window.geckoSignInCalls=0;
       window.fakeFetch=call=>{
+        if(call.url==='/dsh-computer-use-win/api/browser-signin'){
+          window.geckoSignInCalls++;
+        }
         if(call.url==='/dsh-computer-use-win/api/browser-check'){
           window.geckoCalls.push(call.method+'|'+(call.headers['x-wcu-request']||''));
           return call.method==='GET'?window.geckoGetReply:window.geckoPostReply;
@@ -663,11 +667,13 @@ app.whenReady().then(async()=>{
       await until("window.snapshot.value.browserSignIn===true");
     }
     await until("!!document.querySelector('[data-wincu-signin-panel]')");
-    // Switch to custom (saved path is already iceweasel): read-only GET identifies Gecko with zero POST.
-    await evaluate("window.geckoCalls=[];void 0");
+    // Switch to custom (saved path is already iceweasel): read-only GET identifies Gecko with zero POST
+    // and zero redundant /api/browser-signin fetch or Chromium allowlist flash while GET is resolving.
+    await evaluate("window.geckoCalls=[];window.geckoSignInCalls=0;void 0");
     await chooseApp('custom');
     await until("window.snapshot.value.browserApp==='custom'&&document.getElementById('wincu-page-browserVisible').disabled&&!!document.querySelector('[data-wincu-firefox-notice]')");
     assert.deepEqual(await evaluate("window.geckoCalls"),['GET|1'],'Custom Gecko identification uses read-only GET without starting browser');
+    assert.equal(await evaluate("window.geckoSignInCalls"),0,'Custom Gecko must not fire redundant browser-signin fetches before GET resolves');
     assert.deepEqual(await evaluate("(()=>{const s=document.getElementById('wincu-page-browserVisible');return [s.checked,s.disabled]})()"),[false,true],'Custom Gecko shows dedicated window switch off and disabled');
     assert.equal(await evaluate('window.snapshot.value.browserVisible'),true,'Custom Gecko must not overwrite saved non-Gecko browserVisible preference');
     assert.equal(await evaluate("!!document.querySelector('[data-wincu-signin-panel]')"),false,'Custom Gecko hides Chromium-only sign-in allowlist panel');

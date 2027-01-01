@@ -702,17 +702,49 @@ try {
       assert.equal(portableCrRep.layers[2].code, 'CUSTOM_PROFILE_UNREGISTERED');
       assert.equal(portableCrRep.layers[2].fix?.action, 'register_custom_browser');
 
-      // Missing or unknown non-Gecko executable must NOT trigger dead-loop CUSTOM_PROFILE_UNREGISTERED nor claim Gecko.
-      for (const badPath of [unknownExe, missingExe]) {
+      // Missing, typo exe beside a valid application.ini, unknown non-Gecko exe, or UNC path
+      // must NOT trigger dead-loop CUSTOM_PROFILE_UNREGISTERED nor misreport CUSTOM_GECKO_EXT_UNSUPPORTED.
+      const typoBesideIniExe = path.join(iceDir, 'Iceweasell.exe');
+      const uncExe = '\\\\example-share\\Iceweasel\\Iceweasel.exe';
+      for (const [label, badPath] of [['unknown', unknownExe], ['missing', missingExe], ['typo-beside-valid-ini', typoBesideIniExe], ['dir-path', iceDir]]) {
         const badRep = await runFourLayerDoctor(makeHostProbes({
           desired: { browserApp: 'custom', browserPath: badPath },
           hostState: { registrations: { edge: true }, seen: {} },
           profilesByBrowser: { edge: { profiles: 1, installed: false, enabled: false } },
         }), { deps: { platform: 'win32' } });
-        assert.notEqual(badRep.layers[2].code, 'CUSTOM_PROFILE_UNREGISTERED');
-        assert.notEqual(badRep.layers[2].code, 'CUSTOM_GECKO_EXT_UNSUPPORTED');
-        assert.equal(badRep.layers[2].code, 'EXT_NOT_INSTALLED');
+        assert.notEqual(badRep.layers[2].code, 'CUSTOM_PROFILE_UNREGISTERED', label);
+        assert.notEqual(badRep.layers[2].code, 'CUSTOM_GECKO_EXT_UNSUPPORTED', `${label}: nonexistent or non-file exe must not be marked usable Gecko`);
+        assert.notEqual(badRep.layers[2].fix?.action, 'register_custom_browser', label);
+        assert.equal(badRep.layers[2].code, 'EXT_NOT_INSTALLED', label);
       }
+
+      // Network UNC path must be rejected before invoking isGeckoExecutable (zero UNC filesystem probe).
+      let uncGeckoProbeCalls = 0;
+      const uncProbes = createHostDoctorProbes({
+        getDesired: () => normalizeSettings({ computerUseEnabled: true, browserEnabled: true, browserExtension: true, browserApp: 'custom', browserPath: uncExe }),
+        getBridgeDiag: (_s, configured) => ({ registeredToolCount: configured }),
+        getConnection: () => ({}),
+        getSelectionPending: () => 0,
+        root: probeCtrl,
+        runtime: {
+          configFile: cfgFile,
+          stateFile,
+          browserExtension: { secretFile: path.join(extHostDir, 'secret'), stateFile: extStateFile },
+          browserSignInPending: () => false,
+        },
+        getExtensionHostResult: () => null,
+        getExtensionHostState: async () => ({ registrations: { edge: true }, seen: {} }),
+        getExtensionInProfiles: async () => ({ profiles: 1, installed: false, enabled: false }),
+        getInstalledBrowsers: () => ['edge'],
+        isGeckoExecutable: () => { uncGeckoProbeCalls += 1; return true; },
+        getHandoffSnapshot: () => ({ privacyCurtain: false, state: 'idle' }),
+        getHibernationState: () => ({ hibernated: false, hibernationCount: 0 }),
+        platform: 'win32',
+        inWsl: false,
+      });
+      const uncRep = await runFourLayerDoctor(uncProbes, { deps: { platform: 'win32' } });
+      assert.equal(uncGeckoProbeCalls, 0, 'UNC path must never invoke isGeckoExecutable');
+      assert.equal(uncRep.layers[2].code, 'EXT_NOT_INSTALLED');
 
       // Existing supported browser connection, legacy version warning, and disabled fault stay unmasked!
       const connectedWithIce = await runFourLayerDoctor(makeHostProbes({
@@ -780,6 +812,11 @@ try {
       assert.equal(regMissing.ok, false);
       assert.equal(regMissing.reason, 'unsupported_custom_browser');
       assert.equal(setupCalls, 0, 'Missing custom path must never invoke setupExtensionHost');
+
+      const regTypoBesideIni = await runReg({ browserApp: 'custom', browserPath: typoBesideIniExe });
+      assert.equal(regTypoBesideIni.ok, false);
+      assert.equal(regTypoBesideIni.reason, 'unsupported_custom_browser');
+      assert.equal(setupCalls, 0, 'Nonexistent exe beside valid application.ini must never invoke setupExtensionHost');
 
       const regDisabled = await runReg({ browserApp: 'custom', browserPath: iceExe }, false);
       assert.equal(regDisabled.ok, true);

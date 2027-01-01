@@ -6463,6 +6463,13 @@ window.__ModuleLoader__.load({
           ? customEngineState.engine
           : null;
       const customBrowserEngine = checkedCustomEngine!==undefined?checkedCustomEngine:polledCustomEngine;
+      const pendingCustomPath = view.browserApp==='custom'&&typeof view.browserPath==='string'?view.browserPath.trim():'';
+      const customEngineResolving =
+        view.browserEnabled
+        &&view.browserApp==='custom'
+        &&Boolean(pendingCustomPath)
+        &&checkedCustomEngine===undefined
+        &&(browserConfigPending||customEngineState.path!==savedCustomPath);
       const isGeckoBrowser = view.browserApp==='firefox'||(view.browserApp==='custom'&&customBrowserEngine==='gecko');
       const [officialCuaAvailable,setOfficialCuaAvailable] = React.useState(false);
       React.useEffect(()=>{
@@ -6549,11 +6556,11 @@ window.__ModuleLoader__.load({
         if(wasOn&&!view.browserSignIn){resetSignInClearConfirm();setSignInSiteError('');}
       },[view.browserSignIn,resetSignInClearConfirm]);
       React.useEffect(()=>{
-        if(!view.browserEnabled||isGeckoBrowser)return;
+        if(!view.browserEnabled||isGeckoBrowser||customEngineResolving)return;
         void loadSignInStore();
-      },[loadSignInStore,view.browserEnabled,isGeckoBrowser,view.browserApp,view.browserSignIn,view.browserSignInMode,view.browserSignInMatch,signInSitesKey]);
+      },[loadSignInStore,view.browserEnabled,isGeckoBrowser,customEngineResolving,view.browserApp,view.browserSignIn,view.browserSignInMode,view.browserSignInMatch,signInSitesKey]);
       React.useEffect(()=>{
-        if(!signInStore?.applying||!view.browserEnabled||isGeckoBrowser)return;
+        if(!signInStore?.applying||!view.browserEnabled||isGeckoBrowser||customEngineResolving)return;
         let cancelled=false,timer=0;
         const schedule=()=>{
           timer=setTimeout(()=>{
@@ -6563,7 +6570,7 @@ window.__ModuleLoader__.load({
         };
         schedule();
         return ()=>{cancelled=true;clearTimeout(timer);};
-      },[loadSignInStore,signInStore?.applying,view.browserEnabled,isGeckoBrowser,view.browserApp]);
+      },[loadSignInStore,signInStore?.applying,view.browserEnabled,isGeckoBrowser,customEngineResolving,view.browserApp]);
       const keptFolder=signInStore?.profileFolder || extension?.profileFolder || (extension ? '%LOCALAPPDATA%\\dsh-computer-use-win\\agent-browser' : null); // Hosts predating #117
       const extensionOn=view.browserEnabled&&view.browserExtension!==false&&supportsSetting('browserExtension');
       const extensionForegroundSeqRef=React.useRef(0);
@@ -7399,7 +7406,7 @@ window.__ModuleLoader__.load({
             // Kept sign-ins need nothing set up, but how to sign in, where the
             // sign-ins stay and the risks remain in view while the switch is on.
             view.browserEnabled&&isGeckoBrowser&&h('p',{className:'wcu-notice','data-wincu-firefox-notice':true},t('firefoxNotice'),' ',h('a',{href:'https://github.com/Yu-tao-Li/dsh-computer-use-win/blob/main/docs/browser-bidi.md',target:'_blank',rel:'noopener noreferrer'},t('learnMore'))),
-            view.browserEnabled&&!isGeckoBrowser&&(()=>{
+            view.browserEnabled&&!isGeckoBrowser&&!customEngineResolving&&(()=>{
               const signInMode=view.browserSignInMode==='allowlist'?'allowlist':'all';
               const signInMatch=view.browserSignInMatch==='exact'?'exact':'subdomains';
               const signInIsolation=view.browserSignInIsolation==='shared'?'shared':'isolated';

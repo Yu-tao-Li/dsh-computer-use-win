@@ -2406,12 +2406,18 @@ export function createHostDoctorProbes({
       const effIsGeckoExecutable = typeof isGeckoExecutableOpt === 'function'
         ? isGeckoExecutableOpt
         : isGeckoExecutable;
+      const isValidLocalExeFile = (executable) => {
+        if (typeof executable !== 'string') return false;
+        const trimmed = executable.trim();
+        if (!trimmed || !/^[a-z]:[\\/]/i.test(trimmed) || !/\.exe$/i.test(trimmed)) return false;
+        try { return statSync(trimmed).isFile(); } catch { return false; }
+      };
       const customBrowserPath = desired.browserApp === 'custom' ? String(desired.browserPath ?? '').trim() : '';
       const customBrowserId = customBrowserPath
         ? resolveCustomExtensionBrowser(customBrowserPath, { lookup: effExtensionBrowserForPath })
         : null;
       const customExtensionSupported = customBrowserPath ? Boolean(customBrowserId) : undefined;
-      const customBrowserIsGecko = customBrowserPath && !customBrowserId
+      const customBrowserIsGecko = customBrowserPath && !customBrowserId && isValidLocalExeFile(customBrowserPath)
         ? Boolean(effIsGeckoExecutable(customBrowserPath))
         : false;
 
