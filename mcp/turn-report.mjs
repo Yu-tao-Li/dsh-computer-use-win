@@ -719,6 +719,11 @@ const REPORT_ERROR_HINTS = Object.freeze({
     zh: '检测到你正在使用鼠标或键盘，已主动避让等待操作空闲。',
     en: 'Active user mouse/keyboard input detected; automation deferred safely.',
   },
+  WCU_USER_SWITCHED_WINDOW: {
+    tag: 'user_busy',
+    zh: '检测到你已切换到其他窗口，少打扰模式下已停下后续前台步骤，未把原窗口拉回。',
+    en: 'You switched to another window; low-disruption mode stopped the remaining foreground steps without reclaiming focus.',
+  },
   WCU_TARGET_MINIMIZED: {
     tag: 'target_minimized',
     zh: '目标窗口当前处于最小化状态，少打扰模式下已保持最小化且未发送输入；仅在确需前台操作时显式恢复并重读。',

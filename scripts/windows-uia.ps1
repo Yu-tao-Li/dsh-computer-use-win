@@ -10228,6 +10228,40 @@ function Start-Input {
       [WindowsComputerUseNative]::IsIconic([IntPtr]$Hwnd)) {
     throw "WCU_TARGET_MINIMIZED: Target window (HWND $Hwnd) is minimized. In Low disruption mode, DSH kept it minimized and sent no input. Call activate_window only if foreground input is truly needed, then re-read the window before acting."
   }
+  # Low disruption (#28): if an earlier batch step kept the target in front and the user
+  # switched foreground to another window before this step, respect the user's switch
+  # instead of pulling the target back to the foreground.
+  if ($script:WcuLowDisruption -and $null -ne $script:BatchBorrowedForeground -and [bool](Get-Prop $InputObject '_wcuBatchStep' $false) -and $Hwnd -gt 0) {
+    $bbfPre = $script:BatchBorrowedForeground
+    $bbfPreNow = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $bbfPreFresh = if ($null -ne $script:WcuSeries) { $bbfPre.series -eq $script:WcuSeries } else { ($bbfPreNow - [int64]$bbfPre.at) -lt 30000 }
+    $origFgPre = [WindowsComputerUseNative]::GetForegroundWindow().ToInt64()
+    $bbfPreTarget = [int64]$bbfPre.target
+    if ($bbfPreFresh -and $origFgPre -gt 0 -and $bbfPreTarget -gt 0 -and [WindowsComputerUseNative]::IsWindow([IntPtr]$bbfPreTarget)) {
+      $fgOkForBatch = ($origFgPre -eq $Hwnd) -or ($origFgPre -eq $bbfPreTarget) -or
+        (Test-InputWindow -Candidate $origFgPre -Target $Hwnd) -or
+        (Test-InputWindow -Candidate $origFgPre -Target $bbfPreTarget)
+      if (-not $fgOkForBatch) {
+        $fgPidPre = Get-WindowProcessId $origFgPre
+        $tPidPre = Get-WindowProcessId $Hwnd
+        $bPidPre = Get-WindowProcessId $bbfPreTarget
+        if ($fgPidPre -gt 0 -and ($fgPidPre -eq $tPidPre -or $fgPidPre -eq $bPidPre) -and [WindowsComputerUseNative].GetMethod('GetClassName') -ne $null) {
+          $pClsPreSb = New-Object System.Text.StringBuilder 128
+          [void][WindowsComputerUseNative]::GetClassName([IntPtr]$origFgPre, $pClsPreSb, $pClsPreSb.Capacity)
+          if ($pClsPreSb.ToString() -match '(?i)(Popup|Menu|ComboLBox|#32768|DropDown|Flyout|Xaml_WindowedPopupClass)') {
+            $fgOkForBatch = $true
+          }
+        }
+      }
+      if (-not $fgOkForBatch) {
+        $script:BatchBorrowedForeground = $null
+        if ([WindowsComputerUseNative].GetMethod('ReleaseOwnedInput') -ne $null) {
+          [void][WindowsComputerUseNative]::ReleaseOwnedInput()
+        }
+        throw "WCU_USER_SWITCHED_WINDOW: Foreground switched to another window (HWND $origFgPre) between batch steps, so DSH left your window in front and stopped without reclaiming foreground."
+      }
+    }
+  }
   # Low disruption: pre-snapshot user foreground before Begin so ArmGuard has
   # a valid pendingUser even if Stop-InputHold transitions back to Idle.
   if ($script:WcuLowDisruption -and -not $script:WcuHolding -and -not (Get-Prop $InputObject 'activate' $false)) {
