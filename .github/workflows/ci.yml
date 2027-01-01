@@ -1,78 +1,86 @@
 name: CI
-run-name: "Observe fresh dialogs, active user choices and adjacent Windows checks"
-on: workflow_dispatch
+run-name: "Windows · Installed package recovery and DSH session ownership"
+on:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  windows:
+  paired:
     strategy:
       fail-fast: false
       matrix:
-        shell: [powershell.exe, pwsh.exe]
-        mode: [control, current, expired]
-    name: "${{ matrix.mode }} • ${{ matrix.shell }}"
+        build: [disabled, shipped, candidate]
+        suite: ['0.2.2-rc.5', '0.4.0-rc.2', 'recovery', 'concurrency']
+        exclude:
+          - build: disabled
+            suite: recovery
+          - build: disabled
+            suite: concurrency
+    name: Installed ${{ matrix.build }} / ${{ matrix.suite }}
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 13
     env:
-      WINDOWS_CU_POWERSHELL: ${{ matrix.shell }}
-      WCU_BROWSER_HEADLESS: '1'
+      BUILD: ${{ matrix.build }}
+      SUITE: ${{ matrix.suite }}
       WCU_INDICATOR: '0'
-      WCU_BIDI_OFFLINE: '1'
-      NODE_ENV: 'test'
-      WCU_TEST_NO_TAKEOVER: '1'
-      FORCE_COLOR: '0'
+      WCU_BROWSER_HEADLESS: '1'
+      WINDOWS_CU_POWERSHELL: powershell.exe
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 8
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
-      - name: Compare against the unchanged desktop routing from the reviewed PR
-        if: matrix.mode == 'control'
-        run: |
-          git restore --source=f03250deb7d747ac3eda20d74042a819d975cddf -- mcp
-          git diff --exit-code f03250deb7d747ac3eda20d74042a819d975cddf -- mcp
-      - name: Exercise the expired classification fallback in a separate copy
-        if: matrix.mode == 'expired'
+      - name: Get the shipped TGZ or check and pack the local candidate on the runner
         shell: pwsh
         run: |
-          $p='mcp/server.mjs'
-          $code=[IO.File]::ReadAllText($p)
-          $ttl='const MODAL_CLASSIFICATION_TTL_MS = 120_000;'
-          if (!$code.Contains($ttl)) {throw 'No classification expiry control'}
-          [IO.File]::WriteAllText($p,$code.Replace($ttl,'const MODAL_CLASSIFICATION_TTL_MS = 900;'))
-      - name: Check dialogs in real hidden windows
+          $PSNativeCommandUseErrorActionPreference=$true
+          $ErrorActionPreference='Stop'
+          $archive="$env:RUNNER_TEMP/dsh-computer-use-win-0.7.4.tgz"
+          if ($env:BUILD -eq 'shipped') {
+            curl.exe --proto '=https' --fail --silent --show-error --retry 2 --max-time 90 --output $archive 'https://registry.npmjs.org/dsh-computer-use-win/-/dsh-computer-use-win-0.7.4.tgz'
+            if ((Get-FileHash -LiteralPath $archive).Hash -ne 'c98e0505b3d807a0157faaf80bedccc57b331b8d2d5cc8d2a6e95add20eb2599') {throw 'Unexpected package'}
+            "BASELINE=1" | Add-Content $env:GITHUB_ENV
+          } else {
+            npm run check:pack
+            npm pack --ignore-scripts --silent --pack-destination "$env:RUNNER_TEMP"
+            "BASELINE=0" | Add-Content $env:GITHUB_ENV
+          }
+          Write-Host "ARCHIVE $env:BUILD SHA256=$((Get-FileHash -LiteralPath $archive).Hash) BYTES=$((Get-Item -LiteralPath $archive).Length)"
+          $out=New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/pair"
+          npm install --prefix "$out" --legacy-peer-deps --ignore-scripts --no-audit --no-fund "$archive"
+          $site="$out/node_modules/dsh-computer-use-win"
+          if ((Get-Content -LiteralPath "$site/package.json" -Raw | ConvertFrom-Json).version -cne '0.7.4') { throw 'Unexpected installed version' }
+          foreach($file in 'mcp/server.mjs','mcp/dsh-plugin.mjs','scripts/windows-uia.ps1','scripts/native/wcu-native-netfx.dll') {
+            $hash=(Get-FileHash -LiteralPath "$site/$file").Hash
+            Write-Host "INSTALLED $file $hash"
+            if ($env:BUILD -eq 'candidate' -and $hash -ne (Get-FileHash -LiteralPath "$pwd/$file").Hash) { throw "Unmatched $file" }
+          }
+          Copy-Item -LiteralPath "$pwd/test" -Destination "$site/test" -Recurse
+          "SITE=$site" | Add-Content $env:GITHUB_ENV
+          "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
+      - name: Measure native tool sessions before and after real activity
+        if: startsWith(matrix.suite, '0.')
         shell: pwsh
         run: |
-          $PSNativeCommandUseErrorActionPreference=$false
-          $o=node test/background-desktop.mjs 2>&1
-          $code=$LASTEXITCODE
-          $o | Write-Output
-          if ('${{ matrix.mode }}' -ne 'control') {
-            if ($code -ne 0 -or "$o" -notmatch 'hiddenChoicePreserved') { throw 'New window signals were not preserved' }
-          } elseif ($code -ne 0) {
-            if ("$o" -notmatch 'No top-level window matched|WORKFLOW_HANDOFF_REQUIRED') { throw 'Unexpected control failure' }
-            Write-Host 'CONTROL stale lookup or unreachable request reproduced'
-          } else { Write-Host 'CONTROL did not reproduce' }
-          exit 0
-      - name: Restore the normal classification lifetime
-        if: ${{ !cancelled() && matrix.mode == 'expired' }}
-        run: git restore --source=HEAD -- mcp/server.mjs
-      - name: Verify settings including the real asynchronous restore
-        if: ${{ !cancelled() }}
-        run: node test/v7-tierA-settings-cli-web.mjs
-      - name: Check desktop overlay candidates
-        if: ${{ !cancelled() }}
-        run: node test/v7-iter5-w04-desktop-ps1.mjs
-      - name: Check profile opening and attach
-        if: ${{ !cancelled() }}
-        run: node test/browser-attach-user.mjs
-      - name: Check native dialogs
-        if: ${{ !cancelled() }}
-        run: node test/v7-w5-qa-dialog-and-ime.mjs
-      - name: Packaging consistency
-        if: ${{ !cancelled() }}
-        run: npm run check:pack
+          $PSNativeCommandUseErrorActionPreference=$true
+          node test/install-host-fixture.mjs "$env:SUITE" "$env:RUNNER_TEMP/host"
+          Set-Location -LiteralPath "$env:SITE"
+          node --unhandled-rejections=strict test/qa-sessions.mjs "$env:RUNNER_TEMP/host/node_modules"
+      - name: Exercise recovery and an unresponsive desktop application
+        if: matrix.suite == 'recovery'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          Set-Location -LiteralPath "$env:SITE"
+          node test/wave6/chaos-c1-c5-process-recovery.mjs
+      - name: Exercise concurrent sessions, privacy handoff and stopping input
+        if: matrix.suite == 'concurrency'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          Set-Location -LiteralPath "$env:SITE"
+          node test/wave6/chaos-c6-c10-concurrency-security.mjs
