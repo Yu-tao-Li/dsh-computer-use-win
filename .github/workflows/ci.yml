@@ -43,6 +43,13 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
+      - name: Use an isolated long temp path and a real host fixture
+        shell: pwsh
+        run: |
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "WCU_HOST_MODULES=$env:RUNNER_TEMP/wcu-host-0.4.0-rc.2/node_modules" >> $env:GITHUB_ENV
+          node test/install-host-fixture.mjs '0.4.0-rc.2' "$env:RUNNER_TEMP/wcu-host-0.4.0-rc.2"
       - run: node test/v7-iter4-w10-handoff-decouple.mjs
       - run: node test/v7-w6-handoff-security.mjs
         if: always()
