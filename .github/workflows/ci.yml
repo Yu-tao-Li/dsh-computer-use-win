@@ -25,8 +25,48 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
+      - name: Run the assertions on untouched production modules
+        run: |
+          node test/v7-w5-browser-synergy.mjs
+          if ($LASTEXITCODE) {throw 'Managed files'}
+          node test/v7-w7-codex-r4-regressions.mjs 6
       - name: Measure publication with and without short and persistent Windows locks
         run: |
           node test/qa-held-file.mjs
           if ($LASTEXITCODE) {throw 'Instrumentation failed'}
           node test/v7-w5-browser-synergy.mjs
+  delayed:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [baseline, candidate]
+    env:
+      BUILD: ${{ matrix.build }}
+      WINDOWS_CU_POWERSHELL: powershell.exe
+      WCU_BROWSER_HEADLESS: '1'
+      WCU_INDICATOR: '0'
+      WCU_TEST_NO_TAKEOVER: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.build == 'baseline' && '87d0a1d812cff0c6c968f12eb785e6660dc36a50' || github.sha }}
+          path: product
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: fixture
+          sparse-checkout: test/qa-after-reply.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+        working-directory: product
+      - name: Hold the HTTP response until after the click, then check this tab once without repeating the export
+        working-directory: product
+        run: |
+          Copy-Item ../fixture/test/qa-after-reply.mjs test/qa-after-reply.mjs
+          node test/qa-after-reply.mjs 6
