@@ -474,6 +474,12 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
 
     // hostTools(tools, agentA) is empty while global remains 26 (no MCP server restart)
     assert.equal(hostTools(host.tools, agentA).filter(t => t.name.startsWith('mcp__wincu__')).length, 0);
+    for (const [a, state] of [[agentA,false],[agentB,true]]) {
+      const diagnosis=await executeCommand(host.commandRuntime,a,'/wincu doctor');
+      assert.equal(diagnosis.result.kind,'success');
+      console.log('CHAT',state,JSON.stringify({scope:statusRe(state,state).test(diagnosis.result.text),visible:hostTools(host.tools,a).filter(t=>t.name.startsWith('mcp__wincu__')).length,global:hostTools(host.tools).filter(t=>t.name.startsWith('mcp__wincu__')).length}));
+    }
+
     assert.equal(hostTools(host.tools).filter(t => t.name.startsWith('mcp__wincu__')).length, 26);
 
     // tools.execute(agentA) & tools/pre-execute waterfall fail closed with 0 PS spawns
