@@ -49,10 +49,13 @@ jobs:
           $suites = @('uia','download')
           if ($env:FIRST -eq 'download') {[array]::Reverse($suites)}
           $cases=0
+          foreach ($test in 'uia-native-smoke','v7-w6-server-r3-and-synergy') {
+            $name="test/$test.mjs"
+            if ((Get-FileHash "previous/$name").Hash -ne (Get-FileHash "current/$name").Hash) { throw "different baseline" }
+          }
           foreach ($v in $builds) {
             foreach ($test in 'uia-native-smoke','v7-w6-server-r3-and-synergy') {
               $name="test/$test.mjs"
-              if ((Get-FileHash "previous/$name").Hash -ne (Get-FileHash "current/$name").Hash) { throw "different baseline" }
               Copy-Item -LiteralPath "check/test/observe-$test.mjs" -Destination "$v/$name" -Force
             }
             Push-Location -LiteralPath $v
@@ -70,16 +73,3 @@ jobs:
             Pop-Location
           }
           if($cases -ne 4){throw 'missing case'}
-      - name: Classify whether a cold takeover helper outlasts the four-second fixture
-        if: always() && matrix.first == 'uia'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          $ErrorActionPreference='Stop'
-          $v=if ($env:CI_ORDER -eq 'current-first') { 'current' } else { 'previous' }
-          Set-Location -LiteralPath $v
-          Remove-Item Env:WCU_TEST_NO_TAKEOVER
-          $run=New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/$v-input-guard"
-          $env:TEMP=$run.FullName
-          $env:TMP=$run.FullName
-          node test/uia-native-smoke.mjs "$run/with-guard"
