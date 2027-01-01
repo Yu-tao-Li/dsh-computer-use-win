@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { copyFile, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { McpTestClient } from './mcp-test-client.mjs';
+import { backgroundDesktopArgs, startBackgroundDesktop } from '../mcp/background-desktop.mjs';
+
+const repo = path.resolve(import.meta.dirname, '..');
+const ps = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-background-desktop-'));
+const executable = path.join(root, 'fixture.exe');
+const expected = 'Local workspace file 中文';
+await writeFile(path.join(root, 'project.txt'), expected, 'utf8');
+// Track this fixture's lifetime, not a PID that Windows may reuse after close_window.
+const lifetime = `using (var marker = new FileStream(System.Diagnostics.Process.GetCurrentProcess().Id + ".alive",
+      FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete, 1, FileOptions.DeleteOnClose))`;
+const liveFixtures = async () => (await readdir(root)).filter(f => f.endsWith('.alive')).sort();
+const source = String.raw`
+using System;
+using System.IO;
+using System.Windows.Forms;
+static class Fixture {
+  [STAThread] public static void Main() {
+    var window = new Form { Text="CUWin Local Setup Example", Width=550, Height=260 };
+    var review = new Button { Text="Inspect options", Left=20, Top=60, Width=190 };
+    window.Controls.Add(review);
+    review.Click += (sender, args) => {
+      File.AppendAllText("phase.log","open;");
+      window.BeginInvoke((Action)(() => {
+        var answer=MessageBox.Show(window, "${process.env.WIZARD_TEXT.includes('exit')?'Do you want to exit setup?':'Keep personal settings?'}",
+          "CUWin Example Setup",MessageBoxButtons.YesNo,MessageBoxIcon.Question);
+        File.AppendAllText("phase.log","chosen;");
+      }));
+    };
+    File.AppendAllText("phase.log","started;");
+    ${lifetime}
+    Application.Run(window);
+  }
+}
+`;
+const sourcePath = path.join(root, 'fixture.cs');
+await writeFile(sourcePath, source);
+const build = "Add-Type -Path $env:WCU_SOURCE -OutputAssembly $env:WCU_BINARY -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms,System.Drawing";
+execFileSync(ps, ['-NoProfile', '-NonInteractive', '-Command', build], {
+  windowsHide: true, env: {...process.env, WCU_SOURCE:sourcePath, WCU_BINARY:executable},
+});
+
+const client=new McpTestClient(process.execPath,['mcp/server.mjs'],{env:{...process.env,WCU_DSH_HOST:'1',WCU_DATA_DIR:path.join(root,'data'),DSH_HOME:path.join(root,'dsh'),WCU_INDICATOR:'0',WCU_BROWSER_LANE:'off',WCU_WORK_MODE:'quiet'}});
+const call=async (name,args={})=>{
+  const res=await client.call('windows_computer_use_'+name,args);
+  const t=res.content[0]?.text||'';
+  if(!t.startsWith('{'))throw Error(name+' '+t.slice(0,220));
+  return JSON.parse(t);
+};
+const notes=()=>readFile(path.join(root,'phase.log'),'utf8');
+const findItem=async (target,q)=>{
+  const observed=await call('find',{...target,query:q,ocrFallback:false});
+  return observed.results?.find(o=>o.name===q||q==='No'&&o.automationId==='7');
+};
+const visibleWindow=async (pid,name)=>{
+  for(let i=0;i<40;i++){
+    const result=await call('list_windows');
+    const w=result.windows?.find(v=>v.processId===pid&&v.name===name);
+    if(w)return w;
+    await delay(150);
+  }
+  throw Error('No matching local fixture '+name);
+};
+const selectKind=process.env.WIZARD_TEXT.includes('exit')?'confirm_exit':'confirm_choice';
+try {
+  await client.init();
+  const app=await call('launch_app',{desktop:'background',target:executable,workingDirectory:root});
+  console.log('SETUP_PROCESS',JSON.stringify({method:app.launchMethod,desk:app.desktop,ok:app.ok,code:app.code}));
+  assert.equal(app.desktop,'background');
+  assert.ok(app.processId);
+  const owner=await visibleWindow(app.processId,'CUWin Local Setup Example');
+  const target={nativeWindowHandle:owner.nativeWindowHandle};
+  const button=await findItem(target,'Inspect options');assert.ok(button?.id);
+  const invoked=await call('invoke',{...target,elementId:button.id,action:'default',fallbackClick:false});
+  console.log('SETUP_OPEN',JSON.stringify({outcome:invoked.v7?.outcome,confirmed:invoked.verification,notice:invoked.verificationNote,hiddenBlocked:invoked.code,request:invoked.handoffSuspend}));
+  assert.notEqual(invoked.handoffSuspend,true);
+  const w=await visibleWindow(app.processId,'CUWin Example Setup');
+  const dlg={nativeWindowHandle:w.nativeWindowHandle};
+  const tree=await call('accessibility_tree',dlg);
+  const no=await findItem(dlg,'No');
+  assert.ok(no?.id);
+  assert.equal(await notes(),'started;open;');
+  assert.equal((await liveFixtures()).length,1);
+  // Let the original desktop listing expire while the application awaits a human decision.
+  await delay(1200);
+  const action={elementId:no.id,action:'default',fallbackClick:false};
+  const direct=process.env.CHECK_MODE==='direct';
+  const ans=direct?await call('invoke',{...dlg,...action}):await call('batch',{...dlg,steps:[{action:'invoke',arguments:action}],finalObservation:'none'});
+  await delay(300);
+  const receipt=await notes();
+  const result=direct?ans:ans.steps?.[0]??ans;
+  console.log('SETUP_CHOICE',JSON.stringify({mode:process.env.CHECK_MODE,kind:selectKind,desktop:w.desktop,detected:tree.nativeDialog?.kind,code:result.code,state:result.outcomeState,handoff:!!(ans.handoffSuspend||result.handoffSuspend),advice:result.error,receipt,live:(await liveFixtures()).length}).slice(0,550));
+  assert.equal(receipt,'started;open;');
+  assert.equal((await liveFixtures()).length,1);
+  assert.equal(result.code,'WCU_BACKGROUND_DESKTOP_LIMIT');
+  assert.equal(result.outcomeState,'not_dispatched');
+  assert.ok(!(ans.handoffSuspend||result.handoffSuspend||ans.handoff));
+  assert.match(result.error,/do not repeat.*relaunch/i);
+} finally {
+  const closed=once(client.child,'close');
+  client.child.stdin.end();
+  if(!await Promise.race([closed,delay(8000,null,{ref:false})]))client.close();
+}
+for(let n=0;n<40&&(await liveFixtures()).length;n++)await delay(100);
+assert.deepEqual(await liveFixtures(),[]);
+console.log('WIZARD_UNTOUCHED',selectKind,process.env.CHECK_MODE);

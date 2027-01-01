@@ -1,5 +1,5 @@
 name: CI
-run-name: "Windows · Installed package task comparison"
+run-name: "Windows · Hidden installer consent checks"
 on:
   workflow_dispatch:
 permissions:
@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         build: [shipped, candidate]
-        suite: [form, handoff, transfer, desktop]
+        suite: [direct, batch]
     name: Installed ${{ matrix.build }} / ${{ matrix.suite }}
     runs-on: windows-latest
     timeout-minutes: 13
@@ -24,13 +24,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        if: matrix.build == 'shipped' && matrix.suite == 'handoff'
-        with:
-          persist-credentials: false
-          ref: a35ffb4ed5922e24abfa119101f0e3cef74e9e2c
-          sparse-checkout: client/src
-          path: shipped-reference
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -61,68 +54,16 @@ jobs:
             if ($env:BUILD -eq 'candidate' -and $hash -ne (Get-FileHash -LiteralPath "$pwd/$file").Hash) { throw "Unmatched $file" }
           }
           Copy-Item -LiteralPath "$pwd/test" -Destination "$site/test" -Recurse
-          if ($env:SUITE -eq 'handoff') {
-            node test/install-host-fixture.mjs '0.4.0-rc.2' "$env:RUNNER_TEMP/host"
-            New-Item -ItemType Junction -Path "$site/node_modules" -Target "$env:RUNNER_TEMP/host/node_modules" | Out-Null
-            "WCU_HOST_MODULES=$env:RUNNER_TEMP/host/node_modules" | Add-Content $env:GITHUB_ENV
-            $reference = if ($env:BUILD -eq 'candidate') { "$pwd" } else { "$pwd/shipped-reference" }
-            "REFERENCE_SOURCE=$reference" | Add-Content $env:GITHUB_ENV
-          }
           "SITE=$site" | Add-Content $env:GITHUB_ENV
           "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
-      - name: Check actual browser and desktop receipts
-        if: matrix.suite == 'form'
+      - name: Verify responses and the fixture receipt on a real hidden desktop
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference=$true
           Set-Location -LiteralPath "$env:SITE"
-          $env:OBSERVE='batch'
-          foreach($mode in 'normal','revert') {
-            foreach($inputKind in 'invoke','click') {
-              $env:WCU_DATA_DIR="$env:RUNNER_TEMP/data-$inputKind-$mode"
-              $env:DSH_HOME="$env:RUNNER_TEMP/dsh-$inputKind-$mode"
-              $env:SITE_MODE=$mode
-              $env:UIA_CASE=$inputKind
-              node test/wave6/qa-choice.mjs
-            }
+          $env:CHECK_MODE=$env:SUITE
+          foreach ($scenario in 'choice','exit') {
+            $env:WIZARD_TEXT=$scenario
+            node test/qa-wizard.mjs
           }
-      - name: Check settled and interrupted human assistance
-        if: matrix.suite == 'handoff'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          foreach($scenario in 'superseded','ended','late_stop','late_complete','parallel','stop','complete'){
-            $env:SCENARIO=$scenario
-            node test/qa-handoff.mjs
-          }
-      - name: Verify actual Windows password fields and host settings
-        if: always() && matrix.suite == 'handoff' && env.SITE != ''
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/qa-privacy.mjs
-      - name: Check downloads, native editing, draft and authorized submissions
-        if: matrix.suite == 'transfer'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/wave6/qa-transfer.mjs
-      - name: Test recovery with a draft and a second window
-        if: matrix.suite == 'desktop'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/background-desktop.mjs
-      - name: Verify installer and exit choice behavior
-        if: always() && matrix.suite == 'desktop' && env.SITE != ''
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/v7-w5-os-dialog-relay.mjs
-          node test/v7-w5-qa-dialog-and-ime.mjs
