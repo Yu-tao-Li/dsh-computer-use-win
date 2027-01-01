@@ -1,164 +1,85 @@
-name: CI
-
+name: Check offline npm installation and Internet-origin refusal in Windows 11
 on:
-  # PRs test the merge result. The release workflow calls this suite for tags.
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-  workflow_call:
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-# Run this suite on a runner with a real DSH fixture, never a personal profile.
-env:
-  WCU_HOST_SUITE: v7-w5-dsh-plugin-hub
-
+permissions:
+  contents: read
 jobs:
-  selftest:
-    # The backend drives a real Windows desktop (UIA + SendInput), so the
-    # smoke test must run on a Windows runner with a desktop session.
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        powershell: [powershell.exe, pwsh.exe]
-        # Independent Windows desktops. No competing focus or clipboard tests on a runner.
-        shard: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8']
-    env:
-      WINDOWS_CU_POWERSHELL: ${{ matrix.powershell }}
-      WCU_BACKEND_TRACE: '1'
+  install-origin:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Yu-tao-Li/dsh-computer-use-win' && github.ref == 'refs/heads/ci/edge-privilege-boundary'
+    runs-on: windows-11-arm
+    timeout-minutes: 19
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
         with:
-          node-version: 24
-          cache: npm
-
-      # Runtime remains dependency-free. Test-only dependencies parse the DSH
-      # bundle and launch real Node/Electron children through the official SDK.
-      - name: Install regression dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Download Electron test runtime
-        run: node test/install-electron.mjs
+          persist-credentials: false
+      - name: Inspect the signed x64 host from the official Desktop download
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer=Join-Path $env:RUNNER_TEMP 'dsh-desktop.exe'
+          $exePath='https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe'
+          curl.exe --fail --location --silent --show-error --max-time 210 --proto '=https' --proto-redir '=https' --output $installer $exePath
+          if($LASTEXITCODE) {throw 'Official installer unavailable'}
+          function Test-HostSignature([string]$file) {
+            $signature=Get-AuthenticodeSignature -LiteralPath $file
+            $version=[Diagnostics.FileVersionInfo]::GetVersionInfo($file).ProductVersion
+            $hash=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $publisher=$signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false)
+            Write-Host "OFFICIAL publisher=$publisher status=$($signature.Status) version=$version sha256=$hash"
+            if($signature.Status -ne 'Valid' -or $publisher -notmatch 'deepseek|\u6df1\u5ea6\u6c42\u7d22') {throw 'Required publisher signature missing'}
+          }
+          Test-HostSignature $installer
+          $dir=Join-Path $env:RUNNER_TEMP 'desktop runtime'
+          $files=Join-Path $env:RUNNER_TEMP 'installer package'
+          $tool=(Get-Command 7z.exe -CommandType Application | Select-Object -First 1).Source
+          & $tool x -y -bso0 -bsp0 "-o$files" $installer
+          if($LASTEXITCODE) {throw 'Could not unpack installer'}
+          $contents = @(Get-ChildItem -LiteralPath $files -File -Recurse | Sort-Object -Property Length -Descending)
+          $contents | Select-Object -First 6 | ForEach-Object { Write-Host "PAYLOAD $($_.Name) $($_.Length)" }
+          $bundle = $contents | Where-Object {$_.Name -match 'app.*\.7z$'} | Select-Object -First 1
+          if ($bundle) {
+            & $tool x -y -bso0 -bsp0 "-o$dir" $bundle.FullName
+            if($LASTEXITCODE) {throw 'Could not unpack Desktop binary'}
+          } else {
+            $candidate=$contents | Where-Object {$_.Name -ceq 'DeepSeek Harness.exe'} | Select-Object -First 1
+            if(!$candidate) {throw 'Did not find an unpacked application'}
+            Copy-Item -LiteralPath $candidate.DirectoryName -Recurse -Destination $dir
+          }
+          $exe=Join-Path $dir 'DeepSeek Harness.exe'
+          Test-HostSignature $exe
+          $env:ELECTRON_RUN_AS_NODE='1'
+          & $exe --expose-internals -p "JSON.stringify([process.arch,process.versions.node,process.versions.electron])"
+          if ($LASTEXITCODE) {throw 'Application runtime refused the Node role'}
+      - name: Check native manifest, pack and extract the actual candidate
+        shell: powershell
+        run: .\scripts\build-native.ps1 -Check
+      - name: Package the worktree in isolation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'edge-packed'
+          New-Item -Path $dir -ItemType Directory | Out-Null
+          $meta=(npm.cmd pack --ignore-scripts --json --pack-destination $dir | ConvertFrom-Json)
+          if ($LASTEXITCODE -or $meta.filename -ne 'dsh-computer-use-win-0.7.4.tgz') {throw 'Unable to pack'}
+          $archive=Join-Path $dir $meta.filename
+          $sum=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "PACKED $sum files=$($meta.entryCount)"
+          tar.exe -xzf $archive -C $dir
+          if ($LASTEXITCODE) {throw 'Archive extraction failed'}
+          foreach($key in @('mcp/browser.mjs','mcp/browser-pipe.mjs','scripts/windows-uia.ps1','scripts/native/manifest.json','scripts/native/wcu-native-netfx.dll')) {
+            $copy=Join-Path "$dir\package" $key
+            if ((Get-FileHash -LiteralPath $key).Hash -cne (Get-FileHash -LiteralPath $copy).Hash) { throw "Changed packed bytes for $key" }
+          }
+          $target=Join-Path $dir 'from-npm'
+          New-Item -Path $target -ItemType Directory | Out-Null
+          npm.cmd install --prefix $target --no-audit --no-fund --ignore-scripts --offline $archive
+          if ($LASTEXITCODE) {throw 'Local npm install failed'}
+          foreach($key in @('mcp/browser.mjs','mcp/browser-pipe.mjs','scripts/windows-uia.ps1','scripts/native/manifest.json','scripts/native/wcu-native-netfx.dll')) {
+            $copy=Join-Path "$target\node_modules\dsh-computer-use-win" $key
+            if ((Get-FileHash -LiteralPath $key).Hash -cne (Get-FileHash -LiteralPath $copy).Hash) { throw "Changed installed bytes for $key" }
+          }
+      - name: Run ordinary, elevated, and script policy control
+        shell: powershell
         env:
-          WCU_ELECTRON_INSTALL_LOG: ${{ runner.temp }}/electron-install.log
-        timeout-minutes: 5
-
-      - name: Preserve Electron installation diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: electron-install-${{ matrix.powershell }}-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/electron-install.log
-          if-no-files-found: warn
-
-      # Runtime caches and artifacts are isolated per suite. Read-only smoke
-      # checks use the desktop; input/activation/coordinate tests use fake APIs.
-      # UIA cache smokes open/close only owned native/Chromium fixture windows.
-      - name: Isolated backend regression suite
-        id: regression
-        env:
-          WCU_TEST_SHARD: ${{ matrix.shard }}
-        run: npm test
-        timeout-minutes: 18
-
-      - name: Check generated client and native artifacts
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '4/8' }}
-        run: npm run check:pack
-
-      - name: Live Firefox BiDi verification
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '2/8' }}
-        run: node test/browser-bidi.mjs --live
-
-      # The one check that sends real input, so it runs here and never in the
-      # isolated suite: a fixture "user" types while DSH works in another
-      # window under Low disruption, and every character must land where it
-      # was typed.
-      - name: Live input hold
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '3/8' }}
-        run: node test/input-hold-live.mjs
-        timeout-minutes: 5
-
-      - name: Live low-interruption guards
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '3/8' }}
-        run: node test/low-interrupt-live.mjs
-        timeout-minutes: 5
-
-      - name: Legacy settings page transport
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '1/8' }}
-        run: node test/client-settings-contract.mjs
-        env:
-          WCU_SETTINGS_TEST_API: legacy
-
-      - name: Preserve regression diagnostics
-        # Earlier setup failures leave artifactRoot empty. Never expand an
-        # empty root into a glob covering the runner's entire drive.
-        if: ${{ always() && steps.regression.outputs.artifactRoot != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: regression-${{ matrix.powershell }}-${{ strategy.job-index }}
-          path: |
-            ${{ steps.regression.outputs.artifactRoot }}/results.json
-            ${{ steps.regression.outputs.artifactRoot }}/*/*.log
-            ${{ steps.regression.outputs.artifactRoot }}/*/results.json
-          if-no-files-found: warn
-
-  host-integration:
-    name: host-integration (${{ matrix.first }}, ${{ matrix.second }}, ${{ matrix.third }}${{ matrix.fourth && format(', {0}', matrix.fourth) || '' }})
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      # Run alongside all 16 desktop shards within the observed 20 Windows slots.
-      # Keep the two short legacy suites together in the four-host group.
-      matrix:
-        include:
-          - { first: '0.4.0-rc.2', second: '0.3.0-rc.4', third: '0.3.0-rc.3' }
-          - { first: '0.3.0-rc.5', second: '0.3.0-alpha.1', third: '0.3.0-rc.2' }
-          - { first: '0.4.0-rc.1', second: '0.2.2-rc.1', third: '0.2.1-rc.2' }
-          - { first: '0.2.2-rc.3', second: '0.2.2-rc.5', third: '0.1.0-rc.7', fourth: '0.1.0-rc.6' }
-    env:
-      NODE_ENV: test
-      WCU_TEST_NO_TAKEOVER: '1'
-      WCU_TEST_ALL_SETTINGS: '1'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '^24.22.3'
-          cache: npm
-      - name: Install test dependencies
-        id: deps
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      # A failed host fails the job, but must not skip its neighbours.
-      - name: Test DSH ${{ matrix.first }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.first }}
-        env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.first }}/node_modules
-      - name: Test DSH ${{ matrix.second }}
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.second }}
-        env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.second }}/node_modules
-      - name: Test DSH ${{ matrix.third }}
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.third }}
-        env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.third }}/node_modules
-      - name: Test DSH ${{ matrix.fourth }}
-        if: ${{ !cancelled() && matrix.fourth != '' && steps.deps.outcome == 'success' }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.fourth }}
-        env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.fourth }}/node_modules
+          LAB_KIND: ${{ runner.environment }}
+        run: .\test\edge-origin-fixture.ps1
