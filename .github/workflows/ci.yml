@@ -1,5 +1,5 @@
 name: CI
-run-name: "Windows · Compare direct and code-mode chat diagnostics"
+run-name: "Windows · Verify restricted and available tools in direct, SDK and code mode"
 on:
   workflow_dispatch:
 permissions:
@@ -11,16 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [0.2.1-rc.2, 0.2.2-rc.3, 0.2.2-rc.5, 0.3.0-alpha.1, 0.3.0-rc.5, 0.4.0-rc.2]
-        previous: ['current']
-        include:
-          - scope: 0.4.0-rc.2
-            previous: 'baseline'
-          - scope: 0.2.2-rc.3
-            previous: 'baseline'
+        scope: [settings, 0.2.1-rc.2, 0.2.2-rc.3, 0.2.2-rc.5, 0.3.0-alpha.1, 0.3.0-rc.5, 0.4.0-rc.2]
     env:
       SCOPE: ${{ matrix.scope }}
-      PRIOR: ${{ matrix.previous }}
       WCU_INDICATOR: '0'
       WCU_BROWSER_HEADLESS: '1'
       WINDOWS_CU_POWERSHELL: powershell.exe
@@ -28,7 +21,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -38,8 +30,12 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference=$true
           $ErrorActionPreference='Stop'
-          node test/install-host-fixture.mjs "$env:SCOPE" "$env:RUNNER_TEMP/host"
-          if ($env:PRIOR -eq 'baseline') {
-            git checkout 30ecc2ab22645cf027653ca72e135a7cc6413fc7 -- mcp/dsh-plugin.mjs
+          if ($env:SCOPE -eq 'settings') {
+            npm run check:client
+            node test/install-electron.mjs
+            node test/client-settings-contract.mjs
+            npm run check:pack
+          } else {
+            node test/install-host-fixture.mjs "$env:SCOPE" "$env:RUNNER_TEMP/host"
+            node test/session-tool-toggle.mjs "$env:RUNNER_TEMP/host/node_modules"
           }
-          node test/session-tool-toggle.mjs "$env:RUNNER_TEMP/host/node_modules"

@@ -51,6 +51,7 @@ async function checkScopedDoctor(host, agent, readNames, count) {
   const deny = names();
   assert.equal(deny.length, count);
   const visible = await diagnose();
+  assert.match(visible, /Desktop control: ON(?: \(CUWin Plugin\))?, Browser control: ON|桌面操控 开(?:（CUWin 插件）)? · 浏览器操控 开/);
   assert.doesNotMatch(visible, /当前工具列表中没有|missing from this chat|暂时无法确认|could not be verified/);
   const limited = agent.ctx.inject(['tools'], ctx => ctx.tools.restrict({ deny }));
   try {
@@ -58,7 +59,7 @@ async function checkScopedDoctor(host, agent, readNames, count) {
     assert.deepEqual(names(), []);
     const hidden = await diagnose();
     assert.match(hidden, /当前工具列表中没有|missing from this chat/);
-    assert.match(hidden, statusRe(true, true));
+    assert.ok(hidden.split('\n')[0].endsWith(' · ' + visible.split('\n')[0]));
   } finally { await limited.dispose(); }
   assert.deepEqual(names(), deny);
 }
