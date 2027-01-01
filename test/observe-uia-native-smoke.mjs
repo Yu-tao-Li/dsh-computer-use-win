@@ -72,7 +72,9 @@ try{
   await command({id:1,action:'hang'});
   await waitUntil(()=>state.hanging===true,{timeoutMs:scaleTimeout(5000),intervalMs:50,label:'fixture entered hang state',describe:()=>state});
   const start=performance.now();
-  const refused=await call('activate_window',target);assert.equal(refused.activated,false);assert.equal(refused.verification,'unconfirmed');assert.equal(refused.targetResponsive,false);assert.ok(refused.warning);assert.ok(refused.window.name);assert.ok(refused.window.boundingBox);assert.equal(refused.window.source,'win32');
+  const refused=await call('activate_window',target);
+  console.log('HANG_SAMPLE',JSON.stringify({elapsed:Math.round(performance.now()-start),activated:refused.activated,verified:refused.verification,responsive:refused.targetResponsive,recovered:!!state.recovered}));
+  assert.equal(refused.activated,false);assert.equal(refused.verification,'unconfirmed');assert.equal(refused.targetResponsive,false);assert.ok(refused.warning);assert.ok(refused.window.name);assert.ok(refused.window.boundingBox);assert.equal(refused.window.source,'win32');
   const stopped=await call('snapshot',{...target,includeScreenshot:false,captureWindow:true});assert.equal(stopped.truncationReason,'targetUnresponsive');assert.equal(stopped.nodeCount,0);
   const hangElapsedMs=Math.round(performance.now()-start);
   const hangCircuitBudgetMs=scaleTimeout(3500);

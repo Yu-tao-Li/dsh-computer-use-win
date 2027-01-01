@@ -17,6 +17,9 @@ jobs:
     env:
       WINDOWS_CU_POWERSHELL: pwsh.exe
       WCU_INDICATOR: '0'
+      NODE_ENV: test
+      WCU_BROWSER_HEADLESS: '1'
+      WCU_TEST_NO_TAKEOVER: '1'
       CI_ORDER: ${{ matrix.order }}
       FIRST: ${{ matrix.first }}
     steps:
@@ -67,3 +70,16 @@ jobs:
             Pop-Location
           }
           if($cases -ne 4){throw 'missing case'}
+      - name: Classify whether a cold takeover helper outlasts the four-second fixture
+        if: always() && matrix.first == 'uia'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          $ErrorActionPreference='Stop'
+          $v=if ($env:CI_ORDER -eq 'current-first') { 'current' } else { 'previous' }
+          Set-Location -LiteralPath $v
+          Remove-Item Env:WCU_TEST_NO_TAKEOVER
+          $run=New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/$v-input-guard"
+          $env:TEMP=$run.FullName
+          $env:TMP=$run.FullName
+          node test/uia-native-smoke.mjs "$run/with-guard"
