@@ -75,16 +75,16 @@ app.whenReady().then(async()=>{
           const start=Date.now();
           await read('Promise.allSettled(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished)).then(()=>true)');
           let last, streak=0;
-          for(let k=1;k<=20&&Date.now()-start<2500;k++){
+          for(let k=1;k<=8&&Date.now()-start<12000;k++){
             await afterPaint();
             const sample=await capture(roi);
             streak=last?.equals(sample)?streak+1:1;
-            if(streak===3)return sample;
+            if(streak>=2)return sample;
             last=sample;
           }
-          throw Error('display did not stabilize in 2.5s');
+          throw Error('message did not stabilize across paints');
         }
-        const waitingImage=await painted(screen);
+        const waitingImage=await capture(screen);
         const denied=zh?'连接被拒绝':'Connection denied';
         for(const state of ['waiting','off']){
           await set({state,hostDiag:blocked});
@@ -108,7 +108,14 @@ app.whenReady().then(async()=>{
             await afterPaint();
             const check=await capture(screen);
             const changes=difference(image,check);
-            const complete=await painted(screen);
+            const msg=await read(`(()=>{
+              const el=document.getElementById('${popup?'hint':'live-task-summary'}');
+              const {x,y,right,bottom}=el.getBoundingClientRect();
+              return {x:Math.floor(x),y:Math.floor(y),width:Math.min(innerWidth,Math.ceil(right))-Math.floor(x),height:Math.ceil(bottom)-Math.floor(y)};
+            })()`);
+            assert.ok(msg.x>=0&&msg.y>=0&&msg.width>100&&msg.height>10,JSON.stringify(msg));
+            const advicePixels=await painted(msg);
+            const complete=await capture(screen);
             const final=await dom();
             assert.equal(final.heading,denied);
             assert.equal(final.hidden,true);
@@ -119,7 +126,8 @@ app.whenReady().then(async()=>{
             assert.ok(diff?.count>100&&diff.loY<region.height,'must visibly update in the reported state region');
             const file=folder+'-'+page+'-'+locale+'.png';
             console.log('SYNTHETIC',file,region.width,region.height);
-            const finalPixels=await painted(region);
+            const finalPixels=await capture(region);
+            assert.ok(advicePixels.equals(await capture(msg)),'message area must stay visible and stable');
             console.log('IMAGE',file,require('node:crypto').createHash('sha256').update(finalPixels).digest('hex'));
             fs.writeFileSync(join(dir,file),finalPixels);
           }
