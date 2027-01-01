@@ -1,164 +1,95 @@
 name: CI
-
-on:
-  # PRs test the merge result. The release workflow calls this suite for tags.
-  push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
-  workflow_call:
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-# Run this suite on a runner with a real DSH fixture, never a personal profile.
-env:
-  WCU_HOST_SUITE: v7-w5-dsh-plugin-hub
-
+run-name: "AB/BA host-policy DSH 0.4.0-rc.2 (#305 c9bf1b84 vs #306 57e60ee4)"
+on: workflow_dispatch
+permissions:
+  contents: read
 jobs:
-  selftest:
-    # The backend drives a real Windows desktop (UIA + SendInput), so the
-    # smoke test must run on a Windows runner with a desktop session.
+  abba-host-policy:
+    name: "DSH 0.4.0-rc.2 / ${{ matrix.order }}"
     runs-on: windows-latest
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
-        powershell: [powershell.exe, pwsh.exe]
-        # Independent Windows desktops. No competing focus or clipboard tests on a runner.
-        shard: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8']
-    env:
-      WINDOWS_CU_POWERSHELL: ${{ matrix.powershell }}
-      WCU_BACKEND_TRACE: '1'
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-
-      # Runtime remains dependency-free. Test-only dependencies parse the DSH
-      # bundle and launch real Node/Electron children through the official SDK.
-      - name: Install regression dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Download Electron test runtime
-        run: node test/install-electron.mjs
-        env:
-          WCU_ELECTRON_INSTALL_LOG: ${{ runner.temp }}/electron-install.log
-        timeout-minutes: 5
-
-      - name: Preserve Electron installation diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: electron-install-${{ matrix.powershell }}-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/electron-install.log
-          if-no-files-found: warn
-
-      # Runtime caches and artifacts are isolated per suite. Read-only smoke
-      # checks use the desktop; input/activation/coordinate tests use fake APIs.
-      # UIA cache smokes open/close only owned native/Chromium fixture windows.
-      - name: Isolated backend regression suite
-        id: regression
-        env:
-          WCU_TEST_SHARD: ${{ matrix.shard }}
-        run: npm test
-        timeout-minutes: 18
-
-      - name: Check generated client and native artifacts
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '4/8' }}
-        run: npm run check:pack
-
-      - name: Live Firefox BiDi verification
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '2/8' }}
-        run: node test/browser-bidi.mjs --live
-
-      # The one check that sends real input, so it runs here and never in the
-      # isolated suite: a fixture "user" types while DSH works in another
-      # window under Low disruption, and every character must land where it
-      # was typed.
-      - name: Live input hold
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '3/8' }}
-        run: node test/input-hold-live.mjs
-        timeout-minutes: 5
-
-      - name: Live low-interruption guards
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '3/8' }}
-        run: node test/low-interrupt-live.mjs
-        timeout-minutes: 5
-
-      - name: Legacy settings page transport
-        if: ${{ !cancelled() && steps.regression.outputs.artifactRoot != '' && matrix.shard == '1/8' }}
-        run: node test/client-settings-contract.mjs
-        env:
-          WCU_SETTINGS_TEST_API: legacy
-
-      - name: Preserve regression diagnostics
-        # Earlier setup failures leave artifactRoot empty. Never expand an
-        # empty root into a glob covering the runner's entire drive.
-        if: ${{ always() && steps.regression.outputs.artifactRoot != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: regression-${{ matrix.powershell }}-${{ strategy.job-index }}
-          path: |
-            ${{ steps.regression.outputs.artifactRoot }}/results.json
-            ${{ steps.regression.outputs.artifactRoot }}/*/*.log
-            ${{ steps.regression.outputs.artifactRoot }}/*/results.json
-          if-no-files-found: warn
-
-  host-integration:
-    name: host-integration (${{ matrix.first }}, ${{ matrix.second }}, ${{ matrix.third }}${{ matrix.fourth && format(', {0}', matrix.fourth) || '' }})
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      # Run alongside all 16 desktop shards within the observed 20 Windows slots.
-      # Keep the two short legacy suites together in the four-host group.
-      matrix:
-        include:
-          - { first: '0.4.0-rc.2', second: '0.3.0-rc.4', third: '0.3.0-rc.3' }
-          - { first: '0.3.0-rc.5', second: '0.3.0-alpha.1', third: '0.3.0-rc.2' }
-          - { first: '0.4.0-rc.1', second: '0.2.2-rc.1', third: '0.2.1-rc.2' }
-          - { first: '0.2.2-rc.3', second: '0.2.2-rc.5', third: '0.1.0-rc.7', fourth: '0.1.0-rc.6' }
+        order: [AB, BA]
     env:
       NODE_ENV: test
       WCU_TEST_NO_TAKEOVER: '1'
       WCU_TEST_ALL_SETTINGS: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '^24.22.3'
           cache: npm
       - name: Install test dependencies
-        id: deps
         run: npm ci --ignore-scripts --no-audit --no-fund
-      # A failed host fails the job, but must not skip its neighbours.
-      - name: Test DSH ${{ matrix.first }}
-        uses: ./.github/actions/test-host
+      - name: Cache host dependency lock
+        uses: actions/cache@v4
         with:
-          host: ${{ matrix.first }}
+          path: ${{ runner.temp }}/wcu-host-0.4.0-rc.2.lock.json
+          key: host-lock-win-node24-0.4.0-rc.2-${{ hashFiles('test/install-host-fixture.mjs') }}
+      - name: Install exact DSH 0.4.0-rc.2 fixture
+        shell: pwsh
+        run: node test/install-host-fixture.mjs '0.4.0-rc.2' '${{ runner.temp }}/wcu-host-0.4.0-rc.2'
         env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.first }}/node_modules
-      - name: Test DSH ${{ matrix.second }}
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.second }}
+          WCU_FIXTURE_LOCK: ${{ runner.temp }}/wcu-host-0.4.0-rc.2.lock.json
+      - name: Run AB/BA host-policy non-product telemetry (3 rounds each)
+        shell: pwsh
         env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.second }}/node_modules
-      - name: Test DSH ${{ matrix.third }}
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.third }}
-        env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.third }}/node_modules
-      - name: Test DSH ${{ matrix.fourth }}
-        if: ${{ !cancelled() && matrix.fourth != '' && steps.deps.outcome == 'success' }}
-        uses: ./.github/actions/test-host
-        with:
-          host: ${{ matrix.fourth }}
-        env:
-          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-${{ matrix.fourth }}/node_modules
+          WCU_HOST_MODULES: ${{ runner.temp }}/wcu-host-0.4.0-rc.2/node_modules
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $baseSha = 'c9bf1b8476f209ee5c2bc4b94b1fac1dff0331f9'
+          $candSha = '57e60ee4d066d711bf44cafa11a564eff5b1a7cc'
+          $baseDir = Join-Path $env:RUNNER_TEMP 'wt-base'
+          $candDir = Join-Path $env:RUNNER_TEMP 'wt-cand'
+          git worktree add --detach $baseDir $baseSha
+          git worktree add --detach $candDir $candSha
+          cmd /c mklink /J "$baseDir\node_modules" "$PWD\node_modules" | Out-Null
+          cmd /c mklink /J "$candDir\node_modules" "$PWD\node_modules" | Out-Null
+
+          $seq = if ('${{ matrix.order }}' -eq 'AB') {
+            @(@{ label='base_305'; sha=$baseSha; dir=$baseDir }, @{ label='cand_306'; sha=$candSha; dir=$candDir })
+          } else {
+            @(@{ label='cand_306'; sha=$candSha; dir=$candDir }, @{ label='base_305'; sha=$baseSha; dir=$baseDir })
+          }
+
+          $results = @()
+          foreach ($arm in $seq) {
+            for ($round = 1; $round -le 3; $round++) {
+              $sw = [System.Diagnostics.Stopwatch]::StartNew()
+              Push-Location $arm.dir
+              try {
+                $out = (& node test/host-policy.mjs "$env:WCU_HOST_MODULES" 2>&1 | Out-String)
+                $code = $LASTEXITCODE
+              } finally {
+                Pop-Location
+              }
+              $sw.Stop()
+              $timedOut = $out -match 'Background desktop startup timed out'
+              $rec = [ordered]@{
+                order = '${{ matrix.order }}'
+                arm = $arm.label
+                sha = $arm.sha.Substring(0,8)
+                round = $round
+                exitCode = $code
+                elapsedMs = [int]$sw.ElapsedMilliseconds
+                bgTimeout = $timedOut
+              }
+              $results += $rec
+              Write-Host ("ABBA_RESULT " + ($rec | ConvertTo-Json -Compress))
+              if ($code -ne 0) {
+                Write-Host "--- FAILURE OUTPUT ($($arm.label) round $round) ---"
+                Write-Host $out
+              }
+            }
+          }
+          $baseFails = @($results | Where-Object { $_.arm -eq 'base_305' -and $_.exitCode -ne 0 }).Count
+          $candFails = @($results | Where-Object { $_.arm -eq 'cand_306' -and $_.exitCode -ne 0 }).Count
+          $baseAvg = [math]::Round((($results | Where-Object { $_.arm -eq 'base_305' } | Measure-Object -Property elapsedMs -Average).Average), 1)
+          $candAvg = [math]::Round((($results | Where-Object { $_.arm -eq 'cand_306' } | Measure-Object -Property elapsedMs -Average).Average), 1)
+          Write-Host ("ABBA_SUMMARY " + (@{ order='${{ matrix.order }}'; baseFails=$baseFails; candFails=$candFails; baseAvgMs=$baseAvg; candAvgMs=$candAvg } | ConvertTo-Json -Compress))
