@@ -381,10 +381,13 @@ try {
     }
     assert.deepEqual(names.sort(), ['报表 (1).csv', '报表 (2).csv']);
     // A temporary sharing violation must not expose the published file as a hard link.
-    let busy = 0, locks = 0;
+    let busy = 0, locks = 0, copies = 0;
     lane.downloadFsOps = { ...realFsOps, rename: (from, to) => {
       if (++locks === 1) throw Object.assign(new Error('scan'), { code: 'EACCES' });
       return realFsOps.rename(from, to);
+    }, copyFile: (...args) => {
+      if (++copies === 1) throw Object.assign(new Error('scan'), { code: 'EBUSY' });
+      return realFsOps.copyFile(...args);
     }, unlink: p => {
       if (++busy === 1) throw Object.assign(new Error('scan'), { code: 'EBUSY' });
       return realFsOps.unlink(p);
@@ -394,6 +397,7 @@ try {
     await lane.flushDownloadVerifications();
     lane.downloadFsOps = realFsOps;
     assert.equal(locks, 2);
+    assert.equal(copies, 2);
     assert.equal(busy, 2);
     const third = verifiedCallbacks.find(rec => rec.cdpGuid === long.guid);
     assert.equal(path.extname(third.verifiedPath), '.csv');
@@ -409,6 +413,32 @@ try {
     assert.equal(tab.downloads.find(d => d.suggestedFilename === 'test.exe')?.executableRisk, true);
     assert.equal(await readFile(previous, 'utf8'), 'old');
 
+    // A scanner can block the claim, copy, or cleanup. A new file at that path is not ours.
+    for (const operation of ['rename', 'copyFile', 'unlink']) {
+      const name = 'changed-' + operation + '.csv';
+      const changed = await stage(name, 'abc');
+      let attempts = 0, replaced;
+      lane.downloadFsOps = { ...realFsOps, [operation]: async source => {
+        attempts++;
+        replaced = source;
+        await realFsOps.rename(source, source + '.original');
+        await writeFile(source, 'xyz');
+        throw Object.assign(new Error('scan'), { code: 'EBUSY' });
+      } };
+      finish(changed);
+      await lane.flushDownloadVerifications();
+      lane.downloadFsOps = realFsOps;
+      assert.equal(attempts, 1);
+      assert.equal(await readFile(replaced, 'utf8'), 'xyz');
+      const output = path.join(dlDir, name);
+      if (operation === 'unlink') {
+        assert.equal(await readFile(output, 'utf8'), 'abc');
+        assert.equal(registeredArtifacts.length, 6);
+      } else {
+        await assert.rejects(lstat(output), { code: 'ENOENT' });
+        assert.equal(registeredArtifacts.length, 5);
+      }
+    }
     results.managedCdpDownloadVerification = 'passed';
   }
 
