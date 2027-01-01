@@ -24,6 +24,8 @@ await cp(path.join(repo, 'source-copy', 'extension'), extension, { recursive: tr
 const sw = await readFile(path.join(extension, 'sw.js'), 'utf8');
 assert.ok(sw.includes("const HOST = 'com.dsh.computer_use';"));
 await writeFile(path.join(extension, 'sw.js'), sw.replace("const HOST = 'com.dsh.computer_use';", `const HOST = '${HOST}';`));
+// Inert page for the second browser lifetime. A restarted MV3 worker can stay asleep.
+await writeFile(path.join(extension,'icon-readout.html'),'<!doctype html><title>Icon readout</title>');
 const manifestFile = path.join(extension, 'manifest.json');
 const { key, version: shipped } = JSON.parse(await readFile(manifestFile, 'utf8'));
 const id = [...createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex').slice(0, 32)].map(c => String.fromCharCode(97 + parseInt(c, 16))).join('');
@@ -218,23 +220,24 @@ try {
   const first=reportStore('closed');
   await open(false);
   const restart={};
-  let workerReady=false;
-  try{
-    await waitFor(async()=> (await tools.send('Target.getTargets')).targetInfos.some(t=>t.type==='service_worker' && t.url.startsWith('chrome-extension://'+id+'/')));
-    workerReady=true;
-  }catch{ console.log('EXTENSION observation missing after restart'); }
+  const readUrl='chrome-extension://'+id+'/icon-readout.html';
+  await tools.send('Target.createTarget',{url:readUrl});
+  const readout=await fixturePage(tools,readUrl);
+  await waitFor(()=>readout.evaluate('document.readyState==="complete" && typeof chrome.tabs?.query==="function"').catch(()=>false));
   for (const k of Object.keys(icons)){
     const page=await fixturePage(tools,base+k);
     await page.send('Page.bringToFront');
     await waitFor(()=>page.evaluate('document.readyState==="complete"').catch(()=>false));
     await quietMs(1100);
-    restart[k]=workerReady ? await currentIcon(k) : 'unavailable';
+    const info=await readout.evaluate('chrome.tabs.query({}).then(rows=>{const row=rows.find(t=>t.url==='+JSON.stringify(base+k)+');return row && {icon:row.favIconUrl||"",status:row.status}})');
+    assert.equal(info?.status,'complete');
+    restart[k]=classify(info.icon);
     await page.close();
   }
   console.log('RELOADED',JSON.stringify(restart));
   await end();
   const last=reportStore('restarted-then-closed');
-  assert.ok(workerReady,'extension not ready for second readout');
+  assert.equal(restart.valid,'own','extension readback must see the control icon');
   assert.ok(hits.get('missing.ico')>0);
   assert.ok(hits.get('own.svg')>0);
   assert.ok(last.valid.includes('own'),'valid control must persist');
