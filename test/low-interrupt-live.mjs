@@ -94,6 +94,12 @@ public static class LiveGuardFixture {
 [void][LiveGuardFixture]::SetProcessDpiAwarenessContext([IntPtr](-4))
 
 $script:bgClickCount = 0
+$script:events = @{
+  userAFirstCharAt = $null
+  userALastCharAt = $null
+  targetBEarliestActivatedAt = $null
+  targetBEarliestTextAt = $null
+}
 function New-Box([string]$Name, [string]$Title, [int]$X, [int]$Y, [switch]$WithButton) {
   $form = New-Object System.Windows.Forms.Form
   $form.Text = $Title
@@ -110,6 +116,27 @@ function New-Box([string]$Name, [string]$Title, [int]$X, [int]$Y, [switch]$WithB
     param($s, $e)
     [Console]::WriteLine((@{ event = 'mouse_up'; name = [string]$s.Tag; foreground = [LiveGuardFixture]::GetForegroundWindow().ToInt64(); at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } | ConvertTo-Json -Compress))
   })
+  if ($Name -eq 'userA') {
+    $edit.Add_TextChanged({
+      param($s, $e)
+      if ($s.Text.Length -gt 0) {
+        $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        if ($null -eq $script:events.userAFirstCharAt) { $script:events.userAFirstCharAt = $now }
+        $script:events.userALastCharAt = $now
+      }
+    })
+  } elseif ($Name -eq 'targetB') {
+    $form.Add_Activated({
+      $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      if ($null -eq $script:events.targetBEarliestActivatedAt) { $script:events.targetBEarliestActivatedAt = $now }
+    })
+    $edit.Add_TextChanged({
+      param($s, $e)
+      if ($s.Text.Length -gt 0 -and $null -eq $script:events.targetBEarliestTextAt) {
+        $script:events.targetBEarliestTextAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      }
+    })
+  }
   $form.Controls.Add($edit)
   $btn = $null
   if ($WithButton) {
@@ -156,6 +183,12 @@ $timer.Add_Tick({
       $res.foreground = [LiveGuardFixture]::GetForegroundWindow().ToInt64()
     }
     'clear' { $wins[$cmd.name].edit.Text = '' }
+    'reset_events' {
+      $script:events.userAFirstCharAt = $null
+      $script:events.userALastCharAt = $null
+      $script:events.targetBEarliestActivatedAt = $null
+      $script:events.targetBEarliestTextAt = $null
+    }
     'minimize' {
       $w = $wins[$cmd.name]
       [void][LiveGuardFixture]::ShowWindow($w.form.Handle, 6)
@@ -180,6 +213,7 @@ $timer.Add_Tick({
     'read' {
       $res.foreground = [LiveGuardFixture]::GetForegroundWindow().ToInt64()
       $res.bgClicks = $script:bgClickCount
+      $res.events = $script:events
       $snap = @{}
       foreach ($k in $wins.Keys) {
         $f = $wins[$k].form
@@ -240,6 +274,86 @@ foreach ($c in $Text.ToCharArray()) {
   Start-Sleep -Milliseconds $DelayMs
 }
 [Console]::WriteLine((@{ done = $true; sent = $sent; finishedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } | ConvertTo-Json -Compress))
+`, 'utf8');
+
+const anchorWatcherScript = path.join(dir, 'anchor-watcher.ps1');
+await writeFile(anchorWatcherScript, String.raw`param([int]$ServerPid, [string]$OutFile)
+$ErrorActionPreference = 'Stop'
+# Pre-warm CIM before reporting ready so Case 1C polling has low overhead.
+[void](Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=$ServerPid" -ErrorAction SilentlyContinue)
+[Console]::WriteLine('{"watching":true}')
+$eventName = $null
+$deadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 25000
+while ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -lt $deadline) {
+  if ($null -eq $eventName) {
+    $procs = Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=$ServerPid" -ErrorAction SilentlyContinue
+    foreach ($p in $procs) {
+      if ($p.CommandLine -and $p.CommandLine -match 'windows-takeover\.ps1' -and $p.CommandLine -match '-CancelEvent\s+"?([^\s"]+)"?') {
+        $eventName = $Matches[1]
+        break
+      }
+    }
+  }
+  if ($null -ne $eventName) {
+    $ev = $null
+    try { $ev = [System.Threading.EventWaitHandle]::OpenExisting($eventName + '-ready') } catch { $ev = $null }
+    if ($null -ne $ev) {
+      try {
+        if ($ev.WaitOne(0)) {
+          # Wait past the initial pre-borrow input_state check before signaling typist tail.
+          Start-Sleep -Milliseconds 120
+          $ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+          [IO.File]::WriteAllText($OutFile, [string]$ts)
+          [Console]::WriteLine((@{ anchored = $true; anchorAt = $ts } | ConvertTo-Json -Compress))
+          exit 0
+        }
+      } finally {
+        $ev.Dispose()
+      }
+    }
+  }
+  Start-Sleep -Milliseconds 30
+}
+[Console]::WriteLine('{"anchored":false}')
+exit 1
+`, 'utf8');
+
+const anchoredTypistScript = path.join(dir, 'typist-anchored.ps1');
+await writeFile(anchoredTypistScript, String.raw`param([string]$AnchorFile, [int]$DelayMs, [int]$AfterAnchorChars, [int]$MaxChars)
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class LiveGuardAnchoredTypist {
+  [StructLayout(LayoutKind.Sequential)] struct KeyInput { public ushort vk, scan; public uint flags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] struct MouseInput { public int dx, dy; public uint data, flags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Explicit)] struct Union { [FieldOffset(0)] public MouseInput mouse; [FieldOffset(0)] public KeyInput key; }
+  [StructLayout(LayoutKind.Sequential)] struct Input { public uint type; public Union u; }
+  [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] inputs, int size);
+  public static uint Type(char c) {
+    var down = new Input(); down.type = 1; down.u.key.scan = c; down.u.key.flags = 4;
+    var up = down; up.u.key.flags = 6;
+    return SendInput(2, new Input[] { down, up }, Marshal.SizeOf(typeof(Input)));
+  }
+}
+'@
+$alphabet = 'abcdefghijklmnopqrstuvwxyz'
+$sb = New-Object System.Text.StringBuilder
+$anchorSeenAt = $null
+$remaining = -1
+[Console]::WriteLine((@{ typing = $true; startedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } | ConvertTo-Json -Compress))
+for ($i = 0; $i -lt $MaxChars; $i++) {
+  $ch = $alphabet[$i % $alphabet.Length]
+  [void][LiveGuardAnchoredTypist]::Type($ch)
+  [void]$sb.Append($ch)
+  if ($null -eq $anchorSeenAt -and [IO.File]::Exists($AnchorFile)) {
+    $anchorSeenAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $remaining = $AfterAnchorChars
+  } elseif ($remaining -gt 0) {
+    $remaining--
+    if ($remaining -eq 0) { break }
+  }
+  Start-Sleep -Milliseconds $DelayMs
+}
+[Console]::WriteLine((@{ done = $true; text = $sb.ToString(); anchorSeenAt = $anchorSeenAt; finishedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } | ConvertTo-Json -Compress))
 `, 'utf8');
 
 function wireLines(child, list) {
@@ -325,33 +439,60 @@ try {
   };
 
   // --- Case 1C (#45): Cold-start continuous typing (BEFORE takeover helper has started) ---
+  // Anchor typing stop to the real takeover-ready / pre-borrow check handshake so slow
+  // helper cold startup (e.g. pwsh.exe) never exhausts the typing burst before waitForSafeMoment runs.
   await ask('clear', { name: 'userA' });
   await ask('clear', { name: 'targetB' });
   await ask('front', { name: 'userA' });
+  await ask('reset_events');
   {
-    const text = 'cold start burst'; // 16 chars * 110ms ~ 1.76s (< 2.4s budget)
-    const tLines = [];
-    const typist = spawn(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', typistScript, '-Text', text, '-DelayMs', '110'], { windowsHide: true });
-    wireLines(typist, tLines);
-    await waitFor(tLines, m => m.typing, 20000, 'case1c cold typist');
-    await new Promise(r => setTimeout(r, 250));
-    const r = await call('type_text', { nativeWindowHandle: ready.windows.targetB.hwnd, text: 'COLD_OK', method: 'sendinput', focusMode: 'main' });
-    const callEnded = Date.now();
-    const done = await waitFor(tLines, m => m.done, 20000, 'case1c cold typist done');
-    await new Promise(r => setTimeout(r, 250));
-    const snap = await ask('read');
-    assert.equal(r.isError, false, 'cold-start burst must succeed after pause: ' + r.raw);
-    assert.ok((r.data?.waitedForUserMs ?? 0) >= 500, 'cold-start must wait for typing pause: ' + JSON.stringify(r.data));
-    assert.ok(callEnded >= done.finishedAt - 100, `cold-start must not borrow before typist finished (delta=${callEnded - done.finishedAt}ms)`);
-    assert.equal(snap.windows.userA.text, text, 'cold-start user text must stay 100% intact');
-    assert.equal(snap.windows.targetB.text, 'COLD_OK', 'cold-start DSH text lands only in TargetB');
-    summary.case1c_cold_start_defer = { waitedForUserMs: r.data?.waitedForUserMs, deltaMs: callEnded - done.finishedAt };
+    const anchorFile = path.join(dir, 'case1c-anchor.flag');
+    const wLines = [];
+    const watcher = spawn(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', anchorWatcherScript, '-ServerPid', String(client.child.pid), '-OutFile', anchorFile], { windowsHide: true });
+    wireLines(watcher, wLines);
+    try {
+      await waitFor(wLines, m => m.watching, 20000, 'case1c anchor watcher ready');
+      const tLines = [];
+      const typist = spawn(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', anchoredTypistScript, '-AnchorFile', anchorFile, '-DelayMs', '110', '-AfterAnchorChars', '8', '-MaxChars', '120'], { windowsHide: true });
+      wireLines(typist, tLines);
+      await waitFor(tLines, m => m.typing, 20000, 'case1c cold typist');
+      await new Promise(r => setTimeout(r, 250));
+      const r = await call('type_text', { nativeWindowHandle: ready.windows.targetB.hwnd, text: 'COLD_OK', method: 'sendinput', focusMode: 'main' });
+      const callEnded = Date.now();
+      const done = await waitFor(tLines, m => m.done, 25000, 'case1c cold typist done');
+      await new Promise(r => setTimeout(r, 250));
+      const snap = await ask('read');
+      assert.equal(r.isError, false, 'cold-start burst must succeed after pause: ' + r.raw);
+      assert.ok(Number(done.anchorSeenAt) > 0, 'cold-start typist must observe pre-borrow helper-ready anchor before stopping');
+      assert.ok(
+        Number(snap.events?.userAFirstCharAt) > 0 && Number(snap.events?.userALastCharAt) > Number(done.anchorSeenAt) + 500,
+        `cold-start typing must continue >500ms past pre-borrow anchor (events=${JSON.stringify(snap.events)}, anchor=${done.anchorSeenAt})`,
+      );
+      assert.ok((r.data?.waitedForUserMs ?? 0) >= 500, 'cold-start must wait for typing pause: ' + JSON.stringify(r.data));
+      assert.ok(
+        Number(snap.events?.targetBEarliestActivatedAt) > 0 && Number(snap.events.targetBEarliestActivatedAt) >= Number(snap.events.userALastCharAt),
+        `earliest foreground borrow of TargetB must not occur before user final character (events=${JSON.stringify(snap.events)})`,
+      );
+      assert.ok(callEnded >= done.finishedAt - 100, `cold-start must not borrow before typist finished (delta=${callEnded - done.finishedAt}ms)`);
+      assert.equal(snap.windows.userA.text, done.text, 'cold-start user text must stay 100% intact');
+      assert.equal(snap.windows.targetB.text, 'COLD_OK', 'cold-start DSH text lands only in TargetB');
+      summary.case1c_cold_start_defer = {
+        waitedForUserMs: r.data?.waitedForUserMs,
+        userChars: done.text.length,
+        userTailPastAnchorMs: snap.events.userALastCharAt - done.anchorSeenAt,
+        earliestBorrowMinusLastCharMs: snap.events.targetBEarliestActivatedAt - snap.events.userALastCharAt,
+        deltaMs: callEnded - done.finishedAt,
+      };
+    } finally {
+      try { watcher.kill(); } catch {}
+    }
   }
 
   // --- Case 1A (#45): Warm-helper continuous typing short burst -> defers until pause ---
   await ask('clear', { name: 'userA' });
   await ask('clear', { name: 'targetB' });
   await ask('front', { name: 'userA' });
+  await ask('reset_events');
   await new Promise(r => setTimeout(r, 850));
   {
     const text = 'hello pause'; // 11 chars * 130ms ~ 1.43s (< 2.4s budget)
@@ -367,10 +508,18 @@ try {
     const snap = await ask('read');
     assert.equal(r.isError, false, 'short burst must succeed after pause: ' + r.raw);
     assert.ok((r.data?.waitedForUserMs ?? 0) >= 500, 'must wait for typing pause: ' + JSON.stringify(r.data));
+    assert.ok(
+      Number(snap.events?.targetBEarliestActivatedAt) > 0 && Number(snap.events.targetBEarliestActivatedAt) >= Number(snap.events.userALastCharAt),
+      `warm burst earliest foreground borrow of TargetB must not occur before user final character (events=${JSON.stringify(snap.events)})`,
+    );
     assert.ok(callEnded >= done.finishedAt - 100, `must not borrow before typist finished (delta=${callEnded - done.finishedAt}ms)`);
     assert.equal(snap.windows.userA.text, text, 'user text must stay 100% intact');
     assert.equal(snap.windows.targetB.text, 'AFTER', 'DSH text lands only in TargetB after pause');
-    summary.case1a_defer_then_borrow = { waitedForUserMs: r.data?.waitedForUserMs, deltaMs: callEnded - done.finishedAt };
+    summary.case1a_defer_then_borrow = {
+      waitedForUserMs: r.data?.waitedForUserMs,
+      earliestBorrowMinusLastCharMs: snap.events.targetBEarliestActivatedAt - snap.events.userALastCharAt,
+      deltaMs: callEnded - done.finishedAt,
+    };
   }
 
   // --- Case 1B (#45): Sustained continuous typing > budget -> refuses WCU_USER_BUSY ---
