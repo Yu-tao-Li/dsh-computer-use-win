@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { copyExtensionFixture, mockUiaEntry } from '../copy-extension-fixture.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -234,6 +235,7 @@ export class McpTestClient {
 
 export async function createFakeUiaRoot({ slowMs = 0, customScript = null } = {}) {
   const root = await mkdtemp(path.join(BASE_TMPDIR, 'wcu-e2e-fakeuia-'));
+  await copyExtensionFixture(root);
   await cp(path.join(REPO_ROOT, 'mcp'), path.join(root, 'mcp'), { recursive: true, filter: IGNORE_FILE_LOG_FILTER });
   await cp(path.join(REPO_ROOT, 'package.json'), path.join(root, 'package.json'));
   await cp(path.join(REPO_ROOT, 'docs'), path.join(root, 'docs'), { recursive: true, filter: IGNORE_FILE_LOG_FILTER }).catch(() => {});
@@ -242,7 +244,7 @@ export async function createFakeUiaRoot({ slowMs = 0, customScript = null } = {}
   const spawnLogFile = path.join(root, 'spawns.log');
   const pngBase64 = createSamplePngBuffer().toString('base64');
 
-  const uiaScript = customScript ?? `param([switch]$Persistent)
+  const uiaScript = customScript ?? `${mockUiaEntry}
 [IO.File]::AppendAllText($env:WCU_FAKE_SPAWN_LOG, ("spawn:" + $PID + [char]10))
 [Console]::WriteLine((@{type='ready';protocol=1;pid=$PID}|ConvertTo-Json -Compress))
 while($null -ne ($line=[Console]::In.ReadLine())) {

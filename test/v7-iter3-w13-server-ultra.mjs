@@ -23,7 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { McpTestClient } from './mcp-test-client.mjs';
-import { copyExtensionFixture } from './copy-extension-fixture.mjs';
+import { copyExtensionFixture, mockUiaEntry } from './copy-extension-fixture.mjs';
 import { TOOL_NAMES, LITE_TOOL_NAMES } from '../mcp/catalog.mjs';
 import { buildServerInstructions } from '../mcp/settings.mjs';
 import { createArtifactBridge } from '../mcp/artifact-bridge.mjs';
@@ -124,7 +124,7 @@ async function stopClient(client) {
 
 // Note: Intentionally does NOT spell the legacy function-name tokens as PS function defs so we can
 // verify ready.capabilities fast-path skips reading scripts/windows-uia.ps1!
-const MOCK_PS1 = `param([switch]$Persistent)
+const MOCK_PS1 = `${mockUiaEntry}
 Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)

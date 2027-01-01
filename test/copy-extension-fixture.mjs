@@ -11,3 +11,12 @@ export async function copyExtensionFixture(packageRoot) {
     });
   }
 }
+
+// Mock only desktop actions. A dedicated Edge still needs the packaged
+// token check, including on runners with no UAC split token.
+export const mockUiaEntry = `param([switch]$Persistent, [switch]$EdgePipe)
+if ($EdgePipe) {
+  $entry = ([Uri]'${new URL('../scripts/windows-uia.ps1', import.meta.url).href.replaceAll("'", "''")}').LocalPath
+  & $entry -EdgePipe
+  exit $LASTEXITCODE
+}`;
