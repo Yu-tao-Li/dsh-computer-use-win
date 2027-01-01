@@ -1,25 +1,23 @@
 name: CI
-run-name: "Windows · Check the combined package under interruption and recovery"
+run-name: "Windows · Compare process lifetime and memory across three installed packages"
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   paired:
+    name: Installed ${{ matrix.order }} / 0.4.0-rc.2
     strategy:
       fail-fast: false
       matrix:
-        build: [candidate]
-        suite: [form, handoff, transfer, desktop, quiet-ps51, quiet-ps7, wizard-background, wizard-current, connector, health]
-    name: Installed ${{ matrix.build }} / ${{ matrix.suite }}
+        order: [ABC, ACB, BAC, BCA, CAB, CBA]
     runs-on: windows-latest
     timeout-minutes: 13
     env:
-      BUILD: ${{ matrix.build }}
-      SUITE: ${{ matrix.suite }}
+      ORDER: ${{ matrix.order }}
+      WINDOWS_CU_POWERSHELL: powershell.exe
       WCU_INDICATOR: '0'
       WCU_BROWSER_HEADLESS: '1'
-      WINDOWS_CU_POWERSHELL: powershell.exe
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,139 +26,46 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
-      - name: Check and install the combined package on this runner
+      - uses: actions/checkout@v4
+        with:
+          ref: '152e2dc7cc1c32abf5e4eef6307be60154c00cb1'
+          persist-credentials: false
+          path: previous-tree
+      - name: Prepare installed packages and matching host
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference=$true
           $ErrorActionPreference='Stop'
-          $archive="$env:RUNNER_TEMP/dsh-computer-use-win-0.7.4.tgz"
-          npm run check:pack
-          npm pack --ignore-scripts --silent --pack-destination "$env:RUNNER_TEMP"
-          "BASELINE=0" | Add-Content $env:GITHUB_ENV
-          Write-Host "ARCHIVE $env:BUILD SHA256=$((Get-FileHash -LiteralPath $archive).Hash) BYTES=$((Get-Item -LiteralPath $archive).Length)"
-          $out=New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/pair"
-          npm install --prefix "$out" --legacy-peer-deps --ignore-scripts --no-audit --no-fund "$archive"
-          $site="$out/node_modules/dsh-computer-use-win"
-          if ((Get-Content -LiteralPath "$site/package.json" -Raw | ConvertFrom-Json).version -cne '0.7.4') { throw 'Unexpected installed version' }
-          foreach($file in 'mcp/server.mjs','mcp/dsh-plugin.mjs','scripts/windows-uia.ps1','scripts/native/wcu-native-netfx.dll','scripts/native/wcu-takeover-netfx.dll','scripts/native/manifest.json','scripts/windows-takeover.cs','mcp/browser-pipe.mjs','mcp/turn-report.mjs','mcp/takeover.mjs','mcp/doctor.mjs','mcp/client.js','extension/popup.js','extension/library.js','extension-firefox/popup.js','extension-firefox/library.js','extension/_locales/en/messages.json','extension/_locales/zh_CN/messages.json','extension-firefox/_locales/en/messages.json','extension-firefox/_locales/zh_CN/messages.json') {
-            $hash=(Get-FileHash -LiteralPath "$site/$file").Hash
-            Write-Host "INSTALLED $file $hash"
-            if ($env:BUILD -eq 'candidate' -and $hash -ne (Get-FileHash -LiteralPath "$pwd/$file").Hash) { throw "Unmatched $file" }
-          }
-          Copy-Item -LiteralPath "$pwd/test" -Destination "$site/test" -Recurse
-          if ($env:SUITE -in 'handoff','health') {
-            node test/install-host-fixture.mjs '0.4.0-rc.2' "$env:RUNNER_TEMP/host"
-            New-Item -ItemType Junction -Path "$site/node_modules" -Target "$env:RUNNER_TEMP/host/node_modules" | Out-Null
-            "WCU_HOST_MODULES=$env:RUNNER_TEMP/host/node_modules" | Add-Content $env:GITHUB_ENV
-            $reference = "$pwd"
-            "REFERENCE_SOURCE=$reference" | Add-Content $env:GITHUB_ENV
-          }
-          "SITE=$site" | Add-Content $env:GITHUB_ENV
-          "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
-          "TMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV
-      - name: Check actual browser and desktop receipts
-        if: matrix.suite == 'form'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          $env:OBSERVE='batch'
-          foreach($mode in 'normal','revert') {
-            foreach($inputKind in 'invoke','click') {
-              $env:WCU_DATA_DIR="$env:RUNNER_TEMP/data-$inputKind-$mode"
-              $env:DSH_HOME="$env:RUNNER_TEMP/dsh-$inputKind-$mode"
-              $env:SITE_MODE=$mode
-              $env:UIA_CASE=$inputKind
-              node test/wave6/qa-choice.mjs
+          node test/install-host-fixture.mjs '0.4.0-rc.2' "$env:RUNNER_TEMP/host"
+          foreach ($b in 'A','B','C') {
+            $out=New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/version-$b"
+            $archive="$out/dsh-computer-use-win-0.7.4.tgz"
+            if ($b -eq 'A') {
+              curl.exe --proto '=https' --fail --silent --show-error --retry 2 --max-time 90 --output "$archive" 'https://registry.npmjs.org/dsh-computer-use-win/-/dsh-computer-use-win-0.7.4.tgz'
+              if ((Get-FileHash -LiteralPath $archive).Hash -ne 'c98e0505b3d807a0157faaf80bedccc57b331b8d2d5cc8d2a6e95add20eb2599') {throw 'Unexpected package'}
+            } else {
+              $folder=if ($b -eq 'B') {"$pwd/previous-tree"} else {"$pwd"}
+              Push-Location -LiteralPath $folder
+              try { npm pack --ignore-scripts --silent --pack-destination "$out" } finally { Pop-Location }
             }
-          }
-      - name: Check settled and interrupted human assistance
-        if: matrix.suite == 'handoff'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          foreach($scenario in 'superseded','ended','late_stop','late_complete','parallel','stop','complete'){
-            $env:SCENARIO=$scenario
-            node test/qa-handoff.mjs
-          }
-      - name: Verify actual Windows password fields and host settings
-        if: always() && matrix.suite == 'handoff' && env.SITE != ''
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/qa-privacy.mjs
-      - name: Check downloads, native editing, draft and authorized submissions
-        if: matrix.suite == 'transfer'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/wave6/qa-transfer.mjs
-      - name: Test recovery with a draft and a second window
-        if: matrix.suite == 'desktop'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/background-desktop.mjs
-      - name: Verify installer and exit choice behavior
-        if: always() && matrix.suite == 'desktop' && env.SITE != ''
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/v7-w5-os-dialog-relay.mjs
-          node test/v7-w5-qa-dialog-and-ime.mjs
-
-      - name: Check late choices after moving to a different window
-        if: startsWith(matrix.suite, 'wizard-')
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          $env:SURFACE=$env:SUITE.Substring(7)
-          foreach ($kind in 'direct','batch') {
-            $env:CHECK_MODE=$kind
-            foreach ($scenario in 'choice','exit') {
-              $env:WIZARD_TEXT=$scenario
-              node test/qa-wizard.mjs
+            Write-Host "ARCHIVE $b SHA256=$((Get-FileHash -LiteralPath $archive).Hash) BYTES=$((Get-Item -LiteralPath $archive).Length)"
+            npm install --prefix "$out" --legacy-peer-deps --ignore-scripts --no-audit --no-fund "$archive"
+            $site="$out/node_modules/dsh-computer-use-win"
+            if ((Get-Content -LiteralPath "$site/package.json" -Raw | ConvertFrom-Json).version -cne '0.7.4') { throw 'Unexpected installed version' }
+            foreach($file in 'mcp/server.mjs','mcp/dsh-plugin.mjs','scripts/windows-uia.ps1','scripts/native/wcu-native-netfx.dll') {
+              if ($b -ne 'A' -and (Get-FileHash -LiteralPath "$site/$file").Hash -ne (Get-FileHash -LiteralPath "$folder/$file").Hash) { throw "Unmatched $file" }
             }
+            Copy-Item -LiteralPath "$pwd/test" -Destination "$site/test" -Recurse
           }
-      - name: Require real foreground, typing, and a safe hand back
-        if: startsWith(matrix.suite, 'quiet-')
+      - name: Repeat the same workload with 20 scopes in balanced order
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          if ($env:SUITE -eq 'quiet-ps7') { $env:WINDOWS_CU_POWERSHELL='pwsh.exe' }
-          foreach($test in 'qa-real-idle','input-hold-live','low-interrupt-live') {
-            $log=node "test/$test.mjs"
-            $log | Write-Host
-            if ($LASTEXITCODE -ne 0 -or "$log" -notmatch '"passed":true' -or "$log" -match '"skipped":') { throw "Not verified: $test" }
+          $ErrorActionPreference='Stop'
+          $env:TEMP=$env:RUNNER_TEMP
+          $env:TMP=$env:RUNNER_TEMP
+          foreach($b in $env:ORDER.ToCharArray()){
+            $env:BUILD=[string]$b
+            Set-Location -LiteralPath "$env:RUNNER_TEMP/version-$b/node_modules/dsh-computer-use-win"
+            node --unhandled-rejections=strict test/qa-sessions.mjs "$env:RUNNER_TEMP/host/node_modules"
           }
-
-      - name: Verify both assembled extension interfaces with a controlled host
-        if: matrix.suite == 'connector'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          node test/install-electron.mjs
-          node test/run-connector-ui.mjs
-      - uses: actions/upload-artifact@v4
-        if: matrix.suite == 'connector'
-        with:
-          name: synthetic-status
-          if-no-files-found: error
-          path: ${{ runner.temp }}/synthetic-status/*.png
-          retention-days: 3
-      - name: Compare global status, scoped visibility, and user-facing remediation
-        if: matrix.suite == 'health'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference=$true
-          Set-Location -LiteralPath "$env:SITE"
-          node test/doctor-and-report.mjs
-          node test/v7-w5-doctor-honest-probes.mjs
-          node test/session-tool-toggle.mjs "$env:WCU_HOST_MODULES"
