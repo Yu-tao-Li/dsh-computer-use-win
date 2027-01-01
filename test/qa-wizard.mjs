@@ -104,8 +104,23 @@ try {
   assert.notEqual(invoked.handoffSuspend,true);
   const w=await visibleWindow(app.processId,'CUWin Example Setup');
   const dlg={nativeWindowHandle:w.nativeWindowHandle};
-  const tree=await call('accessibility_tree',dlg);
+  console.log('VISIBLE_DIALOG',JSON.stringify({desktop:w.desktop,handleType:typeof w.nativeWindowHandle,positive:Number(w.nativeWindowHandle)>0,unique:w.nativeWindowHandle!==owner.nativeWindowHandle}));
+  const first=performance.now();
+  let tree;
+  try { tree=await call('accessibility_tree',dlg); console.log('FRESH_READ_OK'); }
+  catch(e) {
+    console.log('FIRST_READ',Math.round(performance.now()-first),e.message.slice(0,120));
+    if (!/No top-level window matched/.test(e.message)) throw e;
+    await delay(1200);
+    const dlg2=await visibleWindow(app.processId,'CUWin Example Setup');
+    assert.equal(dlg2.nativeWindowHandle,w.nativeWindowHandle);
+    assert.equal(dlg2.desktop,'background');
+    tree=await call('accessibility_tree',dlg);
+    console.log('SAME_WINDOW_AFTER_TTL',Math.round(performance.now()-first));
+  }
+  console.log('TREE_READ',JSON.stringify({kind:tree.nativeDialog?.kind,keys:Object.keys(tree)}));
   const no=await findItem(dlg,'No');
+  if(!no?.id) console.log('NO_ITEM',JSON.stringify({kinds:tree.tree?.slice?.(0,3)?.map?.(w=>w.role)}));
   assert.ok(no?.id);
   assert.equal(await notes(),'started;open;');
   assert.equal((await liveFixtures()).length,1);
