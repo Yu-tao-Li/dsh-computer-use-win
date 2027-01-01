@@ -251,7 +251,7 @@ foreach ($k in $wins.Keys) {
 `, 'utf8');
 
 const typistScript = path.join(dir, 'typist.ps1');
-await writeFile(typistScript, String.raw`param([string]$Text, [int]$DelayMs)
+await writeFile(typistScript, String.raw`param([string]$Text = '', [int]$DelayMs = 110, [string]$AnchorFile = '', [int]$AfterAnchorChars = 0, [int]$MaxChars = 120)
 Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
 public static class LiveGuardTypist {
@@ -267,13 +267,34 @@ public static class LiveGuardTypist {
   }
 }
 '@
-[Console]::WriteLine('{"typing":true}')
+[Console]::WriteLine((@{ typing = $true; startedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } | ConvertTo-Json -Compress))
 $sent = 0
-foreach ($c in $Text.ToCharArray()) {
-  $sent += [LiveGuardTypist]::Type($c)
-  Start-Sleep -Milliseconds $DelayMs
+if ([string]::IsNullOrEmpty($AnchorFile)) {
+  foreach ($c in $Text.ToCharArray()) {
+    $sent += [LiveGuardTypist]::Type($c)
+    Start-Sleep -Milliseconds $DelayMs
+  }
+  [Console]::WriteLine((@{ done = $true; sent = $sent; text = $Text; finishedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } | ConvertTo-Json -Compress))
+} else {
+  $alphabet = 'abcdefghijklmnopqrstuvwxyz'
+  $sb = New-Object System.Text.StringBuilder
+  $anchorSeenAt = $null
+  $remaining = -1
+  for ($i = 0; $i -lt $MaxChars; $i++) {
+    $ch = $alphabet[$i % $alphabet.Length]
+    $sent += [LiveGuardTypist]::Type($ch)
+    [void]$sb.Append($ch)
+    if ($null -eq $anchorSeenAt -and [IO.File]::Exists($AnchorFile)) {
+      $anchorSeenAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      $remaining = $AfterAnchorChars
+    } elseif ($remaining -gt 0) {
+      $remaining--
+      if ($remaining -eq 0) { break }
+    }
+    Start-Sleep -Milliseconds $DelayMs
+  }
+  [Console]::WriteLine((@{ done = $true; sent = $sent; text = $sb.ToString(); anchorSeenAt = $anchorSeenAt; finishedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } | ConvertTo-Json -Compress))
 }
-[Console]::WriteLine((@{ done = $true; sent = $sent; finishedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } | ConvertTo-Json -Compress))
 `, 'utf8');
 
 const anchorWatcherScript = path.join(dir, 'anchor-watcher.ps1');
@@ -300,8 +321,6 @@ while ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -lt $deadline) {
     if ($null -ne $ev) {
       try {
         if ($ev.WaitOne(0)) {
-          # Wait past the initial pre-borrow input_state check before signaling typist tail.
-          Start-Sleep -Milliseconds 120
           $ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
           [IO.File]::WriteAllText($OutFile, [string]$ts)
           [Console]::WriteLine((@{ anchored = $true; anchorAt = $ts } | ConvertTo-Json -Compress))
@@ -316,44 +335,6 @@ while ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -lt $deadline) {
 }
 [Console]::WriteLine('{"anchored":false}')
 exit 1
-`, 'utf8');
-
-const anchoredTypistScript = path.join(dir, 'typist-anchored.ps1');
-await writeFile(anchoredTypistScript, String.raw`param([string]$AnchorFile, [int]$DelayMs, [int]$AfterAnchorChars, [int]$MaxChars)
-Add-Type -TypeDefinition @'
-using System; using System.Runtime.InteropServices;
-public static class LiveGuardAnchoredTypist {
-  [StructLayout(LayoutKind.Sequential)] struct KeyInput { public ushort vk, scan; public uint flags, time; public IntPtr extra; }
-  [StructLayout(LayoutKind.Sequential)] struct MouseInput { public int dx, dy; public uint data, flags, time; public IntPtr extra; }
-  [StructLayout(LayoutKind.Explicit)] struct Union { [FieldOffset(0)] public MouseInput mouse; [FieldOffset(0)] public KeyInput key; }
-  [StructLayout(LayoutKind.Sequential)] struct Input { public uint type; public Union u; }
-  [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] inputs, int size);
-  public static uint Type(char c) {
-    var down = new Input(); down.type = 1; down.u.key.scan = c; down.u.key.flags = 4;
-    var up = down; up.u.key.flags = 6;
-    return SendInput(2, new Input[] { down, up }, Marshal.SizeOf(typeof(Input)));
-  }
-}
-'@
-$alphabet = 'abcdefghijklmnopqrstuvwxyz'
-$sb = New-Object System.Text.StringBuilder
-$anchorSeenAt = $null
-$remaining = -1
-[Console]::WriteLine((@{ typing = $true; startedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } | ConvertTo-Json -Compress))
-for ($i = 0; $i -lt $MaxChars; $i++) {
-  $ch = $alphabet[$i % $alphabet.Length]
-  [void][LiveGuardAnchoredTypist]::Type($ch)
-  [void]$sb.Append($ch)
-  if ($null -eq $anchorSeenAt -and [IO.File]::Exists($AnchorFile)) {
-    $anchorSeenAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $remaining = $AfterAnchorChars
-  } elseif ($remaining -gt 0) {
-    $remaining--
-    if ($remaining -eq 0) { break }
-  }
-  Start-Sleep -Milliseconds $DelayMs
-}
-[Console]::WriteLine((@{ done = $true; text = $sb.ToString(); anchorSeenAt = $anchorSeenAt; finishedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } | ConvertTo-Json -Compress))
 `, 'utf8');
 
 function wireLines(child, list) {
@@ -450,10 +431,11 @@ try {
     const wLines = [];
     const watcher = spawn(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', anchorWatcherScript, '-ServerPid', String(client.child.pid), '-OutFile', anchorFile], { windowsHide: true });
     wireLines(watcher, wLines);
+    let typist;
     try {
       await waitFor(wLines, m => m.watching, 20000, 'case1c anchor watcher ready');
       const tLines = [];
-      const typist = spawn(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', anchoredTypistScript, '-AnchorFile', anchorFile, '-DelayMs', '110', '-AfterAnchorChars', '8', '-MaxChars', '120'], { windowsHide: true });
+      typist = spawn(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', typistScript, '-AnchorFile', anchorFile, '-DelayMs', '110', '-AfterAnchorChars', '8', '-MaxChars', '120'], { windowsHide: true });
       wireLines(typist, tLines);
       await waitFor(tLines, m => m.typing, 20000, 'case1c cold typist');
       await new Promise(r => setTimeout(r, 250));
@@ -484,6 +466,7 @@ try {
         deltaMs: callEnded - done.finishedAt,
       };
     } finally {
+      try { typist?.kill(); } catch {}
       try { watcher.kill(); } catch {}
     }
   }
@@ -499,27 +482,31 @@ try {
     const tLines = [];
     const typist = spawn(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', typistScript, '-Text', text, '-DelayMs', '130'], { windowsHide: true });
     wireLines(typist, tLines);
-    await waitFor(tLines, m => m.typing, 20000, 'case1a typist');
-    await new Promise(r => setTimeout(r, 350));
-    const r = await call('type_text', { nativeWindowHandle: ready.windows.targetB.hwnd, text: 'AFTER', method: 'sendinput', focusMode: 'main' });
-    const callEnded = Date.now();
-    const done = await waitFor(tLines, m => m.done, 20000, 'case1a typist done');
-    await new Promise(r => setTimeout(r, 250));
-    const snap = await ask('read');
-    assert.equal(r.isError, false, 'short burst must succeed after pause: ' + r.raw);
-    assert.ok((r.data?.waitedForUserMs ?? 0) >= 500, 'must wait for typing pause: ' + JSON.stringify(r.data));
-    assert.ok(
-      Number(snap.events?.targetBEarliestActivatedAt) > 0 && Number(snap.events.targetBEarliestActivatedAt) >= Number(snap.events.userALastCharAt),
-      `warm burst earliest foreground borrow of TargetB must not occur before user final character (events=${JSON.stringify(snap.events)})`,
-    );
-    assert.ok(callEnded >= done.finishedAt - 100, `must not borrow before typist finished (delta=${callEnded - done.finishedAt}ms)`);
-    assert.equal(snap.windows.userA.text, text, 'user text must stay 100% intact');
-    assert.equal(snap.windows.targetB.text, 'AFTER', 'DSH text lands only in TargetB after pause');
-    summary.case1a_defer_then_borrow = {
-      waitedForUserMs: r.data?.waitedForUserMs,
-      earliestBorrowMinusLastCharMs: snap.events.targetBEarliestActivatedAt - snap.events.userALastCharAt,
-      deltaMs: callEnded - done.finishedAt,
-    };
+    try {
+      await waitFor(tLines, m => m.typing, 20000, 'case1a typist');
+      await new Promise(r => setTimeout(r, 350));
+      const r = await call('type_text', { nativeWindowHandle: ready.windows.targetB.hwnd, text: 'AFTER', method: 'sendinput', focusMode: 'main' });
+      const callEnded = Date.now();
+      const done = await waitFor(tLines, m => m.done, 20000, 'case1a typist done');
+      await new Promise(r => setTimeout(r, 250));
+      const snap = await ask('read');
+      assert.equal(r.isError, false, 'short burst must succeed after pause: ' + r.raw);
+      assert.ok((r.data?.waitedForUserMs ?? 0) >= 500, 'must wait for typing pause: ' + JSON.stringify(r.data));
+      assert.ok(
+        Number(snap.events?.targetBEarliestActivatedAt) > 0 && Number(snap.events.targetBEarliestActivatedAt) >= Number(snap.events.userALastCharAt),
+        `warm burst earliest foreground borrow of TargetB must not occur before user final character (events=${JSON.stringify(snap.events)})`,
+      );
+      assert.ok(callEnded >= done.finishedAt - 100, `must not borrow before typist finished (delta=${callEnded - done.finishedAt}ms)`);
+      assert.equal(snap.windows.userA.text, text, 'user text must stay 100% intact');
+      assert.equal(snap.windows.targetB.text, 'AFTER', 'DSH text lands only in TargetB after pause');
+      summary.case1a_defer_then_borrow = {
+        waitedForUserMs: r.data?.waitedForUserMs,
+        earliestBorrowMinusLastCharMs: snap.events.targetBEarliestActivatedAt - snap.events.userALastCharAt,
+        deltaMs: callEnded - done.finishedAt,
+      };
+    } finally {
+      try { typist.kill(); } catch {}
+    }
   }
 
   // --- Case 1B (#45): Sustained continuous typing > budget -> refuses WCU_USER_BUSY ---
@@ -532,17 +519,21 @@ try {
     const tLines = [];
     const typist = spawn(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', typistScript, '-Text', text, '-DelayMs', '120'], { windowsHide: true });
     wireLines(typist, tLines);
-    await waitFor(tLines, m => m.typing, 20000, 'case1b typist');
-    await new Promise(r => setTimeout(r, 400));
-    const r = await call('type_text', { nativeWindowHandle: ready.windows.targetB.hwnd, text: 'MUST_NOT_WRITE', method: 'sendinput', focusMode: 'main' });
-    await waitFor(tLines, m => m.done, 30000, 'case1b typist done');
-    await new Promise(r => setTimeout(r, 250));
-    const snap = await ask('read');
-    assert.equal(r.isError, true, 'sustained typing must refuse');
-    assert.match(r.raw, /WCU_USER_BUSY/, 'must report WCU_USER_BUSY: ' + r.raw);
-    assert.equal(snap.windows.targetB.text, '', '0 chars written when WCU_USER_BUSY refused');
-    assert.equal(snap.windows.userA.text, text, 'user text 100% intact during sustained typing');
-    summary.case1b_sustained_typing_refused = { elapsedMs: r.elapsedMs };
+    try {
+      await waitFor(tLines, m => m.typing, 20000, 'case1b typist');
+      await new Promise(r => setTimeout(r, 400));
+      const r = await call('type_text', { nativeWindowHandle: ready.windows.targetB.hwnd, text: 'MUST_NOT_WRITE', method: 'sendinput', focusMode: 'main' });
+      await waitFor(tLines, m => m.done, 30000, 'case1b typist done');
+      await new Promise(r => setTimeout(r, 250));
+      const snap = await ask('read');
+      assert.equal(r.isError, true, 'sustained typing must refuse');
+      assert.match(r.raw, /WCU_USER_BUSY/, 'must report WCU_USER_BUSY: ' + r.raw);
+      assert.equal(snap.windows.targetB.text, '', '0 chars written when WCU_USER_BUSY refused');
+      assert.equal(snap.windows.userA.text, text, 'user text 100% intact during sustained typing');
+      summary.case1b_sustained_typing_refused = { elapsedMs: r.elapsedMs };
+    } finally {
+      try { typist.kill(); } catch {}
+    }
   }
 
   // --- Case 2 (#45): IME composing > budget -> refuses WCU_USER_COMPOSING ---
@@ -675,48 +666,52 @@ try {
     const tLines = [];
     const typist = spawn(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', typistScript, '-Text', text, '-DelayMs', '125'], { windowsHide: true });
     wireLines(typist, tLines);
-    await waitFor(tLines, m => m.typing, 20000, 'case6 typist');
-    await new Promise(r => setTimeout(r, 350));
-    let snapStart = await ask('read');
-    for (let tries = 0; tries < 10 && snapStart.windows.userA.text.length < 1; tries++) {
-      await new Promise(r => setTimeout(r, 80));
-      snapStart = await ask('read');
+    try {
+      await waitFor(tLines, m => m.typing, 20000, 'case6 typist');
+      await new Promise(r => setTimeout(r, 350));
+      let snapStart = await ask('read');
+      for (let tries = 0; tries < 10 && snapStart.windows.userA.text.length < 1; tries++) {
+        await new Promise(r => setTimeout(r, 80));
+        snapStart = await ask('read');
+      }
+      const userCharsBeforeBg = snapStart.windows.userA.text.length;
+      assert.ok(userCharsBeforeBg >= 1 && userCharsBeforeBg < text.length, `typist must be mid-sentence before background UIA starts (chars=${userCharsBeforeBg}/${text.length})`);
+      const foundBtn = await call('find', { nativeWindowHandle: ready.windows.targetG.hwnd, query: 'Bg Action', ocrFallback: false });
+      const btnId = foundBtn.data?.results?.[0]?.id;
+      assert.ok(btnId, 'found Bg Action button');
+      const inv = await call('invoke', { nativeWindowHandle: ready.windows.targetG.hwnd, elementId: btnId });
+      assert.equal(inv.isError, false, 'background invoke must succeed during typing: ' + inv.raw);
+      assert.equal(inv.data?.method, 'BM_CLICK');
+      const foundEdit = await call('find', { nativeWindowHandle: ready.windows.targetG.hwnd, query: 'WCU Live TargetBg Edit', ocrFallback: false });
+      const editId = foundEdit.data?.results?.[0]?.id;
+      assert.ok(editId, 'found TargetBg Edit');
+      const sv = await call('set_value', { nativeWindowHandle: ready.windows.targetG.hwnd, elementId: editId, value: 'bg ok' });
+      assert.equal(sv.isError, false, 'background set_value must succeed during typing: ' + sv.raw);
+      const bgDoneAt = Date.now();
+      const snapMid = await ask('read');
+      const userCharsAfterBg = snapMid.windows.userA.text.length;
+      const done = await waitFor(tLines, m => m.done, 30000, 'case6 typist done');
+      await new Promise(r => setTimeout(r, 250));
+      const snap = await ask('read');
+      assert.ok(userCharsAfterBg >= userCharsBeforeBg && userCharsAfterBg < text.length, `background UIA must overlap active typing instead of waiting for completion (before=${userCharsBeforeBg}, after=${userCharsAfterBg}/${text.length})`);
+      assert.ok(bgDoneAt < done.finishedAt, `background UIA must complete before typist finishes (delta=${done.finishedAt - bgDoneAt}ms)`);
+      assert.equal(snapMid.bgClicks, 1, 'background BM_CLICK executed while typing was still in progress');
+      assert.equal(snapMid.windows.targetG.text, 'bg ok', 'background set_value applied while typing was still in progress');
+      assert.equal(snap.bgClicks, 1, 'background BM_CLICK executed');
+      assert.equal(snap.windows.targetG.text, 'bg ok', 'background set_value applied');
+      assert.equal(snap.windows.userA.text, text, 'user typing 100% intact during background UIA');
+      summary.case6_bg_uia_uninterrupted = {
+        invokeMs: inv.elapsedMs,
+        setValueMs: sv.elapsedMs,
+        method: inv.data?.method,
+        userCharsBeforeBg,
+        userCharsAfterBg,
+        totalUserChars: text.length,
+        overlapBeforeTypistDoneMs: done.finishedAt - bgDoneAt,
+      };
+    } finally {
+      try { typist.kill(); } catch {}
     }
-    const userCharsBeforeBg = snapStart.windows.userA.text.length;
-    assert.ok(userCharsBeforeBg >= 1 && userCharsBeforeBg < text.length, `typist must be mid-sentence before background UIA starts (chars=${userCharsBeforeBg}/${text.length})`);
-    const foundBtn = await call('find', { nativeWindowHandle: ready.windows.targetG.hwnd, query: 'Bg Action', ocrFallback: false });
-    const btnId = foundBtn.data?.results?.[0]?.id;
-    assert.ok(btnId, 'found Bg Action button');
-    const inv = await call('invoke', { nativeWindowHandle: ready.windows.targetG.hwnd, elementId: btnId });
-    assert.equal(inv.isError, false, 'background invoke must succeed during typing: ' + inv.raw);
-    assert.equal(inv.data?.method, 'BM_CLICK');
-    const foundEdit = await call('find', { nativeWindowHandle: ready.windows.targetG.hwnd, query: 'WCU Live TargetBg Edit', ocrFallback: false });
-    const editId = foundEdit.data?.results?.[0]?.id;
-    assert.ok(editId, 'found TargetBg Edit');
-    const sv = await call('set_value', { nativeWindowHandle: ready.windows.targetG.hwnd, elementId: editId, value: 'bg ok' });
-    assert.equal(sv.isError, false, 'background set_value must succeed during typing: ' + sv.raw);
-    const bgDoneAt = Date.now();
-    const snapMid = await ask('read');
-    const userCharsAfterBg = snapMid.windows.userA.text.length;
-    const done = await waitFor(tLines, m => m.done, 30000, 'case6 typist done');
-    await new Promise(r => setTimeout(r, 250));
-    const snap = await ask('read');
-    assert.ok(userCharsAfterBg >= userCharsBeforeBg && userCharsAfterBg < text.length, `background UIA must overlap active typing instead of waiting for completion (before=${userCharsBeforeBg}, after=${userCharsAfterBg}/${text.length})`);
-    assert.ok(bgDoneAt < done.finishedAt, `background UIA must complete before typist finishes (delta=${done.finishedAt - bgDoneAt}ms)`);
-    assert.equal(snapMid.bgClicks, 1, 'background BM_CLICK executed while typing was still in progress');
-    assert.equal(snapMid.windows.targetG.text, 'bg ok', 'background set_value applied while typing was still in progress');
-    assert.equal(snap.bgClicks, 1, 'background BM_CLICK executed');
-    assert.equal(snap.windows.targetG.text, 'bg ok', 'background set_value applied');
-    assert.equal(snap.windows.userA.text, text, 'user typing 100% intact during background UIA');
-    summary.case6_bg_uia_uninterrupted = {
-      invokeMs: inv.elapsedMs,
-      setValueMs: sv.elapsedMs,
-      method: inv.data?.method,
-      userCharsBeforeBg,
-      userCharsAfterBg,
-      totalUserChars: text.length,
-      overlapBeforeTypistDoneMs: done.finishedAt - bgDoneAt,
-    };
   }
 
   console.log(JSON.stringify({ passed: true, powershell, ...summary }));
