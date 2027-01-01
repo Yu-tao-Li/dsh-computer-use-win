@@ -124,7 +124,7 @@ if(core){
   process.env.TEMP=shared;process.env.TMP=shared;
   const fallback=new TakeoverControl({powershell,testMode:true,config:{indicatorEnabled:false,cursorIndicatorEnabled:false}});fallback.disabledForTest=false;
   try{
-    const status=await fallback.command('status');
+    const before=performance.now();const status=await fallback.command('status');console.log('IN_MEMORY_FALLBACK_MS',Math.round(performance.now()-before));
     assert.equal(status.ok,true,'The helper starts without a usable cache');
     assert.deepEqual((await readdir(shared)).filter(name=>name.startsWith('wcu-')),[],'Nothing is cached in a shared TEMP');
   }finally{await fallback.close();process.env.TEMP=root;process.env.TMP=root;}
