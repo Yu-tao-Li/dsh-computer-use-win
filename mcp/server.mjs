@@ -11915,7 +11915,9 @@ async function waitForSafeMoment(request, args = {}) {
   const takeoverExpected = Boolean(takeover && !takeover.helperDisabled);
   let stateErrors = 0;
   let tkErrors = 0;
+  let diagIter = 0;
   for (;;) {
+    diagIter++;
     if (request?.cancelled) throw new Error(request.stoppedByUser ? STOPPED : 'COMPUTER_USE_CANCELLED');
     assertPrivacyCurtainClear('input_state');
     let state;
@@ -11929,6 +11931,9 @@ async function waitForSafeMoment(request, args = {}) {
         continue;
       }
       throw new Error('WCU_USER_STATE_UNAVAILABLE: Could not read desktop input state in Low disruption mode, so DSH did not borrow the foreground.');
+    }
+    if (diagIter === 1 && process.env.WCU_DIAG_ANCHOR_FILE) {
+      try { writeFileSync(process.env.WCU_DIAG_ANCHOR_FILE, String(Date.now()), 'utf8'); } catch {}
     }
     const fullscreen = state?.fullscreen === true && !(Number.isFinite(target) && target === state.foreground);
     const held = state?.held === true;
@@ -11967,6 +11972,9 @@ async function waitForSafeMoment(request, args = {}) {
       && tkState.helperUptimeMs !== null && tkState.helperUptimeMs < COLD_START_OBSERVE_MS
       && Number.isFinite(rawLastInputAge) && rawLastInputAge >= 0 && rawLastInputAge < COLD_START_OBSERVE_MS
       && waited < COLD_START_OBSERVE_MS;
+    if (process.env.WCU_DIAG_TRACE === '1' && (diagIter <= 3 || (!held && !fullscreen && !composing && !recentKey && !coldStartObserve))) {
+      process.stderr.write('WCU_DIAG ' + JSON.stringify({ ev: 'poll', iter: diagIter, ts: Date.now(), waited, lastInputAgeMs: state?.lastInputAgeMs ?? null, tkState, held, fullscreen, composing, recentKey, coldStartObserve }) + '\n');
+    }
     if (!held && !fullscreen && !composing && !recentKey && !coldStartObserve) {
       if (Number.isFinite(target) && target > 0) {
         if (state?.targetAlive === false) {
@@ -11975,6 +11983,9 @@ async function waitForSafeMoment(request, args = {}) {
         if (state?.targetMinimized === true && args._wcuAction !== 'activate_window') {
           throw new Error(`WCU_TARGET_MINIMIZED: Target window (HWND ${target}) is minimized. In Low disruption mode, DSH kept it minimized and sent no input. Call activate_window only if foreground input is truly needed, then re-read the window before acting.`);
         }
+      }
+      if (process.env.WCU_DIAG_TRACE === '1') {
+        process.stderr.write('WCU_DIAG ' + JSON.stringify({ ev: 'wait_done', ts: Date.now(), waited }) + '\n');
       }
       return waited;
     }
@@ -12156,7 +12167,9 @@ async function runBackendOnce(action, args, timeoutMs, request, quiet, desk = 'c
       } else {
         if (takeover && !takeover.helperDisabled && !takeover.hasLiveHelper?.()) {
           if (typeof takeover.ensureStartedForComposing === 'function') {
+            if (process.env.WCU_DIAG_TRACE === '1') process.stderr.write('WCU_DIAG ' + JSON.stringify({ ev: 'ensure_start', ts: Date.now() }) + '\n');
             try { await takeover.ensureStartedForComposing(); } catch {}
+            if (process.env.WCU_DIAG_TRACE === '1') process.stderr.write('WCU_DIAG ' + JSON.stringify({ ev: 'ensure_end', ts: Date.now() }) + '\n');
           } else if (changesDesktop && !acquired) {
             await takeover.begin({ quiet }); acquired = true;
           }
