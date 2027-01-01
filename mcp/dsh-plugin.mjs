@@ -2610,6 +2610,23 @@ export function createHandoffExecuteMiddleware({
       resumePayload: payload,
     };
   };
+  const interruptedResult = () => ({
+    isError: true,
+    ok: false,
+    code: 'WCU_HANDOFF_INTERRUPTED',
+    content: [{ type: 'text', text: 'Error: WCU_HANDOFF_INTERRUPTED: The manual step was not confirmed. Do not repeat the action or continue dependent steps.' }],
+    error: { message: 'WCU_HANDOFF_INTERRUPTED', code: 'WCU_HANDOFF_INTERRUPTED' },
+  });
+  const waitForHandoff = async (record, signal) => {
+    const resolution = await handoffStore.awaitResolution(record.handoffId, signal);
+    if (resolution?.stopped) return stoppedResult();
+    // Replaced requests and ended turns also settle waiters, without a human response.
+    if (resolution?.ok !== true) return interruptedResult();
+    const latest = handoffStore.getSnapshot();
+    if (latest.lastResolved?.handoffId === record.handoffId && latest.lastResolved.resolvedOp === 'stop') return stoppedResult();
+    if (latest.epoch !== record.epoch || signal?.aborted) return interruptedResult();
+    return resumeResult(resolution.handoff ?? record);
+  };
   const verifyRequiredResult = (record) => {
     const payload = {
       ok: false,
@@ -2707,10 +2724,7 @@ export function createHandoffExecuteMiddleware({
       (snap.state === 'paused_by_user' || snap.state === 'awaiting_human') &&
       matchesSession
     ) {
-      const resolution = await handoffStore.awaitResolution(current.handoffId, exec.signal);
-      if (resolution?.stopped) return stoppedResult();
-      // Keep state in resuming_verify until a same-session read-only observation succeeds.
-      return resumeResult(resolution?.handoff ?? current);
+      return waitForHandoff(current, exec.signal);
     }
 
     if (current && snap.state === 'resuming_verify' && matchesSession) {
@@ -2787,20 +2801,23 @@ export function createHandoffExecuteMiddleware({
     }
 
     const latestSnap = handoffStore.getSnapshot();
-    let record = latestSnap?.current && suspendPayload.handoffId && latestSnap.current.handoffId === suspendPayload.handoffId
-      ? latestSnap.current
-      : null;
-    if (!record) {
-      record = handoffStore.requestHandoff({
-        ...suspendPayload,
-        sessionId: sessionId || suspendPayload.sessionId || undefined,
-        turn: turn ?? suspendPayload.turn,
-      });
+    // Another call can open and even finish a handoff while next() is in flight.
+    // A late result must never replace the current card or reopen a stopped one.
+    if (exec.signal?.aborted) return interruptedResult();
+    const active = latestSnap.current;
+    if (active) {
+      if (latestSnap.state !== 'awaiting_human' || active.handoffId !== suspendPayload.handoffId
+          || (active.sessionId ?? '') !== sessionId || (active.turn != null && active.turn !== turn)) return interruptedResult();
+      return waitForHandoff(active, exec.signal);
     }
-    const resolution = await handoffStore.awaitResolution(record.handoffId, exec.signal);
-    if (resolution?.stopped) return stoppedResult();
-    // Keep state in resuming_verify until a same-session read-only observation succeeds.
-    return resumeResult(resolution?.handoff ?? record);
+    if (latestSnap.epoch !== snap.epoch ||
+        (suspendPayload.handoffId && suspendPayload.handoffId === latestSnap.lastResolved?.handoffId)) return interruptedResult();
+    const record = handoffStore.requestHandoff({
+      ...suspendPayload,
+      sessionId: sessionId || suspendPayload.sessionId || undefined,
+      turn: turn ?? suspendPayload.turn,
+    });
+    return waitForHandoff(record, exec.signal);
   };
 }
 
