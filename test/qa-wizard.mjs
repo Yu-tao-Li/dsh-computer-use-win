@@ -10,7 +10,9 @@ import { backgroundDesktopArgs, startBackgroundDesktop } from '../mcp/background
 
 const repo = path.resolve(import.meta.dirname, '..');
 const ps = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
-const root = await mkdtemp(path.join(os.tmpdir(), 'wcu-background-desktop-'));
+// Test a locally built sample app in the disposable runner's workspace.
+assert.equal(process.env.RUNNER_OS,'Windows');
+const root = await mkdtemp(path.join(process.env.GITHUB_WORKSPACE, 'wizard-sample-'));
 const executable = path.join(root, 'fixture.exe');
 const expected = 'Local workspace file 中文';
 await writeFile(path.join(root, 'project.txt'), expected, 'utf8');
