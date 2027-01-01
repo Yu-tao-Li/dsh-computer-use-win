@@ -12,8 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         shell: [powershell.exe, pwsh.exe]
-        site: [revert]
-        mode: [batch, parents]
+        site: [normal, revert]
+        mode: [batch, single]
     env:
       WINDOWS_CU_POWERSHELL: ${{ matrix.shell }}
       SITE_MODE: ${{ matrix.site }}
@@ -33,7 +33,6 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference=$true
-          if ($env:OBSERVE -eq 'parents') { node test/qa-read-choice.mjs }
           foreach ($item in @('invoke','click')) {
             $env:UIA_CASE=$item
             $env:WCU_DATA_DIR="$env:RUNNER_TEMP/choice-$item"
@@ -41,3 +40,11 @@ jobs:
             node test/wave6/qa-select-commit.mjs
             if ($LASTEXITCODE) { throw "Failed observed readback $item" }
           }
+      - name: Check desktop UIA state and subsequent writes
+        if: always() && matrix.site == 'normal' && matrix.mode == 'batch'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          node test/batch-actions.mjs
+          node test/v7-iter5-w04-desktop-ps1.mjs
+          if ($LASTEXITCODE) { throw "Desktop contracts failed" }

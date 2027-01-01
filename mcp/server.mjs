@@ -24262,6 +24262,7 @@ async function backendText(action, args, timeoutMs, request, desk) {
     } catch { }
   }
 
+  const pendingSelection = result.stateAfter?.comboBoxExpanded === true;
   if (inputActions.has(action)) {
     // Keys and text without a window target, before DSH has worked in any
     // window this turn, reach whatever window is in front (issue #82).
@@ -24273,6 +24274,9 @@ async function backendText(action, args, timeoutMs, request, desk) {
         + " The modalButtons list may be incomplete. If the intended button is missing, use find in the current dialog before acting. Do not repeat close_window or choose a substitute.";
     } else if (guessed) {
       result.verificationNote = "No window target was given and DSH had not worked in a window this turn, so this went to the window in front (deliveredTo). If another window was meant, pass its nativeWindowHandle and check that window.";
+    } else if (pendingSelection) {
+      result.verification = 'unconfirmed';
+      result.verificationNote = 'The combo box is still open. Do not repeat the selection. After it closes and focus moves, check the collapsed control and its value before continuing.';
     } else if (result.verification === "observed") {
       result.verificationNote = result.note ?? "The focused edit contained the expected text after input.";
     } else if (result.verification === "sent") {
@@ -24559,6 +24563,7 @@ async function backendText(action, args, timeoutMs, request, desk) {
     backend: desktopBackend,
     action,
     verification: result.verification,
+    ...(pendingSelection ? { pending: true, reason: 'combo_box_open' } : {}),
     changed: effect.changed,
     noVisibleEffect: effectiveNoVisible ? true : undefined,
     ...(loopAfter?.recovery ? { recovery: loopAfter.recovery } : {}),

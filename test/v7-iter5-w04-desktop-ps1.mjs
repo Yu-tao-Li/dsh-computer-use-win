@@ -883,6 +883,30 @@ Add-ActionMicroProbe -Baseline @{ hwnd = [int64]2000; procId = [uint32]200; titl
 Assert-True ($cleanRes.Contains('microProbeClean') -and $cleanRes['microProbeClean'] -eq $true) 'Unchanged clean action emits microProbeClean=true'
 Assert-True (-not $cleanRes.Contains('desktopBusy')) 'Normal cursor omits desktopBusy'
 
+# An expanded combo box may roll back its highlighted item on blur. Ordinary lists stay unchanged.
+$option = New-Object I5Fix.Automation.AutomationElement
+$option.Current.ControlType = [I5Fix.Automation.ControlType]::ListItem
+$option.CachedProps[[I5Fix.Automation.SelectionItemPattern]::IsSelectedProperty] = $true
+$container = New-Object I5Fix.Automation.AutomationElement
+$container.AddChild($option)
+$expand = New-Object I5Fix.Automation.ExpandCollapsePattern
+$container.Patterns['ExpandCollapse'] = $expand
+$baseline = @{ hwnd = [int64]2000; procId = [uint32]200; title = 'Doc'; windowClass = 'TestWin'; popups = @(); wasVisible = $true; elementMeta = @{controlType = 'ListItem'} }
+foreach ($row in @(
+  @('ComboBox','Expanded','click','',$true),
+  @('ComboBox','PartiallyExpanded','invoke','',$true),
+  @('ComboBox','Collapsed','invoke','',$false),
+  @('ComboBox','Expanded','invoke','scroll_into_view',$false),
+  @('List','Expanded','click','',$false)
+)) {
+  $container.Current.ControlType = [I5Fix.Automation.ControlType]::($row[0])
+  $expand.Current.ExpandCollapseState = $row[1]
+  $receipt = [ordered]@{ ok = $true; action = $row[2]; elementAction = $row[3] }
+  Add-ActionMicroProbe -Baseline $baseline -Result $receipt -Hwnd 2000 -Element $option
+  Assert-True $receipt.stateAfter.isSelected 'Selection is still observable'
+  Assert-Eq ([bool]$receipt.stateAfter.comboBoxExpanded) $row[4] "Open combo detection: $row"
+}
+
 $dirtyRes = [ordered]@{ ok = $true; action = 'click' }
 [WindowsComputerUseNative]::BusyCursor = $true
 Add-ActionMicroProbe -Baseline @{ hwnd = [int64]2000; procId = [uint32]200; title = 'OldTitle'; windowClass = 'TestWin'; popups = @(); wasVisible = $true; isDialogOrModal = $false } -Result $dirtyRes -Hwnd 2000

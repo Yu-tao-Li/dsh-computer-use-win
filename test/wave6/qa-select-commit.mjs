@@ -54,8 +54,20 @@ try {
   }else{
     const result=await call(step.action,step.arguments);
     console.log('DETAIL',run,JSON.stringify(result).slice(0,1300));
+    assert.equal(result.verification,'unconfirmed');
+    assert.match(result.verificationNote,/do not repeat/i);
+    assert.equal(result.v7.outcome,'pending');
+    assert.equal(result.v7.recovery.retryable,false);
+  }
+  if (r) {
+    assert.equal(r.stopReason,'unconfirmed');
+    assert.equal(r.steps.length,1);
+    assert.equal(r.steps[0].v7.reason,'combo_box_open');
+    assert.equal(r.steps[0].v7.dispatch,'sent');
+    assert.deepEqual(r.batchContinuation.doNotReplayIndices,[1]);
   }
   await delay(300);
+  assert(!readings.some(s=>s.includes(':next:')));
   console.log('NEXT',run,JSON.stringify(readings.filter(r=>r.includes(':next:'))));
   if(!readings.some(s=>s.includes(':change:1:'))) throw Error('No change event');
   const open=readings.at(-1)?.endsWith(':1');
@@ -69,9 +81,19 @@ try {
  const deadline=performance.now()+5000;
  const suffix=rollback?':0:0':':1:0';
  while(performance.now()<deadline && (!readings.some(s=>s.includes(rollback?':restored:0:0':':blur:1:0')) || !readings.at(-1)?.endsWith(suffix))) await delay(40);
+ const gate={action:'expect',target:{name:'Practice topic',controlType:'ComboBox',exact:true},arguments:{state:'collapsed',value:'Second entry',read:true}};
+ const next={action:'invoke',target:{name:'Next field',controlType:'Button',exact:true},arguments:{action:'default',fallbackClick:false}};
+ const outcome=await client.call('windows_computer_use_batch',{...target,steps:[gate,next],finalObservation:'none'});
+ const after=JSON.parse(outcome.content[0].text);
+ console.log('GATE',run,after.stopReason,after.completed,JSON.stringify(after.steps).slice(0,510));
+ assert.equal(after.stopReason,rollback?'expectation':'completed');
+ if(!rollback) for(let i=0;i<20&&!readings.some(s=>s.includes(':next:'));i++)await delay(50);
  const receipt=await find('Practice topic');
  console.log('FINAL',run,process.env.SITE_MODE,readings.at(-1),receipt?.value,receipt?.expandCollapseState);
- assert(readings.some(s=>s.includes(':change:1:')));
+ assert.equal(readings.filter(s=>s.includes(':change:1:')).length,1);
+ const nextEvents=readings.filter(s=>s.includes(':next:'));
+ console.log('WRITE',run,process.env.SITE_MODE,nextEvents);
+ assert.equal(nextEvents.length,rollback?0:1);if(!rollback)assert(nextEvents[0].endsWith(':next:1:0'));
  assert(readings.some(s=>s.includes(':blur:1:0')));
  if(rollback)assert(readings.some(s=>s.includes(':restored:0:0')));
  assert(readings.at(-1)?.endsWith(suffix));assert.equal(receipt.value,rollback?'First entry':'Second entry');assert.equal(receipt.expandCollapseState,'Collapsed');
