@@ -6,6 +6,10 @@ permissions:
   contents: read
 jobs:
   connector:
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [popup, sidebar, render, pack]
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -16,5 +20,18 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-fund --no-audit
-      - run: node test/install-electron.mjs
-      - run: node test/run-connector-ui.mjs
+      - if: matrix.scope == 'popup'
+        run: node test/extension-v020-ui.mjs
+      - if: matrix.scope == 'sidebar'
+        run: node test/v7-iter5-w03-extension.mjs
+      - if: matrix.scope == 'pack'
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          npm run check:firefox-extension
+          node test/browser-firefox-extension.mjs --offline
+          npm run check:pack
+      - if: matrix.scope == 'render'
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          node test/install-electron.mjs
+          node test/run-connector-ui.mjs

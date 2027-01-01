@@ -1086,6 +1086,16 @@ function parseSimpleHtmlDocument(html) {
     assert.equal(liveReconBtn.hidden, true);
     assert.equal(diagButton.hidden, true);
   }
+  swUiState.userCanceledLock = true;
+  await ctrl.refresh();
+  assert.equal(liveState.textContent, 'Locked');
+  assert.equal(liveReconBtn.hidden, true);
+  swUiState.userCanceledLock = false;
+  swUiState.recording = { origin: 'https://portal.example.com' };
+  await ctrl.refresh();
+  assert.equal(liveState.textContent, 'Demo recording (REC)');
+  assert.equal(liveReconBtn.hidden, true);
+  swUiState.recording = null;
   swUiState.hostDiag = { stage: 'connect', reason: 'waiting_for_dsh' };
   await ctrl.refresh();
   assert.equal(liveReconBtn.hidden, false);

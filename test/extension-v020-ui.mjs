@@ -414,9 +414,9 @@ const [libraryHtml, libraryJs, libraryCss, popupHtml, popupJs, zhRaw, enRaw] = a
   assert.equal(popupDoc.getElementById('handoff-curtain').hidden, false);
   assert.equal(popupDoc.getElementById('borrow-banner').hidden, false);
   const accessDeniedHint = popupDoc.getElementById('hint').textContent;
-  assert.equal(accessDeniedHint, '本地连接被拒绝。请用同一普通用户账号重新打开浏览器和客户端。');
+  assert.equal(accessDeniedHint, '本地连接被拒绝。请确认浏览器和客户端使用同一普通用户账号。若已一致，请检查系统是否限制了本地连接。');
   assert.doesNotMatch(accessDeniedHint, /DACL|管理员|Win32|EACCES|错误码|\(\d+\)/i);
-  assert.equal(en.popup_diag_access_denied.message, 'Local connection denied. Restart the browser and client under the same standard user account.');
+  assert.equal(en.popup_diag_access_denied.message, 'Local connection denied. Check that the browser and client use the same standard user account. If they do, check whether system policy blocks local connections.');
   assert.doesNotMatch(en.popup_diag_access_denied.message, /DACL|Administrator|elevation|Win32|EACCES|\(\d+\)/i);
 
   // CRITICAL: click #open-companion and assert chrome.sidePanel.open ran SYNCHRONOUSLY before any microtask!
@@ -527,6 +527,9 @@ const [libraryHtml, libraryJs, libraryCss, popupHtml, popupJs, zhRaw, enRaw] = a
     assert.equal(state.textContent, uiLang === 'zh-CN' ? '连接被拒绝' : 'Connection denied');
     assert.equal(siteDoc.getElementById('hint').textContent, dict.popup_diag_access_denied.message);
     assert.equal(reconnect.hidden, true);
+    siteCtx.show({ ...blocked, recording: { origin: 'https://portal.example.com' } });
+    assert.equal(state.textContent, dict.popup_recording.message);
+    assert.equal(siteDoc.getElementById('stop-record').hidden, false);
     siteCtx.show({ ...blocked, hostDiag: { stage: 'config', reason: 'secret_unreadable', errorCode: 'EACCES' } });
     assert.equal(siteDoc.getElementById('hint').textContent, dict.popup_diag_config_error.message);
     siteCtx.show({ ...blocked, hostDiag: { stage: 'connect', reason: 'waiting_for_dsh' } });

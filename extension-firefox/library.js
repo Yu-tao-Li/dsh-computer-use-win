@@ -989,7 +989,7 @@ const DIAG_CATALOG = {
       severity: 'danger', badge: '连接被拒绝',
       title: '本地连接被拒绝',
       detail: '本地连接被拒绝。浏览器与客户端可能不在同一普通用户账号或权限下运行。',
-      advice: '本地连接被拒绝。请用同一普通用户账号重新打开浏览器和客户端。',
+      advice: '本地连接被拒绝。请确认浏览器和客户端使用同一普通用户账号。若已一致，请检查系统是否限制了本地连接。',
     },
     host_forbidden: {
       severity: 'danger', badge: '连接配置不匹配',
@@ -1057,7 +1057,7 @@ const DIAG_CATALOG = {
       severity: 'danger', badge: 'Connection denied',
       title: 'Local connection denied',
       detail: 'Local connection denied. The browser and client may be running under different user accounts or permission levels.',
-      advice: 'Local connection denied. Restart the browser and client under the same standard user account.',
+      advice: 'Local connection denied. Check that the browser and client use the same standard user account. If they do, check whether system policy blocks local connections.',
     },
     host_forbidden: {
       severity: 'danger', badge: 'Config mismatch',
