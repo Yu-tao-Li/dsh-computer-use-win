@@ -1,44 +1,26 @@
 name: CI
-run-name: "Windows · Check connector status and recovery controls"
+run-name: "Windows · Check connector pages in both languages"
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  verify:
+  connector:
     runs-on: windows-latest
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        scope: [before-popup, before-sidebar, after, pack]
-    env:
-      SCOPE: ${{ matrix.scope }}
-      WCU_INDICATOR: '0'
-      WCU_BROWSER_HEADLESS: '1'
-      WINDOWS_CU_POWERSHELL: powershell.exe
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: npm ci --no-fund --no-audit
-      - name: Verify connector status
+      - run: node test/install-electron.mjs
+      - name: Verify state changes in rendered popup and sidebar pages
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference=$true
           $ErrorActionPreference='Stop'
-          if ($env:SCOPE -eq 'pack') {
-            npm run check:firefox-extension
-            node test/browser-firefox-extension.mjs --offline
-            npm run check:pack
-          } elseif ($env:SCOPE -eq 'after') {
-            node test/extension-v020-ui.mjs
-            node test/v7-iter5-w03-extension.mjs
-          } else {
-            git checkout e6024553cb24a2f2ff687bf1fb38257f52a16eae -- extension/popup.js extension/library.js
-            node test/check-denial-control.mjs $env:SCOPE
-          }
+          & "$pwd/node_modules/electron/dist/electron.exe" test/check-connector-ui.cjs
+          if ($LASTEXITCODE -ne 0) { throw "Page verification failed" }
