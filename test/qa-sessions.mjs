@@ -53,6 +53,7 @@ assert.equal(process.env.RUNNER_OS,'Windows');
 const off=process.env.BUILD==='disabled';
 const now=Date.now();
 const scopes=[];
+const ordered=[];
 const seen=new Set();
 const healthName='mcp__wincu__windows_computer_use_health';
 let retired=0;
@@ -62,7 +63,8 @@ $roots=@(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${process.pid}
 $ids=@($roots | ForEach-Object { $_.ProcessId })
 $kids=@($roots | ForEach-Object {Get-CimInstance Win32_Process -Filter "ParentProcessId = $($_.ProcessId)"})
 $mem=@($roots | ForEach-Object {Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue})
-@{ids=$ids;count=$ids.Count; children=$kids.Count;assistants=@($kids | Where-Object {$_.CommandLine -like '*windows-takeover.ps1*'}).Count; desktop=@($kids | Where-Object {$_.CommandLine -like '*windows-uia.ps1*'}).Count; privateMiB=[math]::Round(($mem | Measure-Object PrivateMemorySize64 -Sum).Sum/1MB,2); workingMiB=[math]::Round(($mem | Measure-Object WorkingSet64 -Sum).Sum/1MB,2)} | ConvertTo-Json -Compress`;
+$childMem=@($kids | ForEach-Object {Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue})
+@{ids=$ids;helperPrivateMiB=[math]::Round(($childMem | Measure-Object PrivateMemorySize64 -Sum).Sum/1MB,2);count=$ids.Count; children=$kids.Count;assistants=@($kids | Where-Object {$_.CommandLine -like '*windows-takeover.ps1*'}).Count; desktop=@($kids | Where-Object {$_.CommandLine -like '*windows-uia.ps1*'}).Count; privateMiB=[math]::Round(($mem | Measure-Object PrivateMemorySize64 -Sum).Sum/1MB,2); workingMiB=[math]::Round(($mem | Measure-Object WorkingSet64 -Sum).Sum/1MB,2)} | ConvertTo-Json -Compress`;
   return JSON.parse(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],{encoding:'utf8',windowsHide:true,timeout:30000}));
 };
 function measure(event) {
@@ -99,7 +101,6 @@ const until=async test=>{const deadline=Date.now()+30000;while(!await test()){if
    assert.ok(resp&&!resp.isError,'registered health must succeed');
    return Math.round(performance.now()-at);
  };
- const ordered=[];
  if(!off){
    let i=0;
    for(const scope of scopes){
@@ -125,4 +126,6 @@ const until=async test=>{const deadline=Date.now()+30000;while(!await test()){if
 }
 for(let i=0;i<8&&info().count;i++)await pause(300);
 assert.equal(measure('closed').count,0,'MCP process must leave after disposal');
+assert.equal(ordered.length,off?0:20);
+assert.equal(retired,20);
 console.log('DONE',JSON.stringify({sessions:20,health:ordered.length,activeSeconds:Math.round((Date.now()-now)/1000)}));
