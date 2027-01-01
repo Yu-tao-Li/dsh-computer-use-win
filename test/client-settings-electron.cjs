@@ -4188,6 +4188,7 @@ app.whenReady().then(async()=>{
       await setDoctorReportAndRefresh(idleReport);
       await until("document.querySelector('[data-wincu-settings] .wcu-doctor-summary')?.textContent.includes("+JSON.stringify(expected)+")");
       assert.equal(await evaluate("!!document.querySelector('[data-wincu-settings] [data-wincu-doctor-fix=restart_bridge]')"),false);
+      assert.equal(await evaluate("document.querySelector('[data-wincu-settings] [data-wincu-check-bar]')?.dataset.state"),'idle');
     }
 
     const accessDenied=await runDoc({

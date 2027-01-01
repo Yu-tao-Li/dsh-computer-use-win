@@ -2242,7 +2242,7 @@ export function createHostDoctorProbes({
         browserOnly: !desired.computerUseEnabled && desired.browserEnabled,
         lazyTools: desired.toolPreset === 'lazy',
         controlDirWritable,
-        desktopTarget: desired.desktopTarget,
+        desktopTarget: desired.computerUseEnabled === false ? 'disabled' : desired.desktopTarget,
         inWsl: Boolean(inWsl),
         hibernated,
         ...(stateInfo?.privilege ? { privilege: stateInfo.privilege } : {}),
@@ -2255,7 +2255,7 @@ export function createHostDoctorProbes({
         ...(stateLastError ? { lastError: stateLastError } : {}),
       };
 
-      if (desired.desktopTarget === 'hyperv') {
+      if (baseFacts.desktopTarget === 'hyperv') {
         const vmBackendId = desired.vmBackend || 'hyperv';
         const vmTarget = vmTargetOf(desired);
         let vmProbe = null;
@@ -2323,12 +2323,11 @@ export function createHostDoctorProbes({
       const configFile = path.join(path.dirname(secretFile), 'host-config.json');
       const diskSecretOk = checkSecretFileReadable(secretFile);
       const diskConfigOk = checkConfigFileReadable(configFile);
-      const secretReadable = extDiag?.secretReadable === false
-        ? false
-        : (diskSecretOk === false ? false : true);
-      const configReadable = extDiag?.configReadable === false
-        ? false
-        : (diskConfigOk === false ? false : true);
+      // An unconfigured host may not have files yet. After a connection attempt,
+      // missing files need repair just as much as unreadable ones do.
+      const waitingForPipe = !connected && extDiag?.hostStatus?.state === 'waiting' && extDiag.hostStatus.stage === 'connect';
+      const secretReadable = extDiag?.secretReadable !== false && (diskSecretOk ?? !waitingForPipe);
+      const configReadable = extDiag?.configReadable !== false && (diskConfigOk ?? !waitingForPipe);
       const aclRuleHint = sanitizeAclRuleHint(
         extDiag?.aclRuleHint ?? extDiag?.listener?.aclRuleHint,
         { includeRawSid: false },
@@ -8506,10 +8505,11 @@ export async function apply(ctx, config) {
                   const report = await runDoctorNow();
                   const layerSummary = report.layers.map(l => `${l.label || l.id}: ${l.status}`).join(' · ');
                   // Chat switches and global registration answer different questions.
-                  const chat = sessionId ? statusFor(resolveSessionState({
-                    sessionId, session, agent, excludeOpenSlashCommands: true,
-                    excludeCommandId: commandId ?? findOpenWincuCommandId(session, rawInput),
-                  })) : '';
+                  const chat = report.layers[0]?.code === 'NO_CONTROL_TOOLS' ? report.layers[0].summary
+                    : sessionId ? statusFor(resolveSessionState({
+                      sessionId, session, agent, excludeOpenSlashCommands: true,
+                      excludeCommandId: commandId ?? findOpenWincuCommandId(session, rawInput),
+                    })) : '';
                   const headline = isZh
                     ? `全局自检：${report.overall.toUpperCase()}（${layerSummary}）`
                     : `Global Doctor: ${report.overall.toUpperCase()} (${layerSummary})`;

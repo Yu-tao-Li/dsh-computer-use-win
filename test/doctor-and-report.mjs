@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   DOCTOR_ROUTE,
+  buildQuickTroubleshootSummary,
   runFourLayerDoctor,
   createDoctorHttpHandler,
 } from '../mcp/doctor.mjs';
@@ -128,11 +129,19 @@ try {
   assert.equal(diagReport.layers[1].facts.win32Error, 5);
   assert.equal(diagReport.layers[1].fix, null);
   assert.doesNotMatch(diagReport.layers[1].detail, /修复|repair/i);
+  const denied = { overall: 'error', layers: [diagReport.layers[1]] };
+  const brief = buildQuickTroubleshootSummary(denied, { locale: 'zh' });
+  assert.match(brief, /同一个普通 Windows 用户/);
+  assert.doesNotMatch(brief, /全部通道正常/);
+  const unknown = { overall: 'error', layers: [{ ...diagReport.layers[1], code: 'UNKNOWN' }] };
+  assert.doesNotMatch(buildQuickTroubleshootSummary(unknown, { locale: 'en' }), /All layers healthy/i);
   for (const field of ['configReadable', 'secretReadable']) {
     const unreadable = await runFourLayerDoctor({
       extensionPipe: { enabled: true, [field]: false, hostStatus: { reason: 'access_denied', win32Error: 5 } },
     }, { locale: 'en' });
-    assert.equal(unreadable.layers[1].code, 'PIPE_ACCESS_DENIED');
+    const key = field === 'secretReadable';
+    assert.equal(unreadable.layers[1].code, key ? 'PIPE_SECRET_UNREADABLE' : 'NATIVE_HOST_CONFIG_ERROR');
+    assert.equal(unreadable.layers[1].askDshPromptKey, key ? 'doctorAskDshPipeSecret' : 'doctorAskDshPipe');
     assert.equal(unreadable.layers[1].fix?.action, 'repair_native_host');
     assert.match(unreadable.layers[1].detail, /repair/i);
   }
