@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -26,6 +26,8 @@ using System.IO;
 using System.Windows.Forms;
 static class Fixture {
   [STAThread] public static void Main() {
+    Environment.CurrentDirectory = AppDomain.CurrentDomain.BaseDirectory;
+    File.WriteAllText("pid.txt",System.Diagnostics.Process.GetCurrentProcess().Id.ToString());
     var window = new Form { Text="CUWin Local Setup Example", Width=550, Height=260 };
     var review = new Button { Text="Inspect options", Left=20, Top=60, Width=190 };
     window.Controls.Add(review);
@@ -50,7 +52,14 @@ execFileSync(ps, ['-NoProfile', '-NonInteractive', '-Command', build], {
   windowsHide: true, env: {...process.env, WCU_SOURCE:sourcePath, WCU_BINARY:executable},
 });
 
-const client=new McpTestClient(process.execPath,['mcp/server.mjs'],{env:{...process.env,WCU_DSH_HOST:'1',WCU_DATA_DIR:path.join(root,'data'),DSH_HOME:path.join(root,'dsh'),WCU_INDICATOR:'0',WCU_BROWSER_LANE:'off',WCU_WORK_MODE:'quiet'}});
+// Test only a user-opened sample window. Keep launch approvals completely separate.
+const desktop=startBackgroundDesktop();
+await desktop.ready;
+const stateFile=path.join(root,'desktop.json');
+await writeFile(stateFile,JSON.stringify({name:desktop.name}));
+const sample=spawn(ps,[...backgroundDesktopArgs(desktop.name),'-Executable',executable,'-EntryPath',path.join(root,'project.txt')],{cwd:root,windowsHide:true,stdio:['pipe','ignore','inherit']});
+sample.stdin.on('error',()=>{});
+const client=new McpTestClient(process.execPath,['mcp/server.mjs'],{env:{...process.env,WCU_DSH_HOST:'1',WCU_BACKGROUND_FILE:stateFile,WCU_DATA_DIR:path.join(root,'data'),DSH_HOME:path.join(root,'dsh'),WCU_INDICATOR:'0',WCU_BROWSER_LANE:'off',WCU_WORK_MODE:'quiet'}});
 const call=async (name,args={})=>{
   const res=await client.call('windows_computer_use_'+name,args);
   const t=res.content[0]?.text||'';
@@ -74,11 +83,16 @@ const visibleWindow=async (pid,name)=>{
 const selectKind=process.env.WIZARD_TEXT.includes('exit')?'confirm_exit':'confirm_choice';
 try {
   await client.init();
-  const app=await call('launch_app',{desktop:'background',target:executable,workingDirectory:root});
-  console.log('SETUP_PROCESS',JSON.stringify({method:app.launchMethod,desk:app.desktop,ok:app.ok,code:app.code}));
-  assert.equal(app.desktop,'background');
-  assert.ok(app.processId);
+  let pid;
+  for(let i=0;i<60&&!pid;i++){
+    try {pid=Number(await readFile(path.join(root,'pid.txt'),'utf8'));}catch(e){if(e.code!=='ENOENT') throw e;}
+    if(!pid)await delay(100);
+  }
+  assert.ok(Number.isInteger(pid)&&pid>0);
+  const app={processId:pid};
   const owner=await visibleWindow(app.processId,'CUWin Local Setup Example');
+  console.log('SETUP_EXISTING_WINDOW',owner.desktop);
+  assert.equal(owner.desktop,'background');
   const target={nativeWindowHandle:owner.nativeWindowHandle};
   const button=await findItem(target,'Inspect options');assert.ok(button?.id);
   const invoked=await call('invoke',{...target,elementId:button.id,action:'default',fallbackClick:false});
@@ -110,6 +124,8 @@ try {
   const closed=once(client.child,'close');
   client.child.stdin.end();
   if(!await Promise.race([closed,delay(8000,null,{ref:false})]))client.close();
+  sample.stdin.end();
+  await desktop.dispose();
 }
 for(let n=0;n<40&&(await liveFixtures()).length;n++)await delay(100);
 assert.deepEqual(await liveFixtures(),[]);
