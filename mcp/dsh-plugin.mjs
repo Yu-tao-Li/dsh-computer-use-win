@@ -2807,7 +2807,7 @@ export function createHandoffExecuteMiddleware({
     const active = latestSnap.current;
     if (active) {
       if (latestSnap.state !== 'awaiting_human' || active.handoffId !== suspendPayload.handoffId
-          || active.sessionId !== sessionId || (active.turn != null && active.turn !== turn)) return interruptedResult();
+          || (active.sessionId ?? '') !== sessionId || (active.turn != null && active.turn !== turn)) return interruptedResult();
       return waitForHandoff(active, exec.signal);
     }
     if (latestSnap.epoch !== snap.epoch ||

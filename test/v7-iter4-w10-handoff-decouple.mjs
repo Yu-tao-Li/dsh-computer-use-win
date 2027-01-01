@@ -1118,6 +1118,24 @@ console.log(JSON.stringify({ hookSupported: Array.isArray(globalThis.__WCU_LOADE
       store.close();
     }
   }
+  // Only an exact in-flight match may join a prompt. An unscoped session is stored as null.
+  for (const [sessionId, turn, joins] of [[null, null, true], ['other', null, false], [null, 2, false]]) {
+    const store = createHandoffStore({ controlDir: path.join(root, 'join-' + (sessionId || turn || 'unscoped')) });
+    try {
+      const run = createHandoffExecuteMiddleware({ handoffStore: store });
+      const result = run({ name: 'mcp__wincu__windows_computer_use_click' }, async () => {
+        const record = store.requestHandoff({ sessionId, turn, reason: 'confirm_choice' });
+        return { handoffSuspend: true, handoff: { handoffId: record.handoffId } };
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(store.getSnapshot().epoch, 1);
+      const { handoffId, revision } = store.getSnapshot().current;
+      assert.equal(store.handleAction({ op: 'stop', sessionId, handoffId, revision, source: 'desktop_overlay' }).ok, true);
+      assert.equal((await result).error.message, joins ? 'COMPUTER_USE_STOPPED_IN_DSH' : 'WCU_HANDOFF_INTERRUPTED');
+    } finally {
+      store.close();
+    }
+  }
   results.handoffInterruption = { passed: true };
 
   // =========================================================================
