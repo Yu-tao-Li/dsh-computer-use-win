@@ -12,7 +12,7 @@ import {buildOutline as buildOutlineV7,budgetBrowserOutline,computeScrollMetrics
 import {bytesOf} from './observation-budget.mjs';
 import {createLoopGuard,computeOutlineHash} from './browser-loop-guard.mjs';
 import {sanitizeInvisibleText} from './invisible-text-guard.mjs';
-import {BrowserPipe} from './browser-pipe.mjs';
+import {BrowserPipe, EDGE_LAUNCH_MS, needsEdgeLauncher, launchLimitedEdge} from './browser-pipe.mjs';
 import {chromePlusLaunchArgs, isGeckoExecutable} from './browser-detection.mjs';
 export {isGeckoExecutable} from './browser-detection.mjs';
 import {profileLock} from './browser-profile-lock.mjs';
@@ -1275,6 +1275,9 @@ const SHARED_HISTORY_FILE = '.wcu-signin-shared-history.json';
 const NO_COMPAT_RELAUNCH = '--edge-skip-compat-layer-relaunch';
 export { browserEnv };
 
+const EDGE_LAUNCH_FAILURE = Object.freeze({
+  stage: 'devtools', phase: 'launch', reason: 'spawn_error', processError: 'EDGE_STANDARD_USER_REQUIRED',
+});
 const STARTUP_STAGES = new Set(['devtools', 'host']);
 const STARTUP_PHASES = new Set(['launch', 'Browser.getVersion', 'Target.setAutoAttach', 'connect', 'ready']);
 const STARTUP_REASONS = new Set(['exit', 'signal', 'spawn_error', 'pipe_closed', 'timeout', 'cdp_error']);
@@ -1390,6 +1393,9 @@ export function formatChromiumStartupFailure({
       detail = `${name} closed its DevTools pipe during startup${facts.phase ? ` (${facts.phase})` : ''}`;
     } else {
       detail = `${name} could not connect its DevTools pipe during startup`;
+    }
+    if (facts.processError === 'EDGE_STANDARD_USER_REQUIRED') {
+      detail += '. Unable to start Edge with standard user permissions. Restart DSH without running as administrator.';
     }
     const edgeEarlyExitZero = (
       platform === 'win32'
@@ -1541,7 +1547,15 @@ async function hostKeptProfile(configFile) {
   };
 
   const effectiveArgs = chromePlusLaunchArgs(executablePath, args, { cacheDir: path.join(profile, 'Cache') });
-  const child = spawn(executablePath, effectiveArgs, {
+  let supervisor;
+  if (config.checkEdge && executableKey === 'edge') {
+    try { supervisor = await launchLimitedEdge(executablePath, effectiveArgs, browserEnv()); }
+    catch {
+      writeReady(makeStartupFailureReady(EDGE_LAUNCH_FAILURE));
+      return;
+    }
+  }
+  const child = supervisor ?? spawn(executablePath, effectiveArgs, {
     stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
     env: browserEnv(),
     windowsHide: true,
@@ -2125,7 +2139,7 @@ async function hostKeptProfile(configFile) {
     writeJsonAtomic(path.join(profile, HOST_META_FILE), {
       url: pipeUrl,
       hostPid: process.pid,
-      chromePid: child.pid,
+      chromePid: child.edgePid ?? child.pid,
       pidNs: process.platform === 'win32' ? 'win32' : 'linux',
     });
   } catch { }
@@ -2134,7 +2148,7 @@ async function hostKeptProfile(configFile) {
   renameSync(pendingPort, activePortFile);
   if (!settledReady) {
     settledReady = true;
-    writeReady({ ok: true, url: pipeUrl, chromePid: child.pid, hostPid: process.pid });
+    writeReady({ ok: true, url: pipeUrl, chromePid: child.edgePid ?? child.pid, hostPid: process.pid });
     watchVacancy();
   }
 }
@@ -2179,6 +2193,25 @@ const INDICATOR_SCRIPT = globalThis.dshPageOperations.INDICATOR_SCRIPT;
 // there. In DSH the indicator stays for the whole turn while the host holds
 // the series.
 const INDICATOR_LINGER_MS = 2500;
+
+// Keep the production argument set in sync with the Edge helper's narrow allowlist.
+export function agentChromiumArgs({ profile, headless, keepProfile, inWsl, windowX }) {
+  return mergeDisableFeaturesArgs([
+    '--remote-debugging-pipe',
+    `--user-data-dir=${profile}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-search-engine-choice-screen',
+    ...(inWsl ? [] : [NO_COMPAT_RELAUNCH]),
+    '--disable-sync',
+    '--disable-extensions',
+    '--mute-audio',
+    '--window-size=1280,900',
+    ...(keepProfile ? ['--restore-last-session', '--hide-crash-restore-bubble'] : []),
+    ...(windowX ? [`--window-position=${Number(windowX)},80`] : []),
+    ...(headless ? ['--headless=new', 'about:blank'] : [AGENT_THEME, '--no-startup-window']),
+  ], ['CalculateNativeWinOcclusion']);
+}
 
 // What list_windows tells the agent about the user's own browser.
 const ATTACH_HINT = 'Listing makes no connection. Ask the user to allow remote debugging before set_value elementId "<browser id>:connect" value "connect". Only explicit requests retry; do not bypass a refusal.';
@@ -12024,24 +12057,16 @@ export class BrowserLane {
     // for the user's own browser. On a kept profile, --restore-last-session
     // keeps the session cookies of sites that sign in without "remember me";
     // with no startup window it reopens none of the last tabs (Edge 156).
-    const rawLaunchArgs = mergeDisableFeaturesArgs([
-      '--remote-debugging-pipe',
-      `--user-data-dir=${profile}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-search-engine-choice-screen',
-      ...(this.inWsl ? [] : [NO_COMPAT_RELAUNCH]),
-      '--disable-sync',
-      '--disable-extensions',
-      '--mute-audio',
-      '--window-size=1280,900',
-      ...(keepProfile ? ['--restore-last-session', '--hide-crash-restore-bubble'] : []),
-      ...(this.env.WCU_TEST_WINDOW_X ? [`--window-position=${Number(this.env.WCU_TEST_WINDOW_X)},80`] : []),
-      ...(headless ? ['--headless=new', 'about:blank'] : [AGENT_THEME, '--no-startup-window']),
-    ], ['CalculateNativeWinOcclusion']);
+    const rawLaunchArgs = agentChromiumArgs({ profile, headless, keepProfile, inWsl: this.inWsl, windowX: this.env.WCU_TEST_WINDOW_X });
     const launchArgs = this.inWsl
       ? rawLaunchArgs
       : chromePlusLaunchArgs(executable.path, rawLaunchArgs, { cacheDir: path.join(profile, 'Cache') });
+    const edgeCheck = !this.inWsl && needsEdgeLauncher(executable.key, executable.path, browserEnv(this.env));
+    const checkEdge = edgeCheck && await edgeCheck;
+    if (this._closing) {
+      if (!keepProfile) { try { rmSync(profile, { recursive: true, force: true }); } catch { } }
+      throw new Error('COMPUTER_USE_CANCELLED: Browser lane closed during startup');
+    }
     const createStartupFailureError = (startup, cause) => {
       const serverElevated = typeof this.extensionListener?.serverElevated === 'boolean' ? this.extensionListener.serverElevated : undefined;
       const formatted = formatChromiumStartupFailure({
@@ -12069,6 +12094,7 @@ export class BrowserLane {
         executableName: executable.name,
         executableKey: executable.key ?? null,
         args: launchArgs,
+        checkEdge,
         profile,
         readyFile,
         ...(sharedAllowlist
@@ -12106,7 +12132,7 @@ export class BrowserLane {
       host.unref();
       let ready = null;
       // Allow the host to finish both handshakes and report its own failure.
-      const readyMs = BROWSER_PIPE_START_MS + (sharedAllowlist || site ? KEPT_GUARD_START_MS : 0) + 5000;
+      const readyMs = (checkEdge ? EDGE_LAUNCH_MS : 0) + BROWSER_PIPE_START_MS + (sharedAllowlist || site ? KEPT_GUARD_START_MS : 0) + 5000;
       const started = Date.now();
       try {
         while (!ready) {
@@ -12162,20 +12188,34 @@ export class BrowserLane {
       joinProfile(browser);
       return this.prepareAgent(browser);
     }
-    const child = this.agentChild = spawn(executable.path, launchArgs, {
+    let supervisor;
+    if (checkEdge) {
+      this.edgeStartup ??= new AbortController();
+      try {
+        supervisor = await launchLimitedEdge(executable.path, launchArgs, browserEnv(this.env), this.edgeStartup.signal);
+        this.edgeStartup.signal.throwIfAborted();
+      } catch {
+        supervisor?.kill();
+        try { rmSync(profile, { recursive: true, force: true }); } catch { }
+        if (this._closing) throw new Error('COMPUTER_USE_CANCELLED: Browser lane closed during startup');
+        throw createStartupFailureError(EDGE_LAUNCH_FAILURE);
+      }
+    }
+    const child = this.agentChild = supervisor ?? spawn(executable.path, launchArgs, {
       stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
       env: browserEnv(this.env),
       windowsHide: true,
       detached: false,
     });
+    const browserPid = child.edgePid ?? child.pid;
     this.agentChildren.add(child);
     child.unref();
-    if (profileMeta && Number.isInteger(child.pid) && child.pid > 0) {
-      profileMeta.browserPid = child.pid;
+    if (profileMeta && Number.isInteger(browserPid) && browserPid > 0) {
+      profileMeta.browserPid = browserPid;
       try { writeJsonAtomic(path.join(profile, '.wcu-profile-meta.json'), profileMeta); } catch { }
     }
     const processEnd = Promise.withResolvers();
-    const url = `pipe://${process.pid}/${child.pid}`;
+    const url = `pipe://${process.pid}/${browserPid}`;
     const pipeCdp = new Cdp(new BrowserPipe(child));
     let browser;
     child.once('exit', (code, signal) => {
@@ -12206,9 +12246,9 @@ export class BrowserLane {
       browser.allowedSite = null;
       browser.allowlistShared = false;
       browser.siteMatchMode = null;
-      if (Number.isInteger(child.pid) && child.pid > 0) {
-        browser.launcherPid = child.pid;
-        if (!Number.isInteger(browser.pid) || browser.pid <= 0) browser.pid = child.pid;
+      if (Number.isInteger(browserPid) && browserPid > 0) {
+        browser.launcherPid = browserPid;
+        if (!Number.isInteger(browser.pid) || browser.pid <= 0) browser.pid = browserPid;
       }
       if (profileMeta && Number.isInteger(browser.pid) && browser.pid > 0 && browser.pid !== profileMeta.browserPid) {
         profileMeta.browserPid = browser.pid;
@@ -12465,6 +12505,7 @@ export class BrowserLane {
 
   close() {
     this._closing = true;
+    this.edgeStartup?.abort();
     if (this._storageCheckChild && this._storageCheckChild.exitCode === null && !this._storageCheckChild.killed) {
       try { this._storageCheckChild.kill(); } catch { }
     }

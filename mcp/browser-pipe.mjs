@@ -1,3 +1,90 @@
+import {execFile, spawn} from 'node:child_process';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const system = path.win32.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32');
+export const EDGE_LAUNCH_MS = 10000;
+
+// Only skip the native check for a known ordinary context. whoami is a
+// prefilter, never authority to launch a restricted child or add any flags.
+let checkRequired;
+export function needsEdgeLauncher(key, file, env) {
+  if (process.platform !== 'win32' || key !== 'edge' || !/\\Microsoft\\Edge\\Application\\msedge\.exe$/i.test(file)) return false;
+  return checkRequired ??= new Promise(resolve => {
+    execFile(path.join(system, 'whoami.exe'), ['/groups', '/fo', 'csv', '/nh'],
+      {env, windowsHide: true, timeout: 2000}, (error, result) => {
+        if (error) checkRequired = undefined;
+        const labels = result?.match(/"S-1-16-\d+"/g);
+        resolve(Boolean(error) || labels?.length !== 1 || !/^"S-1-16-(?:4096|8192|8448)"$/.test(labels[0]));
+      });
+  });
+}
+
+// No raw diagnostics reach MCP or logs. The helper can opt out only before
+// attempting a launch, after verifying that it does not have a full UAC token.
+export function waitForEdgeLauncher(child, signal, timeoutMs = EDGE_LAUNCH_MS) {
+  return new Promise((resolve, reject) => {
+    let pending = '';
+    const timer = setTimeout(fail, timeoutMs);
+    function finish() {
+      clearTimeout(timer);
+      child.removeListener('exit', fail);
+      child.removeListener('error', fail);
+      signal?.removeEventListener('abort', fail);
+      child.stderr?.removeListener('data', receive);
+      child.stderr?.resume();
+    }
+    function fail() {
+      finish();
+      if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
+      reject(new Error('Edge launcher unavailable'));
+    }
+    function receive(chunk) {
+      pending += chunk.toString();
+      const lines = pending.split(/\r?\n/);
+      pending = lines.pop();
+      if (pending.length > 512) return fail();
+      for (const line of lines) {
+        if (line === 'WCU_EDGE_DIRECT') {
+          finish();
+          child.stdin.destroy();
+          child.stdout.destroy();
+          return resolve(null);
+        }
+        const match = /^WCU_EDGE_PID=([1-9]\d{0,9})$/.exec(line);
+        if (match) {
+          finish();
+          child.edgePid = Number(match[1]);
+          // Only these two inherited handles carry CDP. stderr is for startup.
+          child.stdio[3] = child.stdin;
+          child.stdio[4] = child.stdout;
+          return resolve(child);
+        }
+      }
+    }
+    child.once('error', fail);
+    child.once('exit', fail);
+    // A failed spawn can return a child with no pid or streams before emitting 'error'.
+    if (!child.pid) return;
+    child.stderr.on('data', receive);
+    if (signal?.aborted || child.exitCode !== null || child.signalCode !== null) return fail();
+    signal?.addEventListener('abort', fail, { once: true });
+  });
+}
+
+export async function launchLimitedEdge(file, args, env, signal) {
+  signal?.throwIfAborted();
+  const shell = path.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = fileURLToPath(new URL('../scripts/windows-uia.ps1', import.meta.url));
+  const child = spawn(shell, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'RemoteSigned', '-File', script, '-EdgePipe'], {
+    env: {...env, WCU_EDGE_LAUNCH: JSON.stringify({file, args})}, windowsHide: true, stdio: 'pipe',
+  });
+  const ready = await waitForEdgeLauncher(child, signal);
+  if (ready && (child.exitCode !== null || child.signalCode !== null)) throw new Error('Edge launcher exited');
+  if (!ready) checkRequired = false;
+  return ready;
+}
+
 // Chromium's inherited DevTools pipe uses NUL-terminated UTF-8 JSON. No TCP
 // listener is created, so other local processes cannot discover a debug port.
 export class BrowserPipe {

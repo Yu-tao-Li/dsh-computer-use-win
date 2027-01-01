@@ -2,13 +2,16 @@
   [Parameter(Mandatory = $false)]
   [string]$Action,
   [switch]$Persistent,
-  [switch]$OcrReader
+  [switch]$OcrReader,
+  [switch]$EdgePipe
 )
 
 $ErrorActionPreference = "Stop"
 $loader = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($PSCommandPath), 'native-loader.ps1')
-[Console]::InputEncoding = [System.Text.Encoding]::UTF8
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+if (-not $EdgePipe) {
+  [Console]::InputEncoding = [System.Text.Encoding]::UTF8
+  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+}
 $script:BackendStartupWatch = [System.Diagnostics.Stopwatch]::StartNew()
 $script:BackendStage = 'start'
 function Write-BackendStage {
@@ -5108,7 +5111,232 @@ public static class WcuInputHold {
     return CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
   }
 }
+// Kept and temporary Edge share one private pipe launcher. The supervisor owns
+// the job until the browser exits. No token is obtained from another process.
+namespace Wcu {
+using System.IO;
+using System.Security.Principal;
+using System.Text;
+
+public static class EdgeLauncher {
+  [StructLayout(LayoutKind.Sequential)]
+  struct Startup {
+    public int cb;
+    public IntPtr reserved, desktop, title;
+    public int x,y,width,height,cx,cy,fill,flags;
+    public short show,reservedLength;
+    public IntPtr reserved2, stdin, stdout, stderr, attributes;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct Created { public IntPtr process, thread; public int pid, tid; }
+  [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int id);
+  [DllImport("kernel32.dll")] static extern uint GetFileType(IntPtr handle);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetHandleInformation(IntPtr h, int mask, int flags);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern bool InitializeProcThreadAttributeList(IntPtr attrs, int count, int flags, ref IntPtr bytes);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern bool UpdateProcThreadAttribute(IntPtr attrs, int flags, IntPtr key, IntPtr value, IntPtr size, IntPtr previous, IntPtr length);
+  [DllImport("kernel32.dll")] static extern void DeleteProcThreadAttributeList(IntPtr attrs);
+  [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool CreateProcessAsUserW(IntPtr token,string app,StringBuilder command,IntPtr pa,IntPtr ta,bool inherit,int flags,IntPtr env,string dir,ref Startup startup,out Created created);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle,uint ms);
+  [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h,out int code);
+  [StructLayout(LayoutKind.Sequential)]
+  struct BasicLimit {
+    public long processTime,jobTime; public uint flags; public UIntPtr minWs,maxWs;
+    public uint activeLimit; public UIntPtr affinity; public uint priority, scheduling;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct Limits {
+    public BasicLimit basic;
+    public ulong ro,wo,oo,rb,wb,ob; public UIntPtr pm,jm,pp,pj;
+  }
+  [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr unused,IntPtr name);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job,int type,ref Limits limit,int size);
+  [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr proc, uint rights, out IntPtr token);
+  [DllImport("advapi32.dll")] static extern bool CreateRestrictedToken(IntPtr current,int flags,int disable,IntPtr sids,int delete,IntPtr privileges,int restrict,IntPtr restricting,out IntPtr result);
+  [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr token,int field,IntPtr data,int size,out int needed);
+  [DllImport("advapi32.dll")] static extern bool SetTokenInformation(IntPtr token,int field,IntPtr data,int size);
+  [DllImport("kernel32.dll")] static extern uint ResumeThread(IntPtr thread);
+  [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr process, uint code);
+
+  const int TokenOwner=4, TokenDefaultDacl=6, TokenType=8, TokenSessionId=12, TokenElevationType=18,
+    TokenElevation=20, TokenHasRestrictions=21, TokenIntegrityLevel=25, TokenUIAccess=26;
+  static void Require(bool ok) {
+    if (!ok) throw new InvalidOperationException("Edge launch requirements not met.");
+  }
+  static int Read(IntPtr token, int field) {
+    // All requested fields are DWORDs except TOKEN_MANDATORY_LABEL, whose SID follows the header.
+    var data=Marshal.AllocHGlobal(128);
+    try {
+      int size;
+      Require(GetTokenInformation(token,field,data,field==TokenIntegrityLevel ? 128 : sizeof(int),out size));
+      if (field!=TokenIntegrityLevel) {
+        // TokenHasRestrictions can be returned as a BOOLEAN (one byte).
+        if (field==TokenHasRestrictions && size==1) return Marshal.ReadByte(data);
+        Require(size==sizeof(int));
+        return Marshal.ReadInt32(data);
+      }
+      var sid=new SecurityIdentifier(Marshal.ReadIntPtr(data)).Value;
+      return Int32.Parse(sid.Substring(sid.LastIndexOf('-')+1));
+    } finally { Marshal.FreeHGlobal(data); }
+  }
+  static void Set(IntPtr token, int field, byte[] value) {
+    int offset=field==TokenIntegrityLevel ? 2*IntPtr.Size : IntPtr.Size;
+    int size=offset+value.Length;
+    var data=Marshal.AllocHGlobal(size);
+    try {
+      Marshal.WriteIntPtr(data,IntPtr.Add(data,offset));
+      if (field==TokenIntegrityLevel) Marshal.WriteInt32(data,IntPtr.Size,0x20); // SE_GROUP_INTEGRITY
+      Marshal.Copy(value,0,IntPtr.Add(data,offset),value.Length);
+      Require(SetTokenInformation(token,field,data,size));
+    } finally { Marshal.FreeHGlobal(data); }
+  }
+  static void Verify(IntPtr token, WindowsIdentity parent) {
+    using (var child=new WindowsIdentity(token)) {
+      int session=Read(parent.Token,TokenSessionId);
+      Require(session>0 && Read(token,TokenSessionId)==session && parent.User.Equals(child.User) &&
+        child.User.Equals(child.Owner) && Read(token,TokenType)==1 && Read(token,TokenHasRestrictions)==1 &&
+        Read(token,TokenElevation)==0 && Read(token,TokenIntegrityLevel)==8192 && Read(token,TokenUIAccess)==0 &&
+        !child.Groups.Contains(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid,null)));
+    }
+  }
+  static void Restrict(IntPtr token, WindowsIdentity parent) {
+    var label=new SecurityIdentifier("S-1-16-8192");
+    var bytes=new byte[label.BinaryLength];
+    label.GetBinaryForm(bytes,0);
+    Set(token,TokenIntegrityLevel,bytes);
+    bytes=new byte[parent.User.BinaryLength];
+    parent.User.GetBinaryForm(bytes,0);
+    Set(token,TokenOwner,bytes);
+    // New objects must be accessible to this user without membership in Administrators.
+    var acl=new System.Security.AccessControl.RawSecurityDescriptor("D:(A;;GA;;;SY)(A;;GA;;;"+parent.User.Value+")").DiscretionaryAcl;
+    bytes=new byte[acl.BinaryLength];
+    acl.GetBinaryForm(bytes,0);
+    Set(token,TokenDefaultDacl,bytes);
+    Verify(token,parent);
+  }
+  static void CheckPath(string app) {
+    const string relative=@"Microsoft\Edge\Application\msedge.exe";
+    foreach (var folder in new[] { Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.ProgramFiles }) {
+      string root=Environment.GetFolderPath(folder);
+      if (String.IsNullOrEmpty(root) || !Path.IsPathRooted(root) || root.StartsWith(@"\\",StringComparison.Ordinal) || !String.Equals(Path.Combine(root,relative),app,StringComparison.OrdinalIgnoreCase)) continue;
+      // The Microsoft directory or one of its children may itself be a junction.
+      for (string item=app; item!=null; item=Path.GetDirectoryName(item))
+        Require((File.GetAttributes(item) & FileAttributes.ReparsePoint)==0);
+      return;
+    }
+    throw new InvalidOperationException("A system installation of Edge is required.");
+  }
+  static StringBuilder Command(string app, string[] args, IntPtr input, IntPtr output) {
+    CheckPath(app);
+    var command=new StringBuilder("\""+app+"\"");
+    int pipes=0, profiles=0;
+    foreach (string arg in args) {
+      Require(arg.IndexOfAny(new[]{'\0','\r','\n','"'})<0 && !arg.EndsWith("\\",StringComparison.Ordinal));
+      if (arg=="--remote-debugging-pipe") pipes++;
+      else if (arg.StartsWith("--user-data-dir=",StringComparison.Ordinal) && arg.Length>16) profiles++;
+      else Require(arg=="about:blank" || arg=="--no-first-run" || arg=="--no-default-browser-check" ||
+        arg=="--disable-search-engine-choice-screen" || arg=="--edge-skip-compat-layer-relaunch" ||
+        arg=="--disable-sync" || arg=="--disable-extensions" || arg=="--mute-audio" || arg=="--window-size=1280,900" ||
+        arg=="--restore-last-session" || arg=="--hide-crash-restore-bubble" || arg=="--headless=new" ||
+        arg=="--install-autogenerated-theme=65,118,230" || arg=="--no-startup-window" ||
+        arg=="--disable-features=CalculateNativeWinOcclusion" || System.Text.RegularExpressions.Regex.IsMatch(arg,@"\A--window-position=-?[0-9]+,80\z"));
+      command.Append(" \"").Append(arg).Append("\"");
+    }
+    Require(pipes==1 && profiles==1);
+    // An effectively non-elevated, restricted child can still report the parent's
+    // split-token type. Declare automation to avoid an unnecessary pipe-losing restart.
+    return command.Append(" --enable-automation --remote-debugging-io-pipes=").Append(input.ToInt64()).Append(",").Append(output.ToInt64());
+  }
+  static Created Start(IntPtr token, IntPtr job, string app, string[] args) {
+    IntPtr input=GetStdHandle(-10), output=GetStdHandle(-11);
+    Require(input!=output && GetFileType(input)==3 && GetFileType(output)==3);
+    var command=Command(app,args,input,output);
+    var si=new Startup();
+    si.cb=Marshal.SizeOf(si);
+    IntPtr size=IntPtr.Zero;
+    InitializeProcThreadAttributeList(IntPtr.Zero,2,0,ref size);
+    Require(size!=IntPtr.Zero);
+    si.attributes=Marshal.AllocHGlobal(size);
+    var list=Marshal.AllocHGlobal(3*IntPtr.Size);
+    bool initialized=false;
+    try {
+      Require(SetHandleInformation(input,1,1) && SetHandleInformation(output,1,1));
+      Marshal.WriteIntPtr(list,input);
+      Marshal.WriteIntPtr(list,IntPtr.Size,output);
+      Marshal.WriteIntPtr(list,2*IntPtr.Size,job);
+      Require(initialized=InitializeProcThreadAttributeList(si.attributes,2,0,ref size));
+      // HANDLE_LIST transfers exactly the CDP pair. JOB_LIST attaches at creation.
+      Require(UpdateProcThreadAttribute(si.attributes,0,new IntPtr(0x20002),list,new IntPtr(2*IntPtr.Size),IntPtr.Zero,IntPtr.Zero));
+      Require(UpdateProcThreadAttribute(si.attributes,0,new IntPtr(0x2000D),IntPtr.Add(list,2*IntPtr.Size),new IntPtr(IntPtr.Size),IntPtr.Zero,IntPtr.Zero));
+      const int EXTENDED_STARTUPINFO_PRESENT=0x80000, CREATE_SUSPENDED=4;
+      Created created;
+      Require(CreateProcessAsUserW(token,app,command,IntPtr.Zero,IntPtr.Zero,true,EXTENDED_STARTUPINFO_PRESENT|CREATE_SUSPENDED,
+        IntPtr.Zero,Path.GetDirectoryName(app),ref si,out created));
+      return created;
+    } finally {
+      if (initialized) DeleteProcThreadAttributeList(si.attributes);
+      Marshal.FreeHGlobal(list);
+      Marshal.FreeHGlobal(si.attributes);
+    }
+  }
+  public static int Run(string app, string[] args) {
+    using (var parent=WindowsIdentity.GetCurrent()) {
+      // Only the full side of a UAC split token needs this launch path.
+      if (Read(parent.Token,TokenElevationType)!=2) {
+        Console.Error.WriteLine("WCU_EDGE_DIRECT");
+        return 0;
+      }
+      Require(Read(parent.Token,TokenIntegrityLevel)==12288 && Read(parent.Token,TokenElevation)==1);
+      var job=CreateJobObject(IntPtr.Zero,IntPtr.Zero);
+      Require(job!=IntPtr.Zero);
+      try {
+        var limit=new Limits();
+        limit.basic.flags=0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        Require(SetInformationJobObject(job,9,ref limit,Marshal.SizeOf(limit)));
+        const int LUA_TOKEN=4, DISABLE_MAX_PRIVILEGE=1;
+        IntPtr token;
+        Require(CreateRestrictedToken(parent.Token,LUA_TOKEN|DISABLE_MAX_PRIVILEGE,0,IntPtr.Zero,0,IntPtr.Zero,0,IntPtr.Zero,out token));
+        Created child;
+        try {
+          Restrict(token,parent);
+          child=Start(token,job,app,args);
+        } finally { CloseHandle(token); }
+        try {
+          try {
+            IntPtr actual;
+            Require(OpenProcessToken(child.process,8,out actual)); // TOKEN_QUERY
+            try { Verify(actual,parent); } finally { CloseHandle(actual); }
+            Require(ResumeThread(child.thread)==1);
+          } catch {
+            TerminateProcess(child.process,1);
+            throw;
+          } finally { CloseHandle(child.thread); }
+          Console.Error.WriteLine("WCU_EDGE_PID="+child.pid);
+          Require(WaitForSingleObject(child.process,0xffffffff)==0);
+          int code;
+          Require(GetExitCodeProcess(child.process,out code));
+          return code;
+        } finally { CloseHandle(child.process); }
+      } finally { CloseHandle(job); }
+    }
+  }
+}
+}
+
 '@
+
+# A Windows PowerShell host supervises the dedicated browser when
+# DSH has a full UAC token. It never reads or writes the CDP stream.
+if ($EdgePipe) {
+  try {
+    $launch = $env:WCU_EDGE_LAUNCH | ConvertFrom-Json
+    $env:WCU_EDGE_LAUNCH = $null
+    . $loader
+    if (-not (Import-PackagedHelper -Name native -Source $script:WcuCs)) { exit 1 }
+    $code = [Wcu.EdgeLauncher]::Run([string]$launch.file, [string[]]$launch.args)
+    exit $code
+  } catch { exit 1 }
+}
 
 function Remove-TempFile {
   param([string]$Path)
