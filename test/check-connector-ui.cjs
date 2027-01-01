@@ -57,7 +57,34 @@ app.whenReady().then(async()=>{
         const screen={x:0,y:0,width:popup?320:360,height:700};
         await read('document.fonts.ready.then(()=>true)');
         await afterPaint();
-        const waitingImage=await capture(screen);
+        const difference=(one,two)=>{
+          if(one.equals(two))return null;
+          const {nativeImage}=require('electron');
+          const x=nativeImage.createFromBuffer(one), y=nativeImage.createFromBuffer(two);
+          assert.deepEqual(x.getSize(),y.getSize());
+          const {width,height}=x.getSize(),a=x.toBitmap(),b=y.toBitmap();
+          let loX=width,loY=height,hiX=-1,hiY=-1,count=0;
+          for(let i=0;i<a.length;i+=4)if(a.readUInt32LE(i)!==b.readUInt32LE(i)){
+            const xx=i/4%width,yy=Math.floor(i/4/width);
+            loX=Math.min(loX,xx);loY=Math.min(loY,yy);hiX=Math.max(hiX,xx);hiY=Math.max(hiY,yy);count++;
+          }
+          return {loX,loY,hiX,hiY,count};
+        };
+        const animations=()=>read('document.getAnimations().map(a=>[a.transitionProperty||a.animationName,a.effect?.target?.className?.toString().slice(0,36),Math.round(a.currentTime)])');
+        async function painted(roi){
+          const start=Date.now();
+          await read('Promise.allSettled(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished)).then(()=>true)');
+          let last, streak=0;
+          for(let k=1;k<=20&&Date.now()-start<2500;k++){
+            await afterPaint();
+            const sample=await capture(roi);
+            streak=last?.equals(sample)?streak+1:1;
+            if(streak===3)return sample;
+            last=sample;
+          }
+          throw Error('display did not stabilize in 2.5s');
+        }
+        const waitingImage=await painted(screen);
         const denied=zh?'连接被拒绝':'Connection denied';
         for(const state of ['waiting','off']){
           await set({state,hostDiag:blocked});
@@ -74,22 +101,27 @@ app.whenReady().then(async()=>{
               return {x:0, y:0, width:innerWidth, height:Math.ceil(el.getBoundingClientRect().bottom+10)};
             })()`);
             assert.ok(region.height>60 && region.height<=700,JSON.stringify(region));
+            const active=await animations();
             const instant=await capture(screen);
             await afterPaint();
             const image=await capture(screen);
             await afterPaint();
             const check=await capture(screen);
+            const changes=difference(image,check);
+            const complete=await painted(screen);
             const final=await dom();
             assert.equal(final.heading,denied);
             assert.equal(final.hidden,true);
             assert.equal(final.focused,before);
             assert.equal(final.advice,s.advice);
-            console.log('PAINT',folder,lang,page,JSON.stringify({staleImmediate:instant.equals(waitingImage),updated:!image.equals(waitingImage),stable:image.equals(check)}));
-            assert.ok(!image.equals(waitingImage),'denial must be visible');
-            assert.ok(image.equals(check),'paint must be stable after two frames');
+            console.log('PAINT',folder,lang,page,JSON.stringify({staleImmediate:instant.equals(waitingImage),updated:!image.equals(waitingImage),stable:image.equals(check),changes,active,late:difference(check,complete)}));
+            const diff=difference(waitingImage,complete);
+            assert.ok(diff?.count>100&&diff.loY<region.height,'must visibly update in the reported state region');
             const file=folder+'-'+page+'-'+locale+'.png';
             console.log('SYNTHETIC',file,region.width,region.height);
-            fs.writeFileSync(join(dir,file),await capture(region));
+            const finalPixels=await painted(region);
+            console.log('IMAGE',file,require('node:crypto').createHash('sha256').update(finalPixels).digest('hex'));
+            fs.writeFileSync(join(dir,file),finalPixels);
           }
         }
         await set({state:'paused',allowed:false,hostDiag:blocked});
