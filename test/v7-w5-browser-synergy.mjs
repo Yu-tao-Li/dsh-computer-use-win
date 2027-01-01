@@ -413,21 +413,32 @@ try {
     assert.equal(tab.downloads.find(d => d.suggestedFilename === 'test.exe')?.executableRisk, true);
     assert.equal(await readFile(previous, 'utf8'), 'old');
 
-    // Replacing the source while the first copy is blocked must not publish different bytes.
-    const changed = await stage('changed.csv', 'abc');
-    let attempts = 0;
-    lane.downloadFsOps = { ...realFsOps, copyFile: async source => {
-      attempts++;
-      await realFsOps.rename(source, source + '.original');
-      await writeFile(source, 'xyz');
-      throw Object.assign(new Error('scan'), { code: 'EBUSY' });
-    } };
-    finish(changed);
-    await lane.flushDownloadVerifications();
-    lane.downloadFsOps = realFsOps;
-    assert.equal(attempts, 1);
-    assert.equal(registeredArtifacts.length, 5);
-    await assert.rejects(lstat(path.join(dlDir, 'changed.csv')), { code: 'ENOENT' });
+    // A scanner can block the claim, copy, or cleanup. A new file at that path is not ours.
+    for (const operation of ['rename', 'copyFile', 'unlink']) {
+      const name = 'changed-' + operation + '.csv';
+      const changed = await stage(name, 'abc');
+      let attempts = 0, replaced;
+      lane.downloadFsOps = { ...realFsOps, [operation]: async source => {
+        attempts++;
+        replaced = source;
+        await realFsOps.rename(source, source + '.original');
+        await writeFile(source, 'xyz');
+        throw Object.assign(new Error('scan'), { code: 'EBUSY' });
+      } };
+      finish(changed);
+      await lane.flushDownloadVerifications();
+      lane.downloadFsOps = realFsOps;
+      assert.equal(attempts, 1);
+      assert.equal(await readFile(replaced, 'utf8'), 'xyz');
+      const output = path.join(dlDir, name);
+      if (operation === 'unlink') {
+        assert.equal(await readFile(output, 'utf8'), 'abc');
+        assert.equal(registeredArtifacts.length, 6);
+      } else {
+        await assert.rejects(lstat(output), { code: 'ENOENT' });
+        assert.equal(registeredArtifacts.length, 5);
+      }
+    }
     results.managedCdpDownloadVerification = 'passed';
   }
 

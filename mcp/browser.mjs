@@ -8825,11 +8825,21 @@ async function nameAgentDownload(source, name, kept, fsOps) {
   const limit = (process.platform === 'win32' ? Math.min(255, 258 - dir.length) : 255) - length(ext);
   const checked = await fsOps.lstat(source, { bigint: true });
   if (!checked.isFile() || checked.nlink > 1) throw new Error('Invalid download file');
-  const retryBusy = async operation => {
+  const retryBusy = async (operation, checkFirst = false) => {
     for (const ms of [0, 40, 100]) {
       if (ms) await sleep(ms);
-      try { return await operation(ms); }
-      catch (error) {
+      try {
+        // The file at this path can change during a scanner lock or a long copy.
+        if (ms || checkFirst) {
+          const current = await fsOps.lstat(source, { bigint: true });
+          if (!current.isFile() || current.nlink > 1 || current.dev !== checked.dev ||
+              current.ino !== checked.ino || current.size !== checked.size ||
+              (current.mtimeNs ?? current.mtimeMs) !== (checked.mtimeNs ?? checked.mtimeMs)) {
+            throw new Error('Download changed while waiting for the file');
+          }
+        }
+        return await operation(source);
+      } catch (error) {
         if (ms === 100 || !['EBUSY', 'EACCES', 'EPERM'].includes(error.code)) throw error;
       }
     }
@@ -8849,26 +8859,16 @@ async function nameAgentDownload(source, name, kept, fsOps) {
     // frame, only the winner of this rename can publish the GUID.
     if (kept && i === 0) {
       const claim = path.join(dir, randomUUID() + '.tmp');
-      await retryBusy(() => fsOps.rename(source, claim));
+      await retryBusy(file => fsOps.rename(file, claim));
       source = claim;
     }
     try {
-      await retryBusy(async waitMs => {
-        // A scanner may briefly hold the finished file. Never retry against a replacement.
-        if (waitMs) {
-          const current = await fsOps.lstat(source, { bigint: true });
-          if (!current.isFile() || current.nlink > 1 || current.dev !== checked.dev ||
-              current.ino !== checked.ino || current.size !== checked.size || current.mtimeNs !== checked.mtimeNs) {
-            throw new Error('Download changed while waiting for the file');
-          }
-        }
-        return fsOps.copyFile(source, target, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
-      });
+      await retryBusy(file => fsOps.copyFile(file, target, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE), kept || i > 0);
     } catch (error) {
       if (error.code === 'EEXIST') continue;
       throw error;
     }
-    await retryBusy(() => fsOps.unlink(source)).catch(() => {});
+    await retryBusy(file => fsOps.unlink(file), true).catch(() => {});
     return target;
   }
   throw new Error('Download filenames exhausted');

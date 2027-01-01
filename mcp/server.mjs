@@ -5759,10 +5759,11 @@ export function applyExpectEffectToV7(v7, verdict) {
   };
   if (pendingDownloadReceipt(v7)) {
     // The click may already have reached the server. Switching input methods can submit it twice.
+    v7.recovery.suggestedAction = 'read_only_recheck';
     delete v7.recovery.nextUntriedStrategy;
     delete v7.recovery.escalationLadder;
     if (v7.reason === 'transition_mismatch') {
-      v7.recovery.recoveryHint = 'The requested download is not confirmed. Check this tab’s downloads or the export status read-only. Do not repeat the action automatically.';
+      v7.recovery.recoveryHint = 'The requested download is not confirmed. Check downloads on this tab or read the export status. Do not repeat the action automatically.';
     }
   }
   return v7;

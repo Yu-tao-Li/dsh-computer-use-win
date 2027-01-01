@@ -1659,7 +1659,7 @@ if (runPart('6')) {
     const previous=process.env.BUILD==='baseline';
     if(previous) assert.match(recovery.nextUntriedStrategy.strategy,/invoke|keyboard/);
     else{
-      assert.match(recovery.suggestedAction,/^read_only/);
+      assert.equal(recovery.suggestedAction, 'read_only_recheck');
       assert.match(recovery.recoveryHint,/Do not repeat the action/);
       assert.equal(recovery.nextUntriedStrategy,undefined);
       assert.equal(recovery.escalationLadder,undefined);

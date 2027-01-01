@@ -1665,7 +1665,7 @@ if (runPart('6')) {
       } else {
         const recovery = payload.v7.recovery;
         assert.equal(recovery.retryable, false);
-        assert.match(recovery.suggestedAction, /^read_only/);
+        assert.equal(recovery.suggestedAction, 'read_only_recheck');
         assert.match(recovery.recoveryHint, /do not (?:repeat|retry).*automatically/i);
         assert.equal(recovery.nextUntriedStrategy, undefined);
         assert.equal(recovery.escalationLadder, undefined);
