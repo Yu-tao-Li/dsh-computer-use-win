@@ -24,8 +24,6 @@ await cp(path.join(repo, 'source-copy', 'extension'), extension, { recursive: tr
 const sw = await readFile(path.join(extension, 'sw.js'), 'utf8');
 assert.ok(sw.includes("const HOST = 'com.dsh.computer_use';"));
 await writeFile(path.join(extension, 'sw.js'), sw.replace("const HOST = 'com.dsh.computer_use';", `const HOST = '${HOST}';`));
-// Inert page for the second browser lifetime. A restarted MV3 worker can stay asleep.
-await writeFile(path.join(extension,'icon-readout.html'),'<!doctype html><title>Icon readout</title>');
 const manifestFile = path.join(extension, 'manifest.json');
 const { key, version: shipped } = JSON.parse(await readFile(manifestFile, 'utf8'));
 const id = [...createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex').slice(0, 32)].map(c => String.fromCharCode(97 + parseInt(c, 16))).join('');
@@ -103,7 +101,13 @@ async function devtools() {
     try { return (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)).result.value; }
     finally { await send('Target.detachFromTarget', { sessionId }).catch(() => { }); }
   };
-  return { send, worker, close: () => socket.close() };
+  async function activeIcon(pageUrl){
+    const rows=await (await fetch('http://127.0.0.1:'+port+'/json/list',{signal:AbortSignal.timeout(4000)})).json();
+    const descriptor=rows.find(t=>t.type==='page'&&t.url===pageUrl);
+    assert.ok(descriptor,'Edge must report the active tab');
+    return classify(descriptor.faviconUrl);
+  }
+  return { send, worker, activeIcon, close: () => socket.close() };
 }
 
 // Tests use the isolated browser's DevTools connection to see the same rendered
@@ -216,28 +220,33 @@ try {
       seen.push([k,during,after,whileActive,idle,...readback]);
     } finally {lane.seriesActive=()=>false;await page.close().catch(()=>{});}
   }
+  const verifyIcons={};
+  for(const key of Object.keys(icons)){
+    const fromTabs=await currentIcon(key);
+    const fromEdge=await tools.activeIcon(base+key);
+    verifyIcons[key]={fromTabs,fromEdge};
+  }
+  console.log('CROSS_CHECK',JSON.stringify(verifyIcons));
   await end();
   const first=reportStore('closed');
   await open(false);
   const restart={};
-  const readUrl='chrome-extension://'+id+'/icon-readout.html';
-  await tools.send('Target.createTarget',{url:readUrl});
-  const readout=await fixturePage(tools,readUrl);
-  await waitFor(()=>readout.evaluate('document.readyState==="complete" && typeof chrome.tabs?.query==="function"').catch(()=>false));
+  // Cross-check the browser's own active tab metadata without re-awakening the extension.
   for (const k of Object.keys(icons)){
     const page=await fixturePage(tools,base+k);
     await page.send('Page.bringToFront');
     await waitFor(()=>page.evaluate('document.readyState==="complete"').catch(()=>false));
     await quietMs(1100);
-    const info=await readout.evaluate('chrome.tabs.query({}).then(rows=>{const row=rows.find(t=>t.url==='+JSON.stringify(base+k)+');return row && {icon:row.favIconUrl||"",status:row.status}})');
-    assert.equal(info?.status,'complete');
-    restart[k]=classify(info.icon);
+    restart[k]=await tools.activeIcon(base+k);
     await page.close();
   }
   console.log('RELOADED',JSON.stringify(restart));
   await end();
   const last=reportStore('restarted-then-closed');
-  assert.equal(restart.valid,'own','extension readback must see the control icon');
+  for(const {fromTabs,fromEdge} of Object.values(verifyIcons))assert.equal(fromEdge,fromTabs);
+  assert.equal(verifyIcons.valid.fromEdge,'own');
+  assert.equal(restart.valid,'own');
+  if(!candidate) assert.equal(restart.missing,'badge');
   assert.ok(hits.get('missing.ico')>0);
   assert.ok(hits.get('own.svg')>0);
   assert.ok(last.valid.includes('own'),'valid control must persist');
