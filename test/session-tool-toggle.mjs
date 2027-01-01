@@ -58,7 +58,7 @@ async function checkScopedDoctor(host, agent, readNames, count) {
     await limited;
     assert.deepEqual(names(), []);
     const hidden = await diagnose();
-    assert.match(hidden, /当前工具列表中没有|missing from this chat/);
+    assert.match(hidden, /当前工具列表中没有 CUWin，请检查本对话的工具权限|missing from this chat’s tool list\. Check the tool permissions for this chat/);
     assert.ok(hidden.split('\n')[0].endsWith(' · ' + visible.split('\n')[0]));
   } finally { await limited.dispose(); }
   assert.deepEqual(names(), deny);

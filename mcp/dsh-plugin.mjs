@@ -8529,7 +8529,7 @@ export async function apply(ctx, config) {
                     const visible = chatHasWincuTools(ctx.tools, agent);
                     if (!visible) {
                       const note = visible === false
-                        ? (isZh ? '当前工具列表中没有 CUWin' : 'CUWin is missing from this chat’s tool list')
+                        ? (isZh ? '当前工具列表中没有 CUWin，请检查本对话的工具权限' : 'CUWin is missing from this chat’s tool list. Check the tool permissions for this chat.')
                         : (isZh ? '暂时无法确认本对话的工具列表' : 'This chat’s tool list could not be verified');
                       chat = `${note} · ${chat}`;
                     }

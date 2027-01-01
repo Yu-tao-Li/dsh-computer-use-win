@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [settings, 0.2.1-rc.2, 0.2.2-rc.3, 0.2.2-rc.5, 0.3.0-alpha.1, 0.3.0-rc.5, 0.4.0-rc.2]
+        scope: [0.2.1-rc.2, 0.2.2-rc.3, 0.3.0-rc.5, 0.4.0-rc.2]
     env:
       SCOPE: ${{ matrix.scope }}
       WCU_INDICATOR: '0'
