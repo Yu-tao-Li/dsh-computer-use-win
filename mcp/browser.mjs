@@ -8823,12 +8823,12 @@ async function nameAgentDownload(source, name, kept, fsOps) {
   const { name: stem, ext } = path.parse(name);
   const length = process.platform === 'win32' ? s => s.length : s => Buffer.byteLength(s);
   const limit = (process.platform === 'win32' ? Math.min(255, 258 - dir.length) : 255) - length(ext);
-  const checked = await fsOps.lstat(source);
+  const checked = await fsOps.lstat(source, { bigint: true });
   if (!checked.isFile() || checked.nlink > 1) throw new Error('Invalid download file');
   const retryBusy = async operation => {
     for (const ms of [0, 40, 100]) {
       if (ms) await sleep(ms);
-      try { return await operation(); }
+      try { return await operation(ms); }
       catch (error) {
         if (ms === 100 || !['EBUSY', 'EACCES', 'EPERM'].includes(error.code)) throw error;
       }
@@ -8853,7 +8853,17 @@ async function nameAgentDownload(source, name, kept, fsOps) {
       source = claim;
     }
     try {
-      await fsCopyFile(source, target, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
+      await retryBusy(async waitMs => {
+        // A scanner may briefly hold the finished file. Never retry against a replacement.
+        if (waitMs) {
+          const current = await fsOps.lstat(source, { bigint: true });
+          if (!current.isFile() || current.nlink > 1 || current.dev !== checked.dev ||
+              current.ino !== checked.ino || current.size !== checked.size || current.mtimeNs !== checked.mtimeNs) {
+            throw new Error('Download changed while waiting for the file');
+          }
+        }
+        return fsOps.copyFile(source, target, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
+      });
     } catch (error) {
       if (error.code === 'EEXIST') continue;
       throw error;
@@ -10095,7 +10105,8 @@ export class BrowserLane {
     this.downloadFsOps = {
       rename: fsRename,
       unlink: fsUnlink,
-      lstat: p => fsLstat(p),
+      copyFile: fsCopyFile,
+      lstat: fsLstat,
       realpath: p => fsRealpath(p),
     };
     // Optional cross-lane synergy callbacks (wired by server.mjs when present):

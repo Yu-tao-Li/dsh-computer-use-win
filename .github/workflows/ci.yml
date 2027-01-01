@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         build: [candidate]
-        suite: [form, handoff, transfer, desktop, quiet-ps51, quiet-ps7, wizard-background, wizard-current, connector, health]
+        suite: [form, handoff, transfer, desktop, quiet-ps51, quiet-ps7, wizard-background, wizard-current, connector, health, delivery, receipt, win-fixtures]
     name: Installed ${{ matrix.build }} / ${{ matrix.suite }}
     runs-on: windows-latest
     timeout-minutes: 13
@@ -42,7 +42,7 @@ jobs:
           npm install --prefix "$out" --legacy-peer-deps --ignore-scripts --no-audit --no-fund "$archive"
           $site="$out/node_modules/dsh-computer-use-win"
           if ((Get-Content -LiteralPath "$site/package.json" -Raw | ConvertFrom-Json).version -cne '0.7.4') { throw 'Unexpected installed version' }
-          foreach($file in 'mcp/server.mjs','mcp/dsh-plugin.mjs','scripts/windows-uia.ps1','scripts/native/wcu-native-netfx.dll','scripts/native/wcu-takeover-netfx.dll','scripts/native/manifest.json','scripts/windows-takeover.cs','mcp/browser-pipe.mjs','mcp/turn-report.mjs','mcp/takeover.mjs','mcp/doctor.mjs','mcp/client.js','extension/popup.js','extension/library.js','extension-firefox/popup.js','extension-firefox/library.js','extension/_locales/en/messages.json','extension/_locales/zh_CN/messages.json','extension-firefox/_locales/en/messages.json','extension-firefox/_locales/zh_CN/messages.json') {
+          foreach($file in 'mcp/server.mjs','mcp/dsh-plugin.mjs','scripts/windows-uia.ps1','scripts/native/wcu-native-netfx.dll','scripts/native/wcu-takeover-netfx.dll','scripts/native/manifest.json','scripts/windows-takeover.cs','mcp/browser-pipe.mjs','mcp/browser.mjs','mcp/turn-report.mjs','mcp/takeover.mjs','mcp/doctor.mjs','mcp/client.js','extension/popup.js','extension/library.js','extension-firefox/popup.js','extension-firefox/library.js','extension/_locales/en/messages.json','extension/_locales/zh_CN/messages.json','extension-firefox/_locales/en/messages.json','extension-firefox/_locales/zh_CN/messages.json') {
             $hash=(Get-FileHash -LiteralPath "$site/$file").Hash
             Write-Host "INSTALLED $file $hash"
             if ($env:BUILD -eq 'candidate' -and $hash -ne (Get-FileHash -LiteralPath "$pwd/$file").Hash) { throw "Unmatched $file" }
@@ -164,3 +164,39 @@ jobs:
           node test/doctor-and-report.mjs
           node test/v7-w5-doctor-honest-probes.mjs
           node test/session-tool-toggle.mjs "$env:WCU_HOST_MODULES"
+
+      - name: Verify actual Windows sharing conflicts against the installed module
+        if: matrix.suite == 'delivery'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          Set-Location -LiteralPath "$env:SITE"
+          foreach ($envName in 'powershell.exe','pwsh.exe') {
+            $env:WINDOWS_CU_POWERSHELL=$envName
+            node test/qa-held-delivery.mjs
+          }
+      - name: Response after the deadline with and without a dependent step
+        if: matrix.suite == 'receipt'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          Set-Location -LiteralPath "$env:SITE"
+          foreach ($mode in 'single','batch') {
+            $env:FOLLOW_UP=$mode
+            $env:WCU_DATA_DIR="$env:RUNNER_TEMP/receipt-$mode"
+            $env:DSH_HOME="$env:RUNNER_TEMP/receipt-dsh-$mode"
+            node test/qa-after-reply.mjs 6
+          }
+          node test/v7-w7-codex-r4-regressions.mjs 6
+      - name: Complete protocol frames and foreground behavior
+        if: matrix.suite == 'win-fixtures'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          Set-Location -LiteralPath "$env:SITE"
+          foreach ($envName in 'powershell.exe','pwsh.exe') {
+            $env:WINDOWS_CU_POWERSHELL=$envName
+            $env:PSModulePath=$null
+            node test/protocol-validation.mjs
+            & $envName -NoProfile -File test/less-takeover-contract.ps1
+          }
