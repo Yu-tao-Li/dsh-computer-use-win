@@ -25,19 +25,27 @@ export function needsEdgeLauncher(key, file, env) {
 export function waitForEdgeLauncher(child, signal, timeoutMs = EDGE_LAUNCH_MS) {
   return new Promise((resolve, reject) => {
     let pending = '';
-    const timer = setTimeout(fail, timeoutMs);
+    const timer = setTimeout(() => fail('timeout'), timeoutMs);
+    function exited(code, signal) {
+      // A normal exit can precede the last stderr data event. Only an
+      // explicit DIRECT line can authorize this path, never the exit code.
+      if (code !== 0 || signal) fail();
+    }
     function finish() {
       clearTimeout(timer);
-      child.removeListener('exit', fail);
+      child.removeListener('exit', exited);
+      child.removeListener('close', fail);
       child.removeListener('error', fail);
       signal?.removeEventListener('abort', fail);
       child.stderr?.removeListener('data', receive);
       child.stderr?.resume();
     }
-    function fail() {
+    function fail(cause) {
       finish();
       if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
-      reject(new Error('Edge launcher unavailable'));
+      const error = new Error('Edge launcher unavailable');
+      if (cause === 'timeout') error.code = 'EDGE_LAUNCH_TIMEOUT';
+      reject(error);
     }
     function receive(chunk) {
       pending += chunk.toString();
@@ -53,6 +61,7 @@ export function waitForEdgeLauncher(child, signal, timeoutMs = EDGE_LAUNCH_MS) {
         }
         const match = /^WCU_EDGE_PID=([1-9]\d{0,9})$/.exec(line);
         if (match) {
+          if (child.exitCode !== null || child.signalCode !== null) return fail();
           finish();
           child.edgePid = Number(match[1]);
           // Only these two inherited handles carry CDP. stderr is for startup.
@@ -63,7 +72,8 @@ export function waitForEdgeLauncher(child, signal, timeoutMs = EDGE_LAUNCH_MS) {
       }
     }
     child.once('error', fail);
-    child.once('exit', fail);
+    child.once('exit', exited);
+    child.once('close', fail);
     // A failed spawn can return a child with no pid or streams before emitting 'error'.
     if (!child.pid) return;
     child.stderr.on('data', receive);
