@@ -82,7 +82,7 @@ $targetClass=if($env:WCU_FIXTURE_CLASS){$env:WCU_FIXTURE_CLASS}else{'Fixture'}
  }
  else {
   [IO.File]::AppendAllText($env:WCU_BATCH_MARKER,$r.action+':'+$r.args.value+[Environment]::NewLine)
-  if($r.args.elementId -eq 'uia:rt:choice'){$result.stateChanged=$true;$result.stateAfter=@{isSelected=$true;comboBoxExpanded=$true}}
+  if($r.args.elementId -eq 'uia:rt:choice'){$result.stateChanged=$true;$result.note='Dispatched';$result.stateAfter=@{isSelected=$true;comboBoxExpanded=$true}}
   if($r.action -eq 'scroll'){$bottom=$true;$result.pctBefore=20;$result.pctAfter=100}
   if($r.action -eq 'set_value'){
    if($r.args.elementId -eq 'uia:rt:body'){$bodyDraft=$r.args.value}else{$draft=$r.args.value}
@@ -225,8 +225,9 @@ await clientCase('desktop-step-readback', async (client, marker) => {
   assert.equal((await readFile(marker,'utf8')).match(/sample/g).length, 1);
 });
 await clientCase('open-combo', async (client,marker)=>{
-  for(const action of ['click','invoke']){
+  for(const [action,kind] of [['click'],['invoke','same_page_update'],['click','dialog_open']]){
     const choice={action,arguments:{elementId:'uia:rt:choice'},requiresTerminal:action==='invoke'};
+    if(kind) choice.expectEffect={kind,timeoutMs:0};
     const r=data(await batch(client,[choice,step('MUST_NOT_RUN')],{finalObservation:'none'}));
     assert.equal(r.stopReason,'unconfirmed',JSON.stringify(r));
     assert.equal(r.steps.length,1);
@@ -234,11 +235,13 @@ await clientCase('open-combo', async (client,marker)=>{
     assert.equal(sent.v7.dispatch,'sent');
     assert.equal(sent.v7.outcome,'pending');
     assert.equal(sent.v7.reason,'combo_box_open');
+    assert.equal(sent.v7.transitionVerified,kind==='dialog_open'?false:undefined);
+    if(kind==='dialog_open') assert.ok(sent.v7.transitionDiff);
     assert.equal(sent.v7.recovery.retryable,false);
     assert.match(sent.note,/do not repeat/i);
     assert.deepEqual(r.batchContinuation.doNotReplayIndices,[1]);
   }
-  assert.deepEqual((await readFile(marker,'utf8')).trim().split(/\r?\n/),['click:','invoke:']);
+  assert.deepEqual((await readFile(marker,'utf8')).trim().split(/\r?\n/),['click:','invoke:','click:']);
 });
 // A read checkpoint observes this step, before the next action changes the same UI.
 const checkpoint=(name,args={},extra={})=>({action:'expect',target:{name},arguments:args,...extra});

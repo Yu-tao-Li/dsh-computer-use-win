@@ -20348,7 +20348,7 @@ async function runBatch(args, request, deferredBatchTaint = null) {
       if (result.isError) return 'error';
       if (request.cancelled || userStopped()) return 'cancelled';
       const attachUnconfirmedDiagnostics = () => {
-        const stepNote = data?.note ?? data?.verificationNote;
+        const stepNote = data?.v7?.reason === 'combo_box_open' ? data.verificationNote : data?.note ?? data?.verificationNote;
         if (typeof stepNote === 'string' && stepNote.trim()) {
           summary.note = isBrowserBatch ? stepNote.trim().slice(0, 300) : sanitizeDesktopErrorText(stepNote.trim()).text.slice(0, 300);
         }
@@ -25078,7 +25078,13 @@ async function backendText(action, args, timeoutMs, request, desk) {
         };
       }
     }
-    applyExpectEffectToV7(result.v7, verdict);
+    // A transition can match while the highlighted choice is still reversible.
+    if (!pendingSelection) {
+      applyExpectEffectToV7(result.v7, verdict);
+    } else if (!verdict.verified) {
+      result.v7.transitionVerified = false;
+      result.v7.transitionDiff = verdict.transitionDiff ?? { expected: verdict.expected, observed: verdict.observed };
+    }
   }
   if (Object.hasOwn(result, '_wcuExpectValueMatched')) delete result._wcuExpectValueMatched;
   if (Object.hasOwn(result, 'expectValueMatched')) delete result.expectValueMatched;

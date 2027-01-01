@@ -45,6 +45,7 @@ try {
   await call('invoke',{elementId:select.id,action:'expand',fallbackClick:false});
   const item=await find('Second entry'); assert(item,'No selectable item in the document tree');
   const step={action:run==='click'?'click':'invoke',requiresTerminal:true,arguments:{elementId:item.id,...(run==='click'?{}:{action:'default',fallbackClick:false})}};
+  step.expectEffect = {kind:run==='invoke'?'same_page_update':'dialog_open',timeoutMs:0};
   const following={action:'invoke',target:{name:'Next field',controlType:'Button',exact:true},arguments:{action:'default',fallbackClick:false}};
   let r;
   if(process.env.OBSERVE==='batch'){
@@ -64,6 +65,9 @@ try {
     assert.equal(r.steps.length,1);
     assert.equal(r.steps[0].v7.reason,'combo_box_open');
     assert.equal(r.steps[0].v7.dispatch,'sent');
+    assert.equal(r.steps[0].v7.outcome,'pending');
+    assert.match(r.steps[0].note,/do not repeat/i);
+    assert.notEqual(r.steps[0].v7.transitionVerified,true);
     assert.deepEqual(r.batchContinuation.doNotReplayIndices,[1]);
   }
   await delay(300);
