@@ -113,12 +113,25 @@ const until=async test=>{const deadline=Date.now()+30000;while(!await test()){if
  while(scopes.length>1){await scopes.pop().scope.dispose();retired++;}
  measure('close19');
  const atIdle=Date.now();
- for(const t of [65,130,195]){
-   await pause(Math.max(0,t*1000-(Date.now()-atIdle)));measure('idle'+t);
+ const dirs=(await readdir(root)).filter(s=>s.startsWith('dsh-wcu-control-'+process.pid+'-'));
+ assert.equal(dirs.length,1);
+ const statusFile=path.join(root,dirs[0],'state.json');
+ let ack=false,tidy=false;
+ for(const t of [65,195,575,620,900,950]){
+   await pause(Math.max(0,t*1000-(Date.now()-atIdle)));const stats=measure('idle'+t);
+   let state={};
+   try{state=JSON.parse(await readFile(statusFile,'utf8'))}catch{}
+   ack=ack || (!!state.hibernateAckAt && !!state.lastHibernatedAt);
+   if(t===620)tidy=stats.desktop===0;
+   console.log('IDLE_CHECK',JSON.stringify({t,ack,desktop:stats.desktop,registered:hostTools(tools,scopes[0].agent).filter(x=>x.name.startsWith('mcp__wincu__')).length}));
+   console.log('IDLE_STATE',JSON.stringify({hasAck:!!state.hibernateAckAt,hasLast:!!state.lastHibernatedAt,active:!!state.active,recording:!!state.recordingActive,downloads:!!state.downloadsActive}));
    assert.equal(hostTools(tools,scopes[0].agent).filter(x=>x.name.startsWith('mcp__wincu__')).length,off?0:26);
  }
  if(!off){
    console.log('WAKE_MS',await invoke(scopes[0],'wake-'));assert.equal(measure('wake').count,1);
+   assert.equal(seen.size,1,'The same native bridge remained available');
+   assert.equal(tidy,true,'Idle UIA worker did not retire on its 10 minute budget');
+   assert.equal(ack,true,'No soft hibernation acknowledgement after 15 minutes');
  }
 }finally{
  while(scopes.length){await scopes.pop().scope.dispose();retired++;}
