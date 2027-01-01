@@ -227,7 +227,7 @@ await clientCase('desktop-step-readback', async (client, marker) => {
 await clientCase('open-combo', async (client,marker)=>{
   for(const [action,kind] of [['click'],['invoke','same_page_update'],['click','dialog_open']]){
     const choice={action,arguments:{elementId:'uia:rt:choice'},requiresTerminal:action==='invoke'};
-    if(kind) choice.expectEffect={kind,timeoutMs:0};
+    if(kind) choice.expectEffect={kind,timeoutMs:50};
     const r=data(await batch(client,[choice,step('MUST_NOT_RUN')],{finalObservation:'none'}));
     assert.equal(r.stopReason,'unconfirmed',JSON.stringify(r));
     assert.equal(r.steps.length,1);

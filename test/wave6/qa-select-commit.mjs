@@ -45,12 +45,12 @@ try {
   await call('invoke',{elementId:select.id,action:'expand',fallbackClick:false});
   const item=await find('Second entry'); assert(item,'No selectable item in the document tree');
   const step={action:run==='click'?'click':'invoke',requiresTerminal:true,arguments:{elementId:item.id,...(run==='click'?{}:{action:'default',fallbackClick:false})}};
-  step.expectEffect = {kind:run==='invoke'?'same_page_update':'dialog_open',timeoutMs:0};
+  step.expectEffect = {kind:run==='invoke'?'same_page_update':'dialog_open',timeoutMs:50};
   const following={action:'invoke',target:{name:'Next field',controlType:'Button',exact:true},arguments:{action:'default',fallbackClick:false}};
   let r;
   if(process.env.OBSERVE==='batch'){
     const result=await client.call('windows_computer_use_batch',{...target,steps:[step,following],finalObservation:'none'});
-    try{r=JSON.parse(result.content[0].text)}catch{console.log('BATCH ERROR', result.content[0].text.slice(0,240))}
+    assert(!result.isError,result.content[0].text.slice(0,240)); r=JSON.parse(result.content[0].text);
     console.log('BATCH',run,JSON.stringify({ok:r?.ok,completed:r?.completed,stop:r?.stopReason,steps:r?.steps,error:r?.error,site:readings.at(-1)}).slice(0,1200));
   }else{
     const result=await call(step.action,step.arguments);
