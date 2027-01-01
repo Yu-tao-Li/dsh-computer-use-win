@@ -41,6 +41,7 @@ import {
 } from '../mcp/diagnostics.mjs';
 import {
   DOCTOR_ROUTE,
+  buildQuickTroubleshootSummary,
   createDoctorHttpHandler,
   evaluateWsl2Doctor,
   resetWslDoctorCacheForTest,
@@ -55,7 +56,6 @@ import {
   createRegisterCustomBrowserHandler,
   resolveHostRequestSessionId,
 } from '../mcp/dsh-plugin.mjs';
-import { formatDoctorTroubleshootingSummary } from '../mcp/doctor.mjs';
 import {
   HANDOFF_ROUTE,
   createHandoffHttpHandler,
@@ -663,8 +663,9 @@ try {
         assert.equal(repEn.layers[2].code, 'CUSTOM_GECKO_EXT_UNSUPPORTED', label);
         assert.equal(repEn.layers[2].fix, null, label);
         assert.doesNotMatch(repEn.layers[3].detail, /Step 3/i, `${label}: EN L4 must not dead-loop to Step 3`);
-        const summaryEn = formatDoctorTroubleshootingSummary(repEn, { locale: 'en' });
+        const summaryEn = buildQuickTroubleshootSummary(repEn, { locale: 'en' });
         assert.match(summaryEn, /CUSTOM_GECKO_EXT_UNSUPPORTED/);
+        assert.match(summaryEn, /Custom Gecko browser unsupported for automatic Native Host registration/);
       }
 
       // Non-idle L4 with custom Gecko must also avoid "Complete Step 3 first" dead loop.
