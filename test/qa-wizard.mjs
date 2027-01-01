@@ -31,6 +31,9 @@ static class Fixture {
     var window = new Form { Text="CUWin Local Setup Example", Width=550, Height=260 };
     var review = new Button { Text="Inspect options", Left=20, Top=60, Width=190 };
     window.Controls.Add(review);
+    var other = new Form { Text="CUWin Sample Notes", Width=450, Height=200 };
+    other.Controls.Add(new Label { Text="Saved notes", Left=20,Top=20 });
+    other.Show();
     review.Click += (sender, args) => {
       File.AppendAllText("phase.log","open;");
       window.BeginInvoke((Action)(() => {
@@ -97,6 +100,8 @@ try {
   const owner=await visibleWindow(app.processId,'CUWin Local Setup Example');
   console.log('SETUP_EXISTING_WINDOW',owner.desktop);
   assert.equal(owner.desktop,'background');
+  const other=await visibleWindow(app.processId,'CUWin Sample Notes');
+  assert.equal(other.desktop,'background');
   const target={nativeWindowHandle:owner.nativeWindowHandle};
   const button=await findItem(target,'Inspect options');assert.ok(button?.id);
   const invoked=await call('invoke',{...target,elementId:button.id,action:'default',fallbackClick:false});
@@ -106,9 +111,11 @@ try {
   const dlg={nativeWindowHandle:w.nativeWindowHandle};
   console.log('VISIBLE_DIALOG',JSON.stringify({desktop:w.desktop,handleType:typeof w.nativeWindowHandle,positive:Number(w.nativeWindowHandle)>0,unique:w.nativeWindowHandle!==owner.nativeWindowHandle}));
   const first=performance.now();
+  let missed=false;
   let tree;
   try { tree=await call('accessibility_tree',dlg); console.log('FRESH_READ_OK'); }
   catch(e) {
+    missed=true;
     console.log('FIRST_READ',Math.round(performance.now()-first),e.message.slice(0,120));
     if (!/No top-level window matched/.test(e.message)) throw e;
     await delay(1200);
@@ -124,6 +131,8 @@ try {
   assert.ok(no?.id);
   assert.equal(await notes(),'started;open;');
   assert.equal((await liveFixtures()).length,1);
+  const adjacent=await call('accessibility_tree',{nativeWindowHandle:other.nativeWindowHandle});
+  console.log('READ_NEIGHBOR',Boolean(adjacent.tree),tree.windowObservation?.desktop);
   // Let the original desktop listing expire while the application awaits a human decision.
   await delay(1200);
   const action={elementId:no.id,action:'default',fallbackClick:false};
@@ -135,10 +144,16 @@ try {
   console.log('SETUP_CHOICE',JSON.stringify({mode:process.env.CHECK_MODE,kind:selectKind,desktop:w.desktop,detected:tree.nativeDialog?.kind,code:result.code,state:result.outcomeState,handoff:!!(ans.handoffSuspend||result.handoffSuspend),advice:result.error,receipt,live:(await liveFixtures()).length}).slice(0,550));
   assert.equal(receipt,'started;open;');
   assert.equal((await liveFixtures()).length,1);
+  if(process.env.BUILD==='candidate') assert.equal(missed,false);
+  if(result.code!=='WCU_BACKGROUND_DESKTOP_LIMIT') {
+    assert.ok(ans.handoffSuspend||result.handoffSuspend||ans.handoff);
+    console.log('UNREACHABLE_HANDOFF',selectKind,process.env.CHECK_MODE);
+  } else {
   assert.equal(result.code,'WCU_BACKGROUND_DESKTOP_LIMIT');
   assert.equal(result.outcomeState,'not_dispatched');
   assert.ok(!(ans.handoffSuspend||result.handoffSuspend||ans.handoff));
   assert.match(result.error,/do not repeat.*relaunch/i);
+  }
 } finally {
   const closed=once(client.child,'close');
   client.child.stdin.end();

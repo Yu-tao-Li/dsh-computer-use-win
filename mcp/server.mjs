@@ -13878,6 +13878,9 @@ async function callToolInner(name, args, request) {
       // Windows on DSH's hidden desktop follow the user's, marked as such.
       if (hiddenOutcome) {
         if (hiddenOutcome.ok) {
+          // A new dialog may have opened since the last routing lookup. The public
+          // list can be filtered, so invalidate the full cache rather than replacing it.
+          hiddenList.at = 0;
           const windows = (hiddenOutcome.hidden.windows ?? []).map(window => ({ ...window, desktop: 'background' }));
           result.windows = [...(result.windows ?? []), ...windows];
           if (windows.length) result.hiddenDesktop = 'Windows marked desktop:"background" are on DSH\'s hidden desktop, apart from the user\'s screen. Target them by nativeWindowHandle; they take UI Automation and window-message actions, not real pointer or keyboard input.';
