@@ -719,6 +719,36 @@ const REPORT_ERROR_HINTS = Object.freeze({
     zh: '检测到你正在使用鼠标或键盘，已主动避让等待操作空闲。',
     en: 'Active user mouse/keyboard input detected; automation deferred safely.',
   },
+  WCU_USER_COMPOSING: {
+    tag: 'user_busy',
+    zh: '检测到你正在输入法拼写未上屏，少打扰模式下已停步等待，未强行切走前台。',
+    en: 'Uncommitted IME composition detected; low-disruption mode deferred without stealing focus.',
+  },
+  WCU_USER_BUSY: {
+    tag: 'user_busy',
+    zh: '检测到你正在连续打字，少打扰模式下已避让等待停顿，未打断当前输入。',
+    en: 'Continuous user typing detected; low-disruption mode deferred without interrupting you.',
+  },
+  WCU_USER_STATE_UNAVAILABLE: {
+    tag: 'user_busy',
+    zh: '暂时无法核对当前键鼠占用状态，少打扰模式下已暂停借用前台，未发送输入。',
+    en: 'Could not read current desktop input state; low-disruption mode deferred without borrowing foreground.',
+  },
+  WCU_USER_SWITCHED_WINDOW: {
+    tag: 'user_busy',
+    zh: '检测到你已切换到其他窗口，少打扰模式下已停下后续前台步骤，未把原窗口拉回。',
+    en: 'You switched to another window; low-disruption mode stopped the remaining foreground steps without reclaiming focus.',
+  },
+  WCU_TARGET_MINIMIZED: {
+    tag: 'target_minimized',
+    zh: '目标窗口当前处于最小化状态，少打扰模式下已保持最小化且未发送输入；仅在确需前台操作时显式恢复并重读。',
+    en: 'The target window is minimized; low-disruption mode kept it minimized without sending input. Restore and re-read it only if foreground input is needed.',
+  },
+  INPUT_TARGET_LOST: {
+    tag: 'target_lost',
+    zh: '原目标窗口已关闭或隐藏，已拦下无目标输入，未误发到当前前台窗口。',
+    en: 'The previously bound target window is no longer open or visible; untargeted input was stopped instead of sent to the foreground window.',
+  },
   WCU_ARTIFACT_EXECUTABLE_FORBIDDEN: {
     tag: 'artifact_integrity',
     zh: '安全策略禁止传递或自动执行可执行程序文件。',

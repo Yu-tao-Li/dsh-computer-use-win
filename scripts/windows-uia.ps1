@@ -702,20 +702,41 @@ public static class WindowsComputerUseNative {
     }
   }
 
+  static int hasOwnInputTick;
+  static int lastOwnInputTick;
+  internal static void NoteOwnInputTick() {
+    System.Threading.Volatile.Write(ref lastOwnInputTick, Environment.TickCount);
+    System.Threading.Volatile.Write(ref hasOwnInputTick, 1);
+  }
+  internal static bool IsOwnInputTick(uint tick) {
+    if (System.Threading.Volatile.Read(ref hasOwnInputTick) == 0) return false;
+    uint own = unchecked((uint)System.Threading.Volatile.Read(ref lastOwnInputTick));
+    return unchecked(tick - own + 5u) <= 45u;
+  }
+
   public static uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize) {
-    if (String.IsNullOrEmpty(recoveryFile)) return SendInputNative(nInputs, pInputs, cbSize);
+    if (String.IsNullOrEmpty(recoveryFile)) {
+      uint directSent = SendInputNative(nInputs, pInputs, cbSize);
+      if (directSent > 0) NoteOwnInputTick();
+      return directSent;
+    }
     int touched = 0;
     for (int i = 0; i < pInputs.Length && (uint)i < nInputs; i++) {
       bool ignored;
       touched |= RecoveryBit(pInputs[i], out ignored);
     }
-    if (touched == 0) return SendInputNative(nInputs, pInputs, cbSize);
+    if (touched == 0) {
+      uint untouchSent = SendInputNative(nInputs, pInputs, cbSize);
+      if (untouchSent > 0) NoteOwnInputTick();
+      return untouchSent;
+    }
     lock (recoveryLock) {
       int alreadyHeld = 0;
       for (int i = 0; i < recoveryKeys.Length; i++) {
         if ((touched & (1 << i)) != 0 && (GetAsyncKeyState(recoveryKeys[i]) & 0x8000) != 0) alreadyHeld |= 1 << i;
       }
       uint sent = SendInputNative(nInputs, pInputs, cbSize);
+      if (sent > 0) NoteOwnInputTick();
       SaveOwnedInput(PendingInputAfter(pInputs, sent, ownedInput, alreadyHeld));
       return sent;
     }
@@ -740,7 +761,7 @@ public static class WindowsComputerUseNative {
         if (i >= 3) input.U.mi.mouseData = (uint)(i - 2);
         input.U.mi.dwExtraInfo = new IntPtr((long)(ulong)InputMarker);
       }
-      if (SendInputNative(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))) == 1) released.Add(recoveryNames[i]);
+      if (SendInputNative(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))) == 1) { NoteOwnInputTick(); released.Add(recoveryNames[i]); }
     }
     return released.ToArray();
   }
@@ -4606,7 +4627,7 @@ public static class WcuInputHold {
   }
   public const string GuardNote = "This window stays in front for now; if the user types before your next step, the foreground goes back to their window first.";
 
-  public sealed class UserInput { public bool Held, Fullscreen; public int Notification; public long Foreground; public string[] HeldKeys; }
+  public sealed class UserInput { public bool Held, Fullscreen; public int Notification, LastInputAgeMs = -1; public long Foreground; public string[] HeldKeys; }
   static readonly int[] Watched = { 0x01, 0x02, 0x04, 0x05, 0x06, 0x10, 0x11, 0x12, 0x5B, 0x5C };
   static readonly int[] DiagnosticVks = { 0x01, 0x02, 0x04, 0x05, 0x06, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C, 0x1B };
   static readonly string[] DiagnosticNames = { "LButton", "RButton", "MButton", "XButton1", "XButton2", "LShift", "RShift", "LCtrl", "RCtrl", "LAlt", "RAlt", "LWin", "RWin", "Esc" };
@@ -4635,6 +4656,12 @@ public static class WcuInputHold {
     state.HeldKeys = heldKeys.ToArray();
     IntPtr fg = WindowsComputerUseNative.GetForegroundWindow();
     state.Foreground = fg.ToInt64();
+    var lii = new LASTINPUTINFO();
+    lii.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+    if (GetLastInputInfo(ref lii) && !WindowsComputerUseNative.IsOwnInputTick(lii.dwTime)) {
+      uint age = unchecked((uint)Environment.TickCount - lii.dwTime);
+      state.LastInputAgeMs = age > (uint)Int32.MaxValue ? Int32.MaxValue : (int)age;
+    }
     int value;
     if (SHQueryUserNotificationState(out value) == 0) {
       state.Notification = value;
@@ -4932,6 +4959,8 @@ public static class WcuInputHold {
   [DllImport("user32.dll")] static extern int GetMessage(out Msg message, IntPtr hwnd, uint min, uint max);
   [DllImport("user32.dll")] static extern bool PeekMessage(out Msg message, IntPtr hwnd, uint min, uint max, uint remove);
   [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cbSize; public WindowsComputerUseNative.RECT rcMonitor, rcWork; public uint dwFlags; }
+  [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
   [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
   [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
@@ -10188,10 +10217,23 @@ function Test-IsShellChromeWindow {
 # open; else the window in front. After the foreground went back to the user,
 # input and observations without a window target keep to DSH's window.
 function Get-WorkWindow {
+  param([switch]$StrictLost)
   $last = $script:InputWindow
   $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   $same = if ($null -ne $script:WcuSeries) { $last.series -eq $script:WcuSeries } else { $null -eq $last.series -and ($now - [int64]$last.at) -lt 120000 }
-  if ($same -and $last.hwnd -and [WindowsComputerUseNative]::IsWindow([IntPtr]$last.hwnd) -and [WindowsComputerUseNative]::IsWindowVisible([IntPtr]$last.hwnd) -and -not (Test-IsShellChromeWindow ([int64]$last.hwnd))) { return [int64]$last.hwnd }
+  if ($same -and $last.hwnd) {
+    $hwnd = [int64]$last.hwnd
+    $alive = [WindowsComputerUseNative]::IsWindow([IntPtr]$hwnd) -and [WindowsComputerUseNative]::IsWindowVisible([IntPtr]$hwnd) -and -not (Test-IsShellChromeWindow $hwnd)
+    $sameOwner = $true
+    if ($alive -and $last.ContainsKey('pid') -and [uint32]$last.pid -gt 0 -and (Test-Path function:Get-WindowProcessId)) {
+      $curPid = Get-WindowProcessId $hwnd
+      if ($curPid -ne [uint32]$last.pid) { $sameOwner = $false }
+    }
+    if ($alive -and $sameOwner) { return $hwnd }
+    if ($StrictLost -and $script:WcuLowDisruption) {
+      throw "INPUT_TARGET_LOST: The window DSH was working in (HWND $hwnd) is no longer available or now belongs to another process, so no untargeted input was sent to the current foreground window. Call list_windows and pass an explicit nativeWindowHandle."
+    }
+  }
   return [WindowsComputerUseNative]::GetForegroundWindow().ToInt64()
 }
 
@@ -10200,7 +10242,10 @@ function Get-WorkWindow {
 # as after real input. set_value on a field, then keypress Enter, issue #82.
 function Set-WorkWindow {
   param([long]$Hwnd)
-  if ($Hwnd -and -not (Test-IsShellChromeWindow $Hwnd)) { $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$Hwnd; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } }
+  if ($Hwnd -and -not (Test-IsShellChromeWindow $Hwnd)) {
+    $wpid = if (Test-Path function:Get-WindowProcessId) { [uint32](Get-WindowProcessId $Hwnd) } else { [uint32]0 }
+    $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$Hwnd; pid = $wpid; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+  }
 }
 
 # The window that input for this call goes to: the requested target, else the
@@ -10214,7 +10259,7 @@ function Resolve-InputWindow {
     $hwnd=[int64]$target.nativeWindowHandle
     $script:InputWindowVia = 'window target'
   } else {
-    $hwnd=Get-WorkWindow
+    $hwnd=Get-WorkWindow -StrictLost
     $script:InputWindowVia = if ($script:InputWindow.hwnd -and $hwnd -eq [int64]$script:InputWindow.hwnd) { 'last DSH window' } else { 'front window' }
   }
   Assert-NativeInputTarget $hwnd
@@ -10230,6 +10275,45 @@ function Start-Input {
   if (-not $NoCornerFailsafe -and (Get-Command Test-Failsafe -ErrorAction SilentlyContinue)) { [void](Test-Failsafe -Corner) }
   Assert-NativeInputTarget $Hwnd
   if ($Hwnd -and (Test-Path function:Assert-NotModalBlocked)) { Assert-NotModalBlocked $Hwnd }
+  if ($script:WcuLowDisruption -and $Hwnd -gt 0 -and
+      ([WindowsComputerUseNative].GetMethod('IsIconic') -ne $null) -and
+      [WindowsComputerUseNative]::IsIconic([IntPtr]$Hwnd)) {
+    throw "WCU_TARGET_MINIMIZED: Target window (HWND $Hwnd) is minimized. In Low disruption mode, DSH kept it minimized and sent no input. Call activate_window only if foreground input is truly needed, then re-read the window before acting."
+  }
+  # Low disruption (#28): if an earlier batch step kept the target in front and the user
+  # switched foreground to another window before this step, respect the user's switch
+  # instead of pulling the target back to the foreground.
+  if ($script:WcuLowDisruption -and $null -ne $script:BatchBorrowedForeground -and [bool](Get-Prop $InputObject '_wcuBatchStep' $false) -and $Hwnd -gt 0) {
+    $bbfPre = $script:BatchBorrowedForeground
+    $bbfPreNow = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $bbfPreFresh = if ($null -ne $script:WcuSeries) { $bbfPre.series -eq $script:WcuSeries } else { ($bbfPreNow - [int64]$bbfPre.at) -lt 30000 }
+    $origFgPre = [WindowsComputerUseNative]::GetForegroundWindow().ToInt64()
+    $bbfPreTarget = [int64]$bbfPre.target
+    if ($bbfPreFresh -and $origFgPre -gt 0 -and $bbfPreTarget -gt 0 -and [WindowsComputerUseNative]::IsWindow([IntPtr]$bbfPreTarget)) {
+      $fgOkForBatch = ($origFgPre -eq $Hwnd) -or ($origFgPre -eq $bbfPreTarget) -or
+        (Test-InputWindow -Candidate $origFgPre -Target $Hwnd) -or
+        (Test-InputWindow -Candidate $origFgPre -Target $bbfPreTarget)
+      if (-not $fgOkForBatch) {
+        $fgPidPre = Get-WindowProcessId $origFgPre
+        $tPidPre = Get-WindowProcessId $Hwnd
+        $bPidPre = Get-WindowProcessId $bbfPreTarget
+        if ($fgPidPre -gt 0 -and ($fgPidPre -eq $tPidPre -or $fgPidPre -eq $bPidPre) -and [WindowsComputerUseNative].GetMethod('GetClassName') -ne $null) {
+          $pClsPreSb = New-Object System.Text.StringBuilder 128
+          [void][WindowsComputerUseNative]::GetClassName([IntPtr]$origFgPre, $pClsPreSb, $pClsPreSb.Capacity)
+          if ($pClsPreSb.ToString() -match '(?i)(Popup|Menu|ComboLBox|#32768|DropDown|Flyout|Xaml_WindowedPopupClass)') {
+            $fgOkForBatch = $true
+          }
+        }
+      }
+      if (-not $fgOkForBatch) {
+        $script:BatchBorrowedForeground = $null
+        if ([WindowsComputerUseNative].GetMethod('ReleaseOwnedInput') -ne $null) {
+          [void][WindowsComputerUseNative]::ReleaseOwnedInput()
+        }
+        throw "WCU_USER_SWITCHED_WINDOW: Foreground switched to another window (HWND $origFgPre) between batch steps, so DSH left your window in front and stopped without reclaiming foreground."
+      }
+    }
+  }
   # Low disruption: pre-snapshot user foreground before Begin so ArmGuard has
   # a valid pendingUser even if Stop-InputHold transitions back to Idle.
   if ($script:WcuLowDisruption -and -not $script:WcuHolding -and -not (Get-Prop $InputObject 'activate' $false)) {
@@ -10650,23 +10734,23 @@ function Complete-BorrowedInput {
     # (e.g., SearchHost / StartMenuExperienceHost); follow it instead of pinning the old target.
     if (-not $explicit -and $fgNow -and $State.target -and $fgNow -ne [int64]$State.target -and $fgNow -ne [int64]$State.user -and -not (Test-InputWindow $fgNow $State.target $State)) {
       if (Test-IsShellChromeWindow $fgNow) {
-        $script:InputWindow = @{ series = $null; hwnd = [int64]0; at = 0 }
+        $script:InputWindow = @{ series = $null; hwnd = [int64]0; pid = [uint32]0; at = 0 }
       } else {
-        $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$fgNow; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+        $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$fgNow; pid = [uint32](Get-WindowProcessId $fgNow); at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
       }
       return
     }
     # Never pin Windows shell chrome (taskbar/desktop) into $script:InputWindow.
     if ($cand -and (Test-IsShellChromeWindow $cand)) {
       if ($fgNow -and $fgNow -ne $cand -and $fgNow -ne [int64]$State.user -and -not (Test-IsShellChromeWindow $fgNow)) {
-        $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$fgNow; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+        $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$fgNow; pid = [uint32](Get-WindowProcessId $fgNow); at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
       } else {
-        $script:InputWindow = @{ series = $null; hwnd = [int64]0; at = 0 }
+        $script:InputWindow = @{ series = $null; hwnd = [int64]0; pid = [uint32]0; at = 0 }
       }
       return
     }
     if ($cand) {
-      $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$cand; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+      $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$cand; pid = [uint32](Get-WindowProcessId $cand); at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
     }
   }
   & $syncInputWindow
@@ -15701,7 +15785,7 @@ function Test-IsRecoverableUiaPatternError {
     if ($null -ne $tNotAvailable -and $tNotAvailable.IsInstanceOfType($candEx)) { return $false }
     if ($candEx.HResult -in $hardDeniedHrs) { return $false }
   }
-  if ($allMsg -match '(?i)(WCU_TARGET_UNRESPONSIVE|WCU_TARGET_MODAL_BLOCKED|WCU_NEEDS_INPUT|WCU_USER_|WCU_PRIVACY_CURTAIN|ELEVATED_TARGET_DENIED|INPUT_TARGET_|PASSWORD_|CREDENTIAL_|COMPUTER_USE_|ELEMENT_READ_ONLY|ELEMENT_DISABLED|INVALID_ARGUMENTS|IM_SEARCHBOX_|CLIPBOARD_LEASE_LOST)') {
+  if ($allMsg -match '(?i)(WCU_TARGET_UNRESPONSIVE|WCU_TARGET_MODAL_BLOCKED|WCU_TARGET_MINIMIZED|WCU_NEEDS_INPUT|WCU_USER_|WCU_PRIVACY_CURTAIN|ELEVATED_TARGET_DENIED|INPUT_TARGET_|PASSWORD_|CREDENTIAL_|COMPUTER_USE_|ELEMENT_READ_ONLY|ELEMENT_DISABLED|INVALID_ARGUMENTS|IM_SEARCHBOX_|CLIPBOARD_LEASE_LOST)') {
     return $false
   }
   if ($allMsg -match '(?i)(0x80040200|0x80040201|0x80070005|UIA_E_ELEMENTNOTENABLED|UIA_E_ELEMENTNOTAVAILABLE|E_ACCESSDENIED|access\s+is\s+denied|element\s+not\s+available|no\s+longer\s+available|not\s+enabled|is\s+disabled|modal\s+dialog|unresponsive|\bhung\b|elevated|uipi|privacy\s+curtain|password|credential|cancelled|canceled)') {
@@ -23062,7 +23146,16 @@ function Invoke-Action {
     "launch_app" { return (Invoke-LaunchApp $inputObject) }
     "input_state" {
       $state = [WcuInputHold]::UserState()
-      return [ordered]@{ ok = $true; action = 'input_state'; held = $state.Held; heldKeys = @($state.HeldKeys); fullscreen = $state.Fullscreen; notification = $state.Notification; foreground = $state.Foreground }
+      $res = [ordered]@{ ok = $true; action = 'input_state'; held = $state.Held; heldKeys = @($state.HeldKeys); fullscreen = $state.Fullscreen; notification = $state.Notification; foreground = $state.Foreground; lastInputAgeMs = $state.LastInputAgeMs }
+      $chkHwnd = [int64](Get-Prop $inputObject 'targetHwnd' 0)
+      if ($chkHwnd -gt 0) {
+        $alive = [WindowsComputerUseNative]::IsWindow([IntPtr]$chkHwnd) -and [WindowsComputerUseNative]::IsWindowVisible([IntPtr]$chkHwnd)
+        $res['targetAlive'] = $alive
+        if ($alive -and [WindowsComputerUseNative].GetMethod('IsIconic') -ne $null) {
+          $res['targetMinimized'] = [bool][WindowsComputerUseNative]::IsIconic([IntPtr]$chkHwnd)
+        }
+      }
+      return $res
     }
     "release_input" {
       $inputLease = Enter-DesktopInput -Skip:$background
@@ -24324,7 +24417,7 @@ function Invoke-Action {
           $typed = Set-FocusedEditText $window $text
           if ($null -ne $typed) {
             if (-not (Test-Path function:Test-IsShellChromeWindow) -or -not (Test-IsShellChromeWindow $window)) {
-              $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$window; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+              $script:InputWindow = @{ series = $script:WcuSeries; hwnd = [int64]$window; pid = [uint32](Get-WindowProcessId $window); at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
             }
             # Typed when the field grew by the text, or (in place of a selection)
             # now holds it. Sensitive/password controls are blocked fail-closed.
@@ -25511,7 +25604,7 @@ function Invoke-Action {
       if ($stillMinimized) { $result.activated = $false } else { Update-WindowCache $result.window }
       Update-WindowIdentity $inputObject $window
       # Kept in front by request; typing without a target goes here too.
-      if ($result.activated) { $script:InputWindow = @{ series = $script:WcuSeries; hwnd = $hwnd; at = [DateTimeOffset]::Now.ToUnixTimeMilliseconds() } }
+      if ($result.activated) { $actPid = if (Test-Path function:Get-WindowProcessId) { [uint32](Get-WindowProcessId $hwnd) } else { [uint32]0 }; $script:InputWindow = @{ series = $script:WcuSeries; hwnd = $hwnd; pid = $actPid; at = [DateTimeOffset]::Now.ToUnixTimeMilliseconds() } }
       if ($result.activated -and $script:WcuLowDisruption -and [WcuInputHold]::ArmGuard([long[]]@($hwnd), [long[]]@([int64](Get-WindowProcessId $hwnd)))) { $result['userInput'] = [WcuInputHold]::GuardNote }
       if (-not $result.activated) {
         $result["targetResponsive"] = Get-WindowResponsive $window

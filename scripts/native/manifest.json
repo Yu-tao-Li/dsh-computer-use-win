@@ -5,8 +5,8 @@
     "helpers":  {
                     "native":  {
                                    "file":  "wcu-native-netfx.dll",
-                                   "sourceHash":  "c71c42e6e1ecf987",
-                                   "sha256":  "707d937a078015ce3990d3345c681eaf77cb80cc25864fd18d740174b20cc2d0"
+                                   "sourceHash":  "92317d70c234e280",
+                                   "sha256":  "ec0335714ca50b97d191399781509e34ae143c5839dc1836fe0a467cd0ecd9cc"
                                },
                     "ocr":  {
                                 "file":  "wcu-ocr-netfx.dll",
@@ -20,8 +20,8 @@
                                   },
                     "takeover":  {
                                      "file":  "wcu-takeover-netfx.dll",
-                                     "sourceHash":  "392e4031be9e3b14",
-                                     "sha256":  "7fd2edaeb6f912fb60c5495cffedbf84722d5fdd9d10291d0bca6e922868d377"
+                                     "sourceHash":  "54903c096a1c0afe",
+                                     "sha256":  "9370da61d4487f7c07b6be49172657538d2c37b45593e50375992bdc246d4490"
                                  }
                 }
 }
