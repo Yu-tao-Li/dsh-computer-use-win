@@ -702,20 +702,41 @@ public static class WindowsComputerUseNative {
     }
   }
 
+  static int hasOwnInputTick;
+  static int lastOwnInputTick;
+  internal static void NoteOwnInputTick() {
+    System.Threading.Volatile.Write(ref lastOwnInputTick, Environment.TickCount);
+    System.Threading.Volatile.Write(ref hasOwnInputTick, 1);
+  }
+  internal static bool IsOwnInputTick(uint tick) {
+    if (System.Threading.Volatile.Read(ref hasOwnInputTick) == 0) return false;
+    uint own = unchecked((uint)System.Threading.Volatile.Read(ref lastOwnInputTick));
+    return unchecked(tick - own + 5u) <= 45u;
+  }
+
   public static uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize) {
-    if (String.IsNullOrEmpty(recoveryFile)) return SendInputNative(nInputs, pInputs, cbSize);
+    if (String.IsNullOrEmpty(recoveryFile)) {
+      uint directSent = SendInputNative(nInputs, pInputs, cbSize);
+      if (directSent > 0) NoteOwnInputTick();
+      return directSent;
+    }
     int touched = 0;
     for (int i = 0; i < pInputs.Length && (uint)i < nInputs; i++) {
       bool ignored;
       touched |= RecoveryBit(pInputs[i], out ignored);
     }
-    if (touched == 0) return SendInputNative(nInputs, pInputs, cbSize);
+    if (touched == 0) {
+      uint untouchSent = SendInputNative(nInputs, pInputs, cbSize);
+      if (untouchSent > 0) NoteOwnInputTick();
+      return untouchSent;
+    }
     lock (recoveryLock) {
       int alreadyHeld = 0;
       for (int i = 0; i < recoveryKeys.Length; i++) {
         if ((touched & (1 << i)) != 0 && (GetAsyncKeyState(recoveryKeys[i]) & 0x8000) != 0) alreadyHeld |= 1 << i;
       }
       uint sent = SendInputNative(nInputs, pInputs, cbSize);
+      if (sent > 0) NoteOwnInputTick();
       SaveOwnedInput(PendingInputAfter(pInputs, sent, ownedInput, alreadyHeld));
       return sent;
     }
@@ -740,7 +761,7 @@ public static class WindowsComputerUseNative {
         if (i >= 3) input.U.mi.mouseData = (uint)(i - 2);
         input.U.mi.dwExtraInfo = new IntPtr((long)(ulong)InputMarker);
       }
-      if (SendInputNative(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))) == 1) released.Add(recoveryNames[i]);
+      if (SendInputNative(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))) == 1) { NoteOwnInputTick(); released.Add(recoveryNames[i]); }
     }
     return released.ToArray();
   }
@@ -4606,7 +4627,7 @@ public static class WcuInputHold {
   }
   public const string GuardNote = "This window stays in front for now; if the user types before your next step, the foreground goes back to their window first.";
 
-  public sealed class UserInput { public bool Held, Fullscreen; public int Notification; public long Foreground; public string[] HeldKeys; }
+  public sealed class UserInput { public bool Held, Fullscreen; public int Notification, LastInputAgeMs = -1; public long Foreground; public string[] HeldKeys; }
   static readonly int[] Watched = { 0x01, 0x02, 0x04, 0x05, 0x06, 0x10, 0x11, 0x12, 0x5B, 0x5C };
   static readonly int[] DiagnosticVks = { 0x01, 0x02, 0x04, 0x05, 0x06, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C, 0x1B };
   static readonly string[] DiagnosticNames = { "LButton", "RButton", "MButton", "XButton1", "XButton2", "LShift", "RShift", "LCtrl", "RCtrl", "LAlt", "RAlt", "LWin", "RWin", "Esc" };
@@ -4635,6 +4656,12 @@ public static class WcuInputHold {
     state.HeldKeys = heldKeys.ToArray();
     IntPtr fg = WindowsComputerUseNative.GetForegroundWindow();
     state.Foreground = fg.ToInt64();
+    var lii = new LASTINPUTINFO();
+    lii.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+    if (GetLastInputInfo(ref lii) && !WindowsComputerUseNative.IsOwnInputTick(lii.dwTime)) {
+      uint age = unchecked((uint)Environment.TickCount - lii.dwTime);
+      state.LastInputAgeMs = age > (uint)Int32.MaxValue ? Int32.MaxValue : (int)age;
+    }
     int value;
     if (SHQueryUserNotificationState(out value) == 0) {
       state.Notification = value;
@@ -4932,6 +4959,8 @@ public static class WcuInputHold {
   [DllImport("user32.dll")] static extern int GetMessage(out Msg message, IntPtr hwnd, uint min, uint max);
   [DllImport("user32.dll")] static extern bool PeekMessage(out Msg message, IntPtr hwnd, uint min, uint max, uint remove);
   [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cbSize; public WindowsComputerUseNative.RECT rcMonitor, rcWork; public uint dwFlags; }
+  [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
   [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
   [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
@@ -23094,7 +23123,16 @@ function Invoke-Action {
     "launch_app" { return (Invoke-LaunchApp $inputObject) }
     "input_state" {
       $state = [WcuInputHold]::UserState()
-      return [ordered]@{ ok = $true; action = 'input_state'; held = $state.Held; heldKeys = @($state.HeldKeys); fullscreen = $state.Fullscreen; notification = $state.Notification; foreground = $state.Foreground }
+      $res = [ordered]@{ ok = $true; action = 'input_state'; held = $state.Held; heldKeys = @($state.HeldKeys); fullscreen = $state.Fullscreen; notification = $state.Notification; foreground = $state.Foreground; lastInputAgeMs = $state.LastInputAgeMs }
+      $chkHwnd = [int64](Get-Prop $inputObject 'targetHwnd' 0)
+      if ($chkHwnd -gt 0) {
+        $alive = [WindowsComputerUseNative]::IsWindow([IntPtr]$chkHwnd) -and [WindowsComputerUseNative]::IsWindowVisible([IntPtr]$chkHwnd)
+        $res['targetAlive'] = $alive
+        if ($alive -and [WindowsComputerUseNative].GetMethod('IsIconic') -ne $null) {
+          $res['targetMinimized'] = [bool][WindowsComputerUseNative]::IsIconic([IntPtr]$chkHwnd)
+        }
+      }
+      return $res
     }
     "release_input" {
       $inputLease = Enter-DesktopInput -Skip:$background

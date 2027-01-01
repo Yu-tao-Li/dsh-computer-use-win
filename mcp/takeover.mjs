@@ -1146,17 +1146,35 @@ export class TakeoverControl {
   // The helper's Windows process id, which the backend watches during input.
   // Under WSL the child's own pid is that of the interop process (#79).
   get helperProcessId() { return this.child ? (this.helperPid || this.child.pid || 0) : 0; }
-  // Whether the user is in the middle of input-method text (pinyin typed, not
-  // committed yet), from the stop listener's keyboard hook and candidate window
-  // detection. Null while the helper is not running unless ensureStarted is set.
-  async composing({ ensureStarted = false, timeoutMs } = {}) {
+  // Read on-demand IME composition and keyboard timing state (no key content)
+  // from the stop listener helper. Null while the helper is not running unless
+  // ensureStarted is set.
+  async inputState({ ensureStarted = false, timeoutMs } = {}) {
     if (this.helperDisabled) return null;
     if (!this.hasLiveHelper() || this.starting) {
       if (!ensureStarted) return null;
       const ready = await this.ensureStartedForComposing(timeoutMs !== undefined ? { timeoutMs } : undefined);
       if (!ready) return null;
     }
-    try { return (await this.command('input_state')).composing === true; } catch { return null; }
+    try {
+      const res = await this.command('input_state');
+      const rawAge = Number(res?.lastUserKeyAgeMs);
+      const rawUptime = Number(res?.helperUptimeMs);
+      return {
+        composing: res?.composing === true,
+        lastUserKeyAgeMs: Number.isFinite(rawAge) && rawAge >= 0 ? rawAge : null,
+        helperUptimeMs: Number.isFinite(rawUptime) && rawUptime >= 0 ? rawUptime : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+  // Whether the user is in the middle of input-method text (pinyin typed, not
+  // committed yet), from the stop listener's keyboard hook and candidate window
+  // detection. Null while the helper is not running unless ensureStarted is set.
+  async composing({ ensureStarted = false, timeoutMs } = {}) {
+    const state = await this.inputState({ ensureStarted, timeoutMs });
+    return state === null ? null : state.composing === true;
   }
   // A quiet lease (browser-lane calls) checks the stopped state and counts as an
   // action in progress, but neither shows the indicator nor arms the stop keys.

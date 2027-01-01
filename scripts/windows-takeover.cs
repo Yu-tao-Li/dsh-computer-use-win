@@ -970,7 +970,7 @@ namespace DshTakeover {
     // Tab), as positions in the stream of their keys; when that letter came,
     // in milliseconds of composeClock.
     readonly System.Diagnostics.Stopwatch composeClock = System.Diagnostics.Stopwatch.StartNew();
-    long keyCount, letterAt = -1, letterIndex = -1, commitIndex = -1;
+    long keyCount, letterAt = -1, letterIndex = -1, commitIndex = -1, lastUserKeyAt = -1;
     bool? testIme, testImeCandidate, testSystemDown;
     readonly bool testMode;
     readonly CommandJson json = new CommandJson();
@@ -1397,7 +1397,7 @@ namespace DshTakeover {
             cancel.Set();object id;command.TryGetValue("id",out id);if(id!=null)Emit(new {id=id,ok=true});continue;
           }
           if(Get(command,"command","")=="input_state"){
-            object id;command.TryGetValue("id",out id);Emit(new {id=id,ok=true,composing=Composing()});continue;
+            object id;command.TryGetValue("id",out id);Emit(new {id=id,ok=true,composing=Composing(),lastUserKeyAgeMs=LastUserKeyAgeMs(),helperUptimeMs=composeClock.ElapsedMilliseconds});continue;
           }
           dispatcher.BeginInvoke((Action)(() => Dispatch(command)));
         }
@@ -1890,6 +1890,13 @@ namespace DshTakeover {
       bool? native = testMode && testIme.HasValue ? testIme : Native.ImeNative();
       return native != false;
     }
+    // Milliseconds since the last non-plugin keyboard event observed by this
+    // helper (timing only, no key content). -1 before any user key is seen.
+    long LastUserKeyAgeMs() {
+      long at, now = composeClock.ElapsedMilliseconds;
+      lock (keyState) { at = lastUserKeyAt; }
+      return at < 0 ? -1L : Math.Max(0L, now - at);
+    }
     static int Modifier(int vk) {
       if (vk == 0x11 || vk == 0xA2 || vk == 0xA3) return 1;
       if (vk == 0x12 || vk == 0xA4 || vk == 0xA5) return 2;
@@ -1947,8 +1954,12 @@ namespace DshTakeover {
       // leave the key down for every app, and a stuck Esc cancels every drag and
       // drop until it is pressed again (#99). The hook runs before Windows updates
       // the key's asynchronous state, so GetAsyncKeyState still shows the press.
-      if (!down) { physicalDown.Remove(vk); return swallowed.Remove(vk) && !SystemKeyDown(vk); }
+      if (!down) {
+        if (physicalDown.Remove(vk)) lastUserKeyAt = composeClock.ElapsedMilliseconds;
+        return swallowed.Remove(vk) && !SystemKeyDown(vk);
+      }
       physicalDown.Add(vk);
+      lastUserKeyAt = composeClock.ElapsedMilliseconds;
       TrackComposition(vk);
       if (swallowed.Contains(vk)) return true;
       int modifiers = 0; foreach (int key in physicalDown) modifiers |= Modifier(key);
