@@ -1,5 +1,5 @@
 name: CI
-run-name: "Windows · Check the combined package under interruption and recovery"
+run-name: "Windows · Check the painted connector guidance against the previous view"
 on:
   workflow_dispatch:
 permissions:
@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         build: [candidate]
-        suite: [form, handoff, transfer, desktop, quiet-ps51, quiet-ps7, wizard-background, wizard-current, connector, health]
+        suite: [connector]
     name: Installed ${{ matrix.build }} / ${{ matrix.suite }}
     runs-on: windows-latest
     timeout-minutes: 13

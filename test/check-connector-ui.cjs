@@ -48,6 +48,16 @@ app.whenReady().then(async()=>{
         const set=x=>read('setConnection('+JSON.stringify(x)+')');
         await until(s=>s.heading && !s.hidden);
         const before=await read('document.activeElement?.id||""');
+        const afterPaint = () => read('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+        const capture = async region => {
+          const shot=await win.webContents.capturePage(region,{stayHidden:true});
+          assert.ok(!shot.isEmpty());
+          return shot.toPNG();
+        };
+        const screen={x:0,y:0,width:popup?320:360,height:700};
+        await read('document.fonts.ready.then(()=>true)');
+        await afterPaint();
+        const waitingImage=await capture(screen);
         const denied=zh?'连接被拒绝':'Connection denied';
         for(const state of ['waiting','off']){
           await set({state,hostDiag:blocked});
@@ -64,11 +74,22 @@ app.whenReady().then(async()=>{
               return {x:0, y:0, width:innerWidth, height:Math.ceil(el.getBoundingClientRect().bottom+10)};
             })()`);
             assert.ok(region.height>60 && region.height<=700,JSON.stringify(region));
-            const image=await win.webContents.capturePage(region,{stayHidden:true});
-            assert.ok(!image.isEmpty());
+            const instant=await capture(screen);
+            await afterPaint();
+            const image=await capture(screen);
+            await afterPaint();
+            const check=await capture(screen);
+            const final=await dom();
+            assert.equal(final.heading,denied);
+            assert.equal(final.hidden,true);
+            assert.equal(final.focused,before);
+            assert.equal(final.advice,s.advice);
+            console.log('PAINT',folder,lang,page,JSON.stringify({staleImmediate:instant.equals(waitingImage),updated:!image.equals(waitingImage),stable:image.equals(check)}));
+            assert.ok(!image.equals(waitingImage),'denial must be visible');
+            assert.ok(image.equals(check),'paint must be stable after two frames');
             const file=folder+'-'+page+'-'+locale+'.png';
             console.log('SYNTHETIC',file,region.width,region.height);
-            fs.writeFileSync(join(dir,file),image.toPNG());
+            fs.writeFileSync(join(dir,file),await capture(region));
           }
         }
         await set({state:'paused',allowed:false,hostDiag:blocked});
