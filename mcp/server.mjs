@@ -7594,6 +7594,7 @@ function reconcileDesktopWindowsState(windows, request, { skipReconcileRemoval =
         title: win.name ?? win.title ?? '',
         className: win.className ?? '',
         ...(typeof win.className === 'string' && win.className.trim() ? { nativeClassName: win.className.trim() } : {}),
+        ...(win.desktop === 'background' ? { desktop: 'background' } : {}),
         listedClassName: win.className ?? '',
         dialogMeta: win.dialogMeta ?? null,
         ...(isWinMinimized ? { minimized: true, isMinimized: true } : {}),
@@ -7691,7 +7692,7 @@ function reconcileDesktopWindowsState(windows, request, { skipReconcileRemoval =
   return detectedDialogs;
 }
 
-function upsertAuthoritativeWindowObservation(obs, { fallbackHwnd = null, tree = null } = {}) {
+function upsertAuthoritativeWindowObservation(obs, { fallbackHwnd = null, tree = null, desktop = obs?.desktop } = {}) {
   if (!obs || typeof obs !== 'object') return '';
   const rawHwnd = obs.hwnd ?? obs.nativeWindowHandle ?? fallbackHwnd;
   const hwndKey = normalizeHwndKey(rawHwnd);
@@ -7712,6 +7713,7 @@ function upsertAuthoritativeWindowObservation(obs, { fallbackHwnd = null, tree =
   setBoundedMap(knownDesktopWindows, hwndKey, {
     ...prev,
     nativeWindowHandle: Number(rawHwnd),
+    ...(desktop === 'background' ? { desktop } : {}),
     ...(obsPid > 0 ? { processId: obsPid } : {}),
     ...(obs.processName || tree?.processName ? { processName: obs.processName || tree?.processName } : {}),
     ...(obs.title ? { title: obs.title } : {}),
@@ -7894,6 +7896,7 @@ function rebuildModalEntryFallback(hwndKey, knownWin = null) {
       },
       window: {
         nativeWindowHandle: relayEntry.dialogHandle,
+        desktop: cachedWin?.desktop,
         processId: relayEntry.browserPid ?? null,
         name: relayEntry.dialogTitle ?? '',
         ownerWindowHandle: relayEntry.ownerWindowHandle ?? null,
@@ -11991,11 +11994,15 @@ async function waitForSafeMoment(request, args = {}) {
 // target a call follows the window this series last worked in.
 const HIDDEN_FREE = new Set(['health', 'list_windows', 'wait']);
 let hiddenList = { at: 0, windows: [] }, lastWindow = null;
+function invalidateHiddenList() { hiddenList = { at: 0, windows: [] }; }
 async function hiddenWindows() {
-  if (Date.now() - hiddenList.at < 1000) return hiddenList.windows;
+  const previous = hiddenList;
+  if (Date.now() - previous.at < 1000) return previous.windows;
   const listed = await dispatchBackend('list_windows', { includeInvisible: true, maxWindows: 200, _wcuQuiet: true, _wcuImageData: false }, 10000, undefined, 'background');
-  hiddenList = { at: Date.now(), windows: listed.windows ?? [] };
-  return hiddenList.windows;
+  // An older lookup must not repopulate the cache after a newer list or launch.
+  const windows = listed.windows ?? [];
+  if (hiddenList === previous) hiddenList = { at: Date.now(), windows };
+  return windows;
 }
 const hasWindowTarget = args => args.nativeWindowHandle != null || args.processId != null || !!args.windowTitle?.trim();
 function followsHidden() {
@@ -13949,7 +13956,7 @@ async function callToolInner(name, args, request) {
         if (hiddenOutcome.ok) {
           // A new dialog may have opened since the last routing lookup. The public
           // list can be filtered, so invalidate the full cache rather than replacing it.
-          hiddenList.at = 0;
+          invalidateHiddenList();
           const windows = (hiddenOutcome.hidden.windows ?? []).map(window => ({ ...window, desktop: 'background' }));
           result.windows = [...(result.windows ?? []), ...windows];
           if (windows.length) result.hiddenDesktop = 'Windows marked desktop:"background" are on DSH\'s hidden desktop, apart from the user\'s screen. Target them by nativeWindowHandle; they take UI Automation and window-message actions, not real pointer or keyboard input.';
@@ -15274,7 +15281,7 @@ async function observationText(action, args, request, { explicitMaxWidth = false
     if (Number.isSafeInteger(obsHwndNum) && obsHwndNum > 0 && !backgroundDesktop && args.scope !== 'desktop' && lastWindow?.desk !== 'background') {
       rememberWindow('current', obsHwndNum);
     }
-    upsertAuthoritativeWindowObservation(window, { tree: result.tree });
+    upsertAuthoritativeWindowObservation(window, { tree: result.tree, desktop: result.desktop });
   }
   indexDesktopObservationElements(result, window?.hwnd ?? args.nativeWindowHandle);
   markDesktopWebObservation(action, args, result, window, request);
@@ -23711,10 +23718,11 @@ async function launchApp(args, request) {
     try {
       let result = await runBackendOn('background', 'launch_app', { ...plain, activate: false }, 30000, request);
       flushDeferredMotwTaints(request);
-      hiddenList.at = 0;
+      invalidateHiddenList();
       const opened = firstObservedNewWindow(result.observedNewWindows);
       if (Array.isArray(result.observedNewWindows) && result.observedNewWindows.length > 0) {
-        reconcileDesktopWindowsState(result.observedNewWindows, request, { skipReconcileRemoval: true });
+        const windows = result.observedNewWindows.map(w => ({ ...w, desktop: 'background' }));
+        reconcileDesktopWindowsState(windows, request, { skipReconcileRemoval: true });
       }
       if (opened) {
         rememberWindow('background', opened.nativeWindowHandle);

@@ -9,7 +9,7 @@ jobs:
       fail-fast: false
       matrix:
         shell: [powershell.exe, pwsh.exe]
-        mode: [control, current]
+        mode: [control, current, expired]
     name: "${{ matrix.mode }} • ${{ matrix.shell }}"
     runs-on: windows-latest
     timeout-minutes: 10
@@ -24,17 +24,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 5
+          fetch-depth: 8
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
-      - name: Compare against the unchanged routing and input backend from main
+      - name: Compare against the unchanged desktop routing from the reviewed PR
         if: matrix.mode == 'control'
         run: |
-          git restore --source=c9bf1b8476f209ee5c2bc4b94b1fac1dff0331f9 -- mcp scripts
-          git diff --exit-code c9bf1b8476f209ee5c2bc4b94b1fac1dff0331f9 -- mcp scripts
+          git restore --source=f03250deb7d747ac3eda20d74042a819d975cddf -- mcp
+          git diff --exit-code f03250deb7d747ac3eda20d74042a819d975cddf -- mcp
+      - name: Exercise the expired classification fallback in a separate copy
+        if: matrix.mode == 'expired'
+        shell: pwsh
+        run: |
+          $p='mcp/server.mjs'
+          $code=[IO.File]::ReadAllText($p)
+          $ttl='const MODAL_CLASSIFICATION_TTL_MS = 120_000;'
+          if (!$code.Contains($ttl)) {throw 'No classification expiry control'}
+          [IO.File]::WriteAllText($p,$code.Replace($ttl,'const MODAL_CLASSIFICATION_TTL_MS = 900;'))
       - name: Check dialogs in real hidden windows
         shell: pwsh
         run: |
@@ -42,13 +51,16 @@ jobs:
           $o=node test/background-desktop.mjs 2>&1
           $code=$LASTEXITCODE
           $o | Write-Output
-          if ('${{ matrix.mode }}' -eq 'current') {
+          if ('${{ matrix.mode }}' -ne 'control') {
             if ($code -ne 0 -or "$o" -notmatch 'hiddenChoicePreserved') { throw 'New window signals were not preserved' }
           } elseif ($code -ne 0) {
             if ("$o" -notmatch 'No top-level window matched|WORKFLOW_HANDOFF_REQUIRED') { throw 'Unexpected control failure' }
             Write-Host 'CONTROL stale lookup or unreachable request reproduced'
           } else { Write-Host 'CONTROL did not reproduce' }
           exit 0
+      - name: Restore the normal classification lifetime
+        if: ${{ !cancelled() && matrix.mode == 'expired' }}
+        run: git restore --source=HEAD -- mcp/server.mjs
       - name: Verify settings including the real asynchronous restore
         if: ${{ !cancelled() }}
         run: node test/v7-tierA-settings-cli-web.mjs

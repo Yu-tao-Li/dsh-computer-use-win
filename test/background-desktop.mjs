@@ -379,7 +379,7 @@ static class Fields {
   const stateFile = path.join(root, 'desktop.json');
   await writeFile(stateFile, JSON.stringify({name:owner.name}));
   client = new McpTestClient(process.execPath, [path.join(repo, 'mcp/server.mjs')], {
-    env: {...process.env, WCU_BACKGROUND_FILE:stateFile, WCU_DSH_HOST:'1', WCU_WORK_MODE:'quiet', WCU_BROWSER_LANE:'off'},
+    env: {...process.env, WCU_BACKGROUND_FILE:stateFile, WCU_TEST_NO_TAKEOVER:'1', WCU_DSH_HOST:'1', WCU_WORK_MODE:'quiet', WCU_BROWSER_LANE:'off'},
   });
   await client.init();
   const setup = {nativeWindowHandle:newWindow.nativeWindowHandle};
@@ -399,9 +399,9 @@ static class Fields {
   await call('accessibility_tree',{nativeWindowHandle:twin.nativeWindowHandle});
   await delay(1100);
   const reply = await client.call('windows_computer_use_close_window',dlg);
-  assert.equal(reply.isError,true);
   const blocked = JSON.parse(reply.content[0].text);
   assert.equal(blocked.code,'WCU_BACKGROUND_DESKTOP_LIMIT');
+  assert.equal(reply.isError,true);
   assert.equal(blocked.outcomeState,'not_dispatched');
   assert.ok(!blocked.handoffSuspend && !blocked.handoff);
   await assert.rejects(readFile(path.join(root,'decision.txt')),{code:'ENOENT'});
