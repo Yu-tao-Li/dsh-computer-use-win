@@ -7,6 +7,7 @@ const {setTimeout:wait}=require('node:timers/promises');
 const blocked={stage:'connect',reason:'access_denied',errorCode:'EACCES',win32Error:5};
 const mos=fs.readFileSync(join(__dirname,'popup-mock.js'),'utf8');
 app.disableHardwareAcceleration();
+app.on('window-all-closed',()=>{});
 app.whenReady().then(async()=>{
   const requests=[];
   session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(d,cb)=>{requests.push(d.method);cb({cancel:true});});
@@ -19,10 +20,10 @@ app.whenReady().then(async()=>{
     for (const page of ['popup','library']){
       const popup=page==='popup';
       const html=fs.readFileSync(join(copy,page+'.html'),'utf8').replace(/<script [^>]*><\/script>/g,'').replace('</body>','<script src="test-api.js"></script><script '+(popup?'':'type="module" ')+'src="'+page+'.js"></script></body>');
-      fs.writeFileSync(join(copy,'test.html'),html);
+      fs.writeFileSync(join(copy,page+'-test.html'),html);
       const win=new BrowserWindow({show:false,useContentSize:true,width:popup?320:360,height:700,webPreferences:{backgroundThrottling:false}});
       try{
-        await win.loadFile(join(copy,'test.html'));
+        await win.loadFile(join(copy,page+'-test.html'));
         const read=js=>win.webContents.executeJavaScript(js);
         const dom=()=>read(`(()=>{
           const value=id=>document.getElementById(id);
