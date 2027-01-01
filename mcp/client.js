@@ -8631,7 +8631,7 @@ window.__ModuleLoader__.load({
         const initialReport={ok:true,overall:block.overall||'ok',layers:Array.isArray(block.layers)?block.layers:[],fixActions:Array.isArray(block.fixActions)?block.fixActions:[],checkedAt:block.checkedAt,...(block.summaryCounts?{summaryCounts:block.summaryCounts}:{}),...(block.wsl2?{wsl2:block.wsl2}:{}),...(block.hibernation?{hibernation:block.hibernation}:{})};
         return h('div',{className:'wcu-cmd-block','data-wincu-command':'done','data-wincu-cmd-kind':'doctor'},
           h('style',null,commandCss+inlineWidgetCss),
-          h('div',{className:'wcu-command'},mouseIcon(),h('span',{className:'wcu-command-title'},t('cmdDoctorTitle')),h('span',{className:'wcu-command-sep','aria-hidden':true},'·'),h('span',{className:'wcu-command-text'},visibleText||t('doctorTitle'))),
+          h('div',{className:'wcu-command'},mouseIcon(),h('span',{className:'wcu-command-title'},t('cmdDoctorTitle')),h('span',{className:'wcu-command-sep','aria-hidden':true},'·'),h('span',{className:'wcu-command-text',style:{whiteSpace:'normal',overflowWrap:'anywhere'},title:visibleText},visibleText.split('\n')[0]||t('doctorTitle'))),
           h(DoctorPanel,{t,initialReport,compact:true,liveExtensionActions:true,onOpenExtensionGuide:()=>t('doctorExtGuideFallback'),onOpenStore:()=>t('doctorOpenStoreFallback')}));
       }
       if(block&&(block.cmd==='pause'||block.cmd==='resume')){

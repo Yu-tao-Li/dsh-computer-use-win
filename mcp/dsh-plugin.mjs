@@ -18,7 +18,7 @@ import { PLAN_NUDGE_TEXT, REDUNDANT_PLAN_ANCHOR_TAG, WORKING_ANCHOR_HANDOFF_STAT
 import { systemLocale } from './overlay-strings.mjs';
 import { DESKTOP_ONLY_TOOLS, TOOL_NAMES } from './catalog.mjs';
 import { defaultExtensionPipeName, pluginDataRoot, sharedExtensionDataPath, sharedExtensionDataRoot } from './data-paths.mjs';
-import { settingsMode,findOwnEntry,bridgeSupport,bridgeDiagnostics,resolveHostBridge,classifyBridgeStartupError } from './host-compat.mjs';
+import { settingsMode,findOwnEntry,bridgeSupport,bridgeDiagnostics,hostTools,resolveHostBridge,classifyBridgeStartupError } from './host-compat.mjs';
 import { effectiveSignInPolicyKey, isSignInPolicyTightening } from './browser-signin-policy.mjs';
 import {
   EVIDENCE_DIGEST_MAX_CHARS,
@@ -8504,12 +8504,26 @@ export async function apply(ctx, config) {
                 if (ops.subcommand === 'doctor') {
                   const report = await runDoctorNow();
                   const layerSummary = report.layers.map(l => `${l.label || l.id}: ${l.status}`).join(' · ');
-                  // Chat switches and global registration answer different questions.
-                  const chat = report.layers[0]?.code === 'NO_CONTROL_TOOLS' ? report.layers[0].summary
-                    : sessionId ? statusFor(resolveSessionState({
-                      sessionId, session, agent, excludeOpenSlashCommands: true,
-                      excludeCommandId: commandId ?? findOpenWincuCommandId(session, rawInput),
-                    })) : '';
+                  const view = sessionId && resolveSessionState({
+                    sessionId, session, agent, excludeOpenSlashCommands: true,
+                    excludeCommandId: commandId ?? findOpenWincuCommandId(session, rawInput),
+                  });
+                  let chat = view ? statusFor(view) : '';
+                  if (view && !view.officialDesktop && report.layers[0]?.code === 'NO_CONTROL_TOOLS') {
+                    chat = report.layers[0].summary;
+                  } else if (agent && (view?.wincuDesktop || view?.browser) && report.layers[0]?.status === 'ok') {
+                    // A code-mode registry can expose only run_code. It cannot prove that tools are missing.
+                    let tools;
+                    try { tools = hostTools(ctx.tools, agent); } catch {}
+                    const visible = Array.isArray(tools) && tools.some(t => t?.name?.startsWith('mcp__wincu__'));
+                    if (!visible) {
+                      const hidden = Array.isArray(tools) && !tools.some(t => t?.name === 'run_code');
+                      const note = hidden
+                        ? (isZh ? '当前工具列表中没有 CUWin' : 'CUWin is missing from this chat’s tool list')
+                        : (isZh ? '暂时无法确认本对话的工具列表' : 'This chat’s tool list could not be verified');
+                      chat = `${note} · ${chat}`;
+                    }
+                  }
                   const headline = isZh
                     ? `全局自检：${report.overall.toUpperCase()}（${layerSummary}）`
                     : `Global Doctor: ${report.overall.toUpperCase()} (${layerSummary})`;

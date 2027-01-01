@@ -3644,7 +3644,7 @@ app.whenReady().then(async()=>{
 
     // (b) Outside Settings (/wincu doctor liveExtensionActions): sends POST openStore=firefox (NOT edge),
     //     and falls back to path-localized Firefox AMO URL (without ?hl=) when store open fails.
-    const fxDoctorCmd={kind:'success',text:'Doctor check\n<!--wcu-cmd:v1:'+JSON.stringify({
+    const fxDoctorCmd={kind:'success',text:'本对话：桌面操控 关 · 浏览器操控 关\n全局自检：WARN\n<!--wcu-cmd:v1:'+JSON.stringify({
       cmd:'doctor',overall:'warn',
       layers:[
         {index:1,id:'desktop_backend',status:'ok',healthy:true,summary:'ok',detail:''},
@@ -3657,6 +3657,9 @@ app.whenReady().then(async()=>{
     await until("!document.querySelector('#command-row [data-wincu-doctor]')");
     await evaluate("window.fetchCalls=[];window._a4StoreStatus=200;window.renderCommand("+JSON.stringify(fxDoctorCmd)+",'zh');void 0");
     await until("!!document.querySelector('#command-row [data-wincu-doctor-fix=open_store]')");
+    const chatSummary=await evaluate(`(()=>{const text=document.querySelector('#command-row [data-wincu-cmd-kind=doctor] .wcu-command-text');
+      return [text.textContent,text.title,getComputedStyle(text).whiteSpace];})()`);
+    assert.deepEqual(chatSummary,['本对话：桌面操控 关 · 浏览器操控 关','本对话：桌面操控 关 · 浏览器操控 关\n全局自检：WARN','normal']);
     await evaluate("document.querySelector('#command-row [data-wincu-doctor-fix=open_store]').click()");
     await until("document.querySelector('#command-row [data-wincu-doctor-ext-action]')?.dataset.wincuDoctorExtAction==='store-opened'");
     assert.ok(await evaluate("window.fetchCalls.some(c=>c.method==='POST'&&c.url==='/dsh-computer-use-win/api/browser-extension?openStore=firefox&hl=zh-CN')"),'Outside-settings DoctorPanel opens Firefox AMO store');

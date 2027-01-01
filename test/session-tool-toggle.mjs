@@ -479,7 +479,19 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       assert.equal(diagnosis.result.kind, 'success');
       assert.match(diagnosis.result.text, statusRe(enabled, enabled));
       assert.match(diagnosis.result.text, /全局自检|Global Doctor/);
+      assert.doesNotMatch(diagnosis.result.text, /当前工具列表中没有|missing from this chat/);
     }
+    // A separate host restriction can hide tools even though this chat is switched on.
+    const deny = hostTools(host.tools, agentB).map(t => t.name).filter(name => name.startsWith('mcp__wincu__'));
+    const limited = agentB.ctx.inject(['tools'], ctx => ctx.tools.restrict({ deny }));
+    try {
+      await limited;
+      assert.equal(hostTools(host.tools, agentB).some(t => deny.includes(t.name)), false);
+      const diagnosis = await executeCommand(host.commandRuntime, agentB, '/wincu doctor');
+      assert.match(diagnosis.result.text, /当前工具列表中没有|missing from this chat/);
+      assert.match(diagnosis.result.text, statusRe(true, true));
+    } finally { await limited.dispose(); }
+    assert.equal(hostTools(host.tools, agentB).filter(t => deny.includes(t.name)).length, 26);
     assert.equal(hostTools(host.tools).filter(t => t.name.startsWith('mcp__wincu__')).length, 26);
 
     // tools.execute(agentA) & tools/pre-execute waterfall fail closed with 0 PS spawns
@@ -1735,6 +1747,10 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
         assert.equal(docL1.facts.bridgeState, 'connected');
         assert.equal(docL1.facts.registeredTools, 1);
         assert.match(docL1.detail, /按需加载|on demand/);
+        const ptcCheck = await executeCommand(ptcHost.commandRuntime, agentA, '/wincu doctor');
+        assert.doesNotMatch(ptcCheck.result.text, /当前工具列表中没有|missing from this chat/);
+        const officialCheck = await executeCommand(ptcHost.commandRuntime, agentB, '/wincu doctor');
+        assert.match(officialCheck.result.text, /DSH 官方|DSH Official/);
         assert.equal(docL1.facts.bridgeStartupErrorCode, undefined);
 
         const runPtcCode = async (agent, toolStep, id, payload) => (await ptcHost.tools.execute({

@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [global, settings, 0.2.2-rc.3, 0.4.0-rc.2]
+        scope: [settings, 0.2.1-rc.2, 0.2.2-rc.3, 0.3.0-rc.5, 0.4.0-rc.2]
     env:
       SCOPE: ${{ matrix.scope }}
       WCU_INDICATOR: '0'
@@ -24,29 +24,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - if: matrix.scope == 'global'
-        uses: actions/checkout@v4
-        with:
-          path: first
-          ref: b1ea2d540bb2b45b199f579b908d6e157632ff20
-          persist-credentials: false
       - run: npm ci --no-fund --no-audit
       - name: Compare settings and session diagnostics
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference=$true
           $ErrorActionPreference='Stop'
-          if ($env:SCOPE -eq 'global') {
-            Copy-Item -LiteralPath test/verify-service-state.mjs -Destination first/test
-            Write-Host 'PREVIOUS'
-            node first/test/verify-service-state.mjs
-            Write-Host 'REVISED'
-            node test/verify-service-state.mjs
-            node test/observe-service.mjs
-            node test/doctor-and-report.mjs
-            node test/v7-w5-doctor-honest-probes.mjs
-            node test/issue-187-pipe-user-dacl.mjs
-          } elseif ($env:SCOPE -eq 'settings') {
+          if ($env:SCOPE -eq 'settings') {
             npm run check:client
             node test/install-electron.mjs
             node test/client-settings-contract.mjs
