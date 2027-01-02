@@ -114,43 +114,6 @@ try {
   assert.equal(browserResult.path,missingBrowser);
   assert.equal(browserResult.failure.reason,'notFound');
   await settings.update(entry.options.id,{browserPath:''});
-  // Issue #312: /api/hyperv reads the newly persisted settings immediately, before the 250 ms poll.
-  {
-    const hypervHandler = routes.get('/dsh-computer-use-win/api/hyperv');
-    assert.equal(typeof hypervHandler, 'function', 'Host must register /api/hyperv');
-    await settings.update(entry.options.id, { desktopTarget: 'hyperv', vmBackend: 'winrm', remoteHost: '192.168.56.20' });
-    const postStaleBackend = Readable.from([JSON.stringify({ expectedBackend: 'hyperv', expectedTarget: 'OldVM' })]);
-    postStaleBackend.method = 'POST';
-    postStaleBackend.url = '/dsh-computer-use-win/api/hyperv';
-    postStaleBackend.headers = { 'x-wcu-request': '1' };
-    let staleBackendRes;
-    await hypervHandler(postStaleBackend, {
-      writeHead(status) { staleBackendRes = { status }; },
-      end(body) { staleBackendRes.body = JSON.parse(body); },
-    });
-    assert.equal(staleBackendRes.status, 409, 'Immediate POST before 250 ms poll must see newly saved winrm backend');
-    assert.equal(staleBackendRes.body.errorCode, 'WCU_VM_TARGET_CHANGED');
-    const postStaleHost = Readable.from([JSON.stringify({ expectedBackend: 'winrm', expectedTarget: '192.168.56.10' })]);
-    postStaleHost.method = 'POST';
-    postStaleHost.url = '/dsh-computer-use-win/api/hyperv';
-    postStaleHost.headers = { 'x-wcu-request': '1' };
-    let staleHostRes;
-    await hypervHandler(postStaleHost, {
-      writeHead(status) { staleHostRes = { status }; },
-      end(body) { staleHostRes.body = JSON.parse(body); },
-    });
-    assert.equal(staleHostRes.status, 409, 'Immediate POST before 250 ms poll must see newly saved remoteHost');
-    assert.equal(staleHostRes.body.errorCode, 'WCU_VM_TARGET_CHANGED');
-    let probeImmediate;
-    await hypervHandler({ method: 'GET', url: '/dsh-computer-use-win/api/hyperv?backend=winrm', headers: { 'x-wcu-request': '1' } }, {
-      writeHead(status) { probeImmediate = { status }; },
-      end(body) { probeImmediate.body = JSON.parse(body); },
-    });
-    assert.equal(probeImmediate.status, 200);
-    assert.equal(probeImmediate.body.backend, 'winrm');
-    assert.equal(probeImmediate.body.details?.targetHost, '192.168.56.20', 'Immediate GET probe must read freshly saved remoteHost before poll');
-    await settings.update(entry.options.id, { desktopTarget: 'quiet', vmBackend: 'hyperv', remoteHost: '' });
-  }
   // #74: the overlay follows the DSH interface language, which the real settings
   // service exposes as the `locale` entry's preference; a change is announced
   // with settings/document-updated. No choice means the system locale.
@@ -438,6 +401,58 @@ try {
     await until(()=>hostTools(tools).length===26);
   }finally{process.off('unhandledRejection',onRejection);}
   assert.deepEqual(rejected,[],'A desktop that cannot start rejects nothing outside the adapter');
+  // Issue #312: /api/hyperv reads newly persisted settings immediately across the 250 ms poll boundary.
+  // Settle desired/liveFile on 192.168.56.10 first so a stale cached reader would observably return .10.
+  {
+    const hypervHandler = routes.get('/dsh-computer-use-win/api/hyperv');
+    assert.equal(typeof hypervHandler, 'function', 'Host must register /api/hyperv');
+    const callHypervPost = async body => {
+      const req = Readable.from([JSON.stringify(body)]);
+      req.method = 'POST';
+      req.url = '/dsh-computer-use-win/api/hyperv';
+      req.headers = { 'x-wcu-request': '1' };
+      let res;
+      await hypervHandler(req, {
+        writeHead(status) { res = { status }; },
+        end(text) { res.body = JSON.parse(text); },
+      });
+      return res;
+    };
+    const callHypervGet = async () => {
+      let res;
+      await hypervHandler({ method: 'GET', url: '/dsh-computer-use-win/api/hyperv?backend=winrm', headers: { 'x-wcu-request': '1' } }, {
+        writeHead(status) { res = { status }; },
+        end(text) { res.body = JSON.parse(text); },
+      });
+      return res;
+    };
+    await settings.update(entry.options.id, { desktopTarget: 'hyperv', vmBackend: 'winrm', remoteHost: '192.168.56.10' });
+    await until(async () => {
+      const live = JSON.parse(await readFile(liveFile, 'utf8'));
+      return live.desktopTarget === 'hyperv' && live.vmBackend === 'winrm' && live.remoteHost === '192.168.56.10';
+    });
+    const probeFirst = await callHypervGet();
+    assert.equal(probeFirst.status, 200);
+    assert.equal(probeFirst.body.backend, 'winrm');
+    assert.equal(probeFirst.body.details?.targetHost, '192.168.56.10', 'Settled GET probe sees initial WinRM host');
+    await settings.update(entry.options.id, { remoteHost: '192.168.56.20' });
+    const staleHostRes = await callHypervPost({ expectedBackend: 'winrm', expectedTarget: '192.168.56.10' });
+    assert.equal(staleHostRes.status, 409, 'Immediate POST before 250 ms poll must see newly saved remoteHost');
+    assert.equal(staleHostRes.body.errorCode, 'WCU_VM_TARGET_CHANGED');
+    const staleBackendRes = await callHypervPost({ expectedBackend: 'hyperv', expectedTarget: 'OldVM' });
+    assert.equal(staleBackendRes.status, 409, 'Immediate POST before 250 ms poll must see winrm backend');
+    assert.equal(staleBackendRes.body.errorCode, 'WCU_VM_TARGET_CHANGED');
+    const probeImmediate = await callHypervGet();
+    assert.equal(probeImmediate.status, 200);
+    assert.equal(probeImmediate.body.backend, 'winrm');
+    assert.equal(probeImmediate.body.details?.targetHost, '192.168.56.20', 'Immediate GET probe before 250 ms poll must return freshly saved 192.168.56.20 instead of cached .10');
+    await until(async () => JSON.parse(await readFile(liveFile, 'utf8')).remoteHost === '192.168.56.20');
+    const probeAfterPoll = await callHypervGet();
+    assert.equal(probeAfterPoll.status, 200);
+    assert.equal(probeAfterPoll.body.details?.targetHost, '192.168.56.20', 'GET probe after 250 ms poll remains consistent');
+    await settings.update(entry.options.id, { desktopTarget: 'quiet', vmBackend: 'hyperv', remoteHost: '' });
+    await until(async () => JSON.parse(await readFile(liveFile, 'utf8')).desktopTarget === 'quiet' && hostTools(tools).length === 26);
+  }
   const settingsMatrix=process.env.WCU_TEST_ALL_SETTINGS==='1'
     ?await (await import('./settings-matrix.mjs')).runSettingsMatrix({settings:new (await load('@deepseek-ai/dsh-api-settings-controller')).SettingsController(ctx),namespace:entry.options.id,liveFile,documentPath:editor.documentPath,until,root}):undefined;
   const report={passed:true,hostVersion:require('@deepseek-ai/dsh/package.json').version,bridgeVersion:require('@deepseek-ai/dsh-mcp-client/package.json').version,

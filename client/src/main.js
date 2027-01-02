@@ -6686,6 +6686,7 @@ window.__ModuleLoader__.load({
           .catch(()=>{if(!cancelled&&backend==='virtualbox')setVmProbes(prev=>({...prev,[backend]:{backend,ok:false}}));});
         return ()=>{cancelled=true;};
       },[view.computerUseEnabled,view.desktopTarget,view.vmBackend,savedProbeTarget,vmRefresh]);
+      const VM_SETTING_KEYS=['computerUseEnabled','desktopTarget','vmBackend','remoteHost','hypervVm','virtualboxVm'];
       const activeVmIdentity=JSON.stringify([view.computerUseEnabled,view.desktopTarget,view.vmBackend,view.remoteHost,view.hypervVm,view.virtualboxVm]);
       const lastVmIdentityRef=React.useRef(activeVmIdentity);
       React.useEffect(()=>{
@@ -6827,7 +6828,7 @@ window.__ModuleLoader__.load({
             &&(latestSaved.vmBackend||'hyperv')===backend&&(latestView.vmBackend||'hyperv')===backend
             &&targetOf(latestSaved)===expectedTarget&&targetOf(latestView)===expectedTarget;
         };
-        if(!stillSameSelection()||(backend==='winrm'&&'remoteHost' in typed)||(backend==='hyperv'&&'hypervVm' in typed))return;
+        if(!stillSameSelection()||VM_SETTING_KEYS.some(key=>key in pending||key in held)||(backend==='winrm'&&'remoteHost' in typed)||(backend==='hyperv'&&'hypervVm' in typed))return;
         const seq=++vmConfigureSeqRef.current;
         setHypervConfiguring(true);setHypervMessage('');
         const issues=backend==='virtualbox'?VBOX_ISSUES:backend==='winrm'?WINRM_ISSUES:backend==='wsb'?WSB_ISSUES:HYPERV_ISSUES;
@@ -6843,10 +6844,12 @@ window.__ModuleLoader__.load({
             ?String(data.missing||(data.guestLocked?'WCU_HYPERV_DESKTOP_LOCKED':''))
             :(codeFromPayload||String(detail.match(/^WCU_(?:HYPERV|REMOTE|WSB|VBOX|VM)_[A-Z_]+/)?.[0]||''));
           const issue=missingCode?issues[missingCode]:undefined;
+          const credsConfirmed=backend!=='wsb'&&data?.credentialsSaved===true;
           setHypervMessage(data?.cancelled?{text:t('reportCancelledConnection')}
             :data?.ok?(issue?{text:t(issue[0]),tone:'warning',step:issue[1]}:missingCode?{text:t(failedKey)+' ('+missingCode+')',tone:'warning'}:{text:t(readyKey),tone:'success'})
             :missingCode==='WCU_VM_TARGET_CHANGED'?{text:t('vmConfigureTargetChanged'),tone:'warning'}
-            :data?.stage==='reconnect'?{text:t(backend==='wsb'?'wsbReconnectFailed':'vmReconnectFailed'),tone:'error',detail}
+            :missingCode==='WCU_SETTINGS_UNAVAILABLE'?{text:t(credsConfirmed?'vmSetupSettingsUnavailableSaved':'vmSetupSettingsUnavailable'),tone:'error',detail}
+            :data?.stage==='reconnect'?{text:t(backend==='wsb'?'wsbReconnectFailed':credsConfirmed?'vmReconnectFailed':'vmReconnectFailedUnconfirmed'),tone:'error',detail}
             :missingCode==='WCU_VM_CONFIGURE_TIMEOUT'?{text:t('vmConfigureTimeout'),tone:'error',detail}
             :issue?{text:t(issue[0]),tone:'error',step:issue[1],detail}
             :{text:t(failedKey)+(detail?' '+detail:status===409?' '+t('hypervBusy'):''),tone:'error'});
@@ -7194,11 +7197,14 @@ window.__ModuleLoader__.load({
             const capKeys=capabilityKeysFor(view.vmBackend,activeProbe?.capabilities);
             const winrmWarning=view.vmBackend==='winrm'&&activeProbe&&(activeProbe.available===false||activeProbe.details?.serviceRunning===false||['winrm-service-stopped','client-stopped','service-disabled','winrm-missing'].includes(activeProbe.reason));
             const wsbBanner=view.vmBackend==='wsb'&&activeProbe&&(activeProbe.available===false||Boolean(activeProbe.reason));
-            const result=hypervMessage&&h('span',{role:'status','data-wincu-hyperv-result':hypervMessage.tone||'info','data-tone':hypervMessage.tone,'data-leaving':hypervMessage.leaving?'true':undefined,title:hypervMessage.detail||undefined},hypervMessage.text);
+            const targetField=view.vmBackend==='winrm'?'remoteHost':view.vmBackend==='hyperv'?'hypervVm':null;
+            const targetEditing=Boolean(targetField&&targetField in typed&&typed[targetField]!==String(view[targetField]??''));
+            const result=!targetEditing&&hypervMessage&&h('span',{role:'status','data-wincu-hyperv-result':hypervMessage.tone||'info','data-tone':hypervMessage.tone,'data-leaving':hypervMessage.leaving?'true':undefined,title:hypervMessage.detail||undefined},hypervMessage.text);
             const warnIcon=()=>h('span',{className:'wcu-warn-icon','aria-hidden':true},
               h('svg',{viewBox:'0 0 16 16'},h('path',{d:'M8 2.2 14.2 13H1.8L8 2.2ZM8 6.2v3.3M8 11.4h.01'})));
-            const stepTone=n=>hypervMessage&&hypervMessage.step===n?hypervMessage.tone:undefined;
-            const vmSelectionPending=Boolean(held.desktopTarget||held.vmBackend)||saved.computerUseEnabled!==view.computerUseEnabled||saved.desktopTarget!==view.desktopTarget||saved.vmBackend!==view.vmBackend;
+            const stepTone=n=>!targetEditing&&hypervMessage&&hypervMessage.step===n?hypervMessage.tone:undefined;
+            const vmKeysPending=VM_SETTING_KEYS.some(key=>key in pending||key in held);
+            const vmSelectionPending=vmKeysPending||saved.computerUseEnabled!==view.computerUseEnabled||saved.desktopTarget!==view.desktopTarget||saved.vmBackend!==view.vmBackend;
             return h('div',{className:'wcu-notice','data-wincu-hyperv-steps':true},
               h('div',{className:'wcu-segment wcu-vm-backends',role:'radiogroup','aria-label':t('vmBackend'),style:{marginBottom:'6px'}},
                 ...[['hyperv','vmBackendHyperv'],['wsb','vmBackendWsb'],['virtualbox','vmBackendVirtualBox'],['winrm','vmBackendWinrm']].map(([value,label])=>h('label',{key:value,title:t(label)},

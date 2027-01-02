@@ -207,66 +207,83 @@ export function createHypervSetupHandler({
       return { matched: true, readFailed: false };
     };
     try {
-      let result;
+      let setupOutcome;
       try {
-        result = await setup(target, backendId);
+        const result = await setup(target, backendId);
+        if (result?.cancelled) {
+          setupOutcome = {
+            kind: 'cancelled',
+            result,
+            safeMissing: null,
+            errorCode: null,
+            savedCreds: supportsCredentials ? false : undefined,
+          };
+        } else {
+          const safeMissing = sanitizeVmConfigureCode(result?.missing) ?? (result?.guestLocked ? 'WCU_HYPERV_DESKTOP_LOCKED' : null);
+          setupOutcome = {
+            kind: 'ok',
+            result,
+            safeMissing,
+            errorCode: safeMissing,
+            savedCreds: supportsCredentials ? (result?.ok === true) : undefined,
+          };
+        }
       } catch (error) {
         const errorCode = extractVmConfigureCode(String(error?.message || error)) || 'WCU_VM_CONFIGURE_FAILED';
-        const postErrorCheck = verifyAfter('setup');
-        if (postErrorCheck.readFailed) return send(postErrorCheck.status, postErrorCheck.body);
-        if (!postErrorCheck.matched) {
-          if (parsed.conditional) return send(postErrorCheck.status, postErrorCheck.body);
-          return send(500, { ok: false, stage: 'setup', errorCode, error: errorCode });
+        setupOutcome = {
+          kind: 'error',
+          result: null,
+          safeMissing: null,
+          errorCode,
+          // A total-budget timeout cannot prove whether credentials were written before termination.
+          savedCreds: supportsCredentials && errorCode !== 'WCU_VM_CONFIGURE_TIMEOUT' ? false : undefined,
+        };
+      }
+
+      const credFlag = setupOutcome.savedCreds === true;
+      const credField = setupOutcome.savedCreds === undefined ? {} : { credentialsSaved: setupOutcome.savedCreds };
+      const postSetup = verifyAfter(setupOutcome.kind === 'ok' ? 'post-setup' : 'setup', { savedCreds: credFlag });
+      if (postSetup.readFailed) return send(postSetup.status, postSetup.body);
+      if (!postSetup.matched) {
+        if (parsed.conditional) return send(postSetup.status, postSetup.body);
+        if (setupOutcome.kind === 'error') {
+          return send(500, { ok: false, stage: 'setup', errorCode: setupOutcome.errorCode, error: setupOutcome.errorCode });
         }
-        record({ stage: 'setup', ok: false, cancelled: false, missing: null, errorCode, credentialsSaved: false });
-        return send(500, { ok: false, stage: 'setup', errorCode, error: errorCode });
+        return send(200, setupOutcome.result);
       }
-      if (result?.cancelled) {
-        const postCancelCheck = verifyAfter('setup');
-        if (postCancelCheck.readFailed) return send(postCancelCheck.status, postCancelCheck.body);
-        if (!postCancelCheck.matched) {
-          if (parsed.conditional) return send(postCancelCheck.status, postCancelCheck.body);
-          return send(200, result);
-        }
-        record({ stage: 'setup', ok: false, cancelled: true, missing: null, errorCode: null, credentialsSaved: false });
-        return send(200, result);
+      if (setupOutcome.kind === 'error') {
+        record({ stage: 'setup', ok: false, cancelled: false, missing: null, errorCode: setupOutcome.errorCode, ...credField });
+        return send(500, { ok: false, stage: 'setup', errorCode: setupOutcome.errorCode, error: setupOutcome.errorCode });
       }
-      const safeMissing = sanitizeVmConfigureCode(result?.missing) ?? (result?.guestLocked ? 'WCU_HYPERV_DESKTOP_LOCKED' : null);
-      const savedCreds = Boolean(supportsCredentials && result?.ok === true);
-      const postSetupCheck = verifyAfter('post-setup', { savedCreds });
-      if (postSetupCheck.readFailed) return send(postSetupCheck.status, postSetupCheck.body);
-      if (!postSetupCheck.matched) {
-        if (parsed.conditional) return send(postSetupCheck.status, postSetupCheck.body);
-        return send(200, result);
+      if (setupOutcome.kind === 'cancelled') {
+        record({ stage: 'setup', ok: false, cancelled: true, missing: null, errorCode: null, ...credField });
+        return send(200, setupOutcome.result);
       }
-      if (result?.ok && !result?.missing && !result?.guestLocked) {
+
+      if (setupOutcome.result?.ok && !setupOutcome.result?.missing && !setupOutcome.result?.guestLocked) {
+        let reconnectErrorCode = null;
         try {
           await reconnect?.(target, backendId);
         } catch (error) {
-          const errorCode = extractVmConfigureCode(String(error?.message || error)) || 'WCU_VM_RECONNECT_FAILED';
-          const postReconnectErrCheck = verifyAfter('reconnect', { savedCreds });
-          if (postReconnectErrCheck.readFailed) return send(postReconnectErrCheck.status, postReconnectErrCheck.body);
-          if (!postReconnectErrCheck.matched) {
-            if (parsed.conditional) return send(postReconnectErrCheck.status, postReconnectErrCheck.body);
-            return send(500, { ok: false, stage: 'reconnect', errorCode, ...(savedCreds ? { credentialsSaved: true } : {}), error: errorCode });
-          }
-          record({ stage: 'reconnect', ok: false, cancelled: false, missing: null, errorCode, credentialsSaved: savedCreds });
-          return send(500, {
-            ok: false,
-            stage: 'reconnect',
-            errorCode,
-            ...(savedCreds ? { credentialsSaved: true } : {}),
-            error: errorCode,
-          });
+          reconnectErrorCode = extractVmConfigureCode(String(error?.message || error)) || 'WCU_VM_RECONNECT_FAILED';
         }
-        const postReconnectCheck = verifyAfter('post-reconnect', { savedCreds });
-        if (postReconnectCheck.readFailed) return send(postReconnectCheck.status, postReconnectCheck.body);
-        if (!postReconnectCheck.matched && parsed.conditional) {
-          return send(postReconnectCheck.status, postReconnectCheck.body);
+        const postReconnect = verifyAfter(reconnectErrorCode ? 'reconnect' : 'post-reconnect', { savedCreds: credFlag });
+        if (postReconnect.readFailed) return send(postReconnect.status, postReconnect.body);
+        if (!postReconnect.matched) {
+          if (parsed.conditional) return send(postReconnect.status, postReconnect.body);
+          if (reconnectErrorCode) {
+            return send(500, { ok: false, stage: 'reconnect', errorCode: reconnectErrorCode, ...(credFlag ? { credentialsSaved: true } : {}), error: reconnectErrorCode });
+          }
+          return send(200, setupOutcome.result);
+        }
+        if (reconnectErrorCode) {
+          record({ stage: 'reconnect', ok: false, cancelled: false, missing: null, errorCode: reconnectErrorCode, ...credField });
+          return send(500, { ok: false, stage: 'reconnect', errorCode: reconnectErrorCode, ...(credFlag ? { credentialsSaved: true } : {}), error: reconnectErrorCode });
         }
       }
-      record({ stage: 'setup', ok: Boolean(result?.ok), cancelled: false, missing: safeMissing, errorCode: safeMissing, credentialsSaved: savedCreds });
-      return send(200, result);
+
+      record({ stage: 'setup', ok: Boolean(setupOutcome.result?.ok), cancelled: false, missing: setupOutcome.safeMissing, errorCode: setupOutcome.safeMissing, ...credField });
+      return send(200, setupOutcome.result);
     } finally { active = false; }
   };
 }

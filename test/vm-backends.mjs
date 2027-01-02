@@ -449,15 +449,43 @@ try {
     assert.doesNotMatch(r.body, /Secret|bridge crash/);
   }
 
-  // WSB reconnect failure and post-reconnect drift MUST NEVER report credentialsSaved.
-  cfg = { computerUseEnabled: true, desktopTarget: 'hyperv', vmBackend: 'wsb', remoteHost: '', hypervVm: '', virtualboxVm: '' };
+  // WCU_VM_CONFIGURE_TIMEOUT must omit credentialsSaved in onConfigureOutcome because total budget cannot prove write state.
+  cfg = { computerUseEnabled: true, desktopTarget: 'hyperv', vmBackend: 'winrm', remoteHost: '192.168.56.10', hypervVm: '', virtualboxVm: '' };
+  nextSetup = async () => { throw new Error('WCU_VM_CONFIGURE_TIMEOUT: timed out'); };
   {
+    const recBefore = recorded.length;
+    const r = makeResponse();
+    await strictHandler(makeStreamPost(JSON.stringify({ expectedBackend: 'winrm', expectedTarget: '192.168.56.10' })), r);
+    assert.equal(r.status, 500);
+    assert.equal(JSON.parse(r.body).errorCode, 'WCU_VM_CONFIGURE_TIMEOUT');
+    assert.equal(recorded.length, recBefore + 1);
+    assert.equal(recorded.at(-1).errorCode, 'WCU_VM_CONFIGURE_TIMEOUT');
+    assert.equal(Object.hasOwn(recorded.at(-1), 'credentialsSaved'), false, 'Timeout outcome must omit credentialsSaved');
+  }
+
+  // WSB outcomes (ok, cancel, setup error, reconnect failure, post-reconnect drift) MUST NEVER report credentialsSaved.
+  cfg = { computerUseEnabled: true, desktopTarget: 'hyperv', vmBackend: 'wsb', remoteHost: '', hypervVm: '', virtualboxVm: '' };
+  nextSetup = async () => ({ ok: true, missing: null });
+  nextReconnect = async () => {};
+  {
+    const recBefore = recorded.length;
+    const r = makeResponse();
+    await strictHandler(makeStreamPost(JSON.stringify({ expectedBackend: 'wsb' })), r);
+    assert.equal(r.status, 200);
+    assert.equal(recorded.length, recBefore + 1);
+    assert.equal(Object.hasOwn(recorded.at(-1), 'credentialsSaved'), false, 'WSB ok outcome must omit credentialsSaved');
+  }
+  nextReconnect = async () => { throw new Error('bridge crash C:\\Users\\Secret\\host'); };
+  {
+    const recBefore = recorded.length;
     const r = makeResponse();
     await strictHandler(makeStreamPost(JSON.stringify({ expectedBackend: 'wsb' })), r);
     assert.equal(r.status, 500);
     const body = JSON.parse(r.body);
     assert.equal(body.stage, 'reconnect');
     assert.equal(body.credentialsSaved, undefined, 'WSB has no credentials and must never report credentialsSaved');
+    assert.equal(recorded.length, recBefore + 1);
+    assert.equal(Object.hasOwn(recorded.at(-1), 'credentialsSaved'), false, 'WSB reconnect outcome must omit credentialsSaved');
   }
   nextReconnect = async () => { cfg = { ...cfg, desktopTarget: 'quiet' }; };
   {

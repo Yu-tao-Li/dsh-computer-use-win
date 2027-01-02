@@ -6,6 +6,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { runFourLayerDoctor } from '../mcp/doctor.mjs';
+import * as diagnosticsModule from '../mcp/diagnostics.mjs';
 import {
   DESKTOP_VERSION_PATTERN, ISSUE_URL, browserExtensionDiagnostics, createDiagnosticsHandler, describeArgs, diagnosticsText, environmentSummary, exportDiagnostics,
   dshCrashReports, dshLogDirs, installCallLog, makeRedactor, pluginLogLines, readInstallSpec, revealAndOpen, sanitizeBrowserExtensionDiagnostics, sanitizeIsolatedDesktopDiagnostics, trustedRequest,
@@ -115,7 +116,21 @@ try {
   assert.ok(saved.includes('crash-2026-11-18T01-59-00-000Z-host.log: source host, phase running, app DeepSeek Harness 0.2.2-rc.5\r\n  error: Error: dsh desktop host exited with 1: wincu failed at <path>'), 'A crash report, redacted like the log lines');
   assert.ok(saved.includes('\r\n  host: TypeError: boom\r\n'));
 
-  // Issue #312: unavailable bridge status note, isolated desktop section, local self-test note, and strict sentinel stripping.
+  // Issue #312: unavailable bridge status note, isolated desktop section, local self-test note, private allowlist, and strict sentinel stripping.
+  assert.equal(Object.hasOwn(diagnosticsModule, 'ALLOWED_VM_CONFIGURE_CODES'), false, 'Allowlist Set must stay private to diagnostics.mjs');
+  const sanitizedTimeoutIso = sanitizeIsolatedDesktopDiagnostics({
+    vmBackend: 'winrm',
+    targetConfigured: true,
+    lastConfigure: {
+      at: '2027-01-02T10:00:00.000Z',
+      backend: 'winrm',
+      stage: 'setup',
+      ok: false,
+      cancelled: false,
+      errorCode: 'WCU_VM_CONFIGURE_TIMEOUT',
+    },
+  });
+  assert.equal(Object.hasOwn(sanitizedTimeoutIso.lastConfigure, 'credentialsSaved'), false, 'Timeout lastConfigure without credentialsSaved must not fabricate one');
   const sanitizedIso = sanitizeIsolatedDesktopDiagnostics({
     vmBackend: 'winrm',
     targetConfigured: true,

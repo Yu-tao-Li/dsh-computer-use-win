@@ -573,7 +573,7 @@ const VM_DIAG_PROBE_REASONS = new Set([
   'node-required', 'already-running',
 ]);
 const VM_DIAG_VMMS_STATUSES = new Set(['Running', 'Stopped', 'Paused', 'StartPending', 'StopPending', 'Missing']);
-export const ALLOWED_VM_CONFIGURE_CODES = Object.freeze(new Set([
+const ALLOWED_VM_CONFIGURE_CODES = new Set([
   'WCU_INVALID_REQUEST', 'WCU_REQUEST_TOO_LARGE', 'WCU_VM_BACKEND_UNKNOWN',
   'WCU_VM_CONFIGURE_BUSY', 'WCU_VM_TARGET_CHANGED', 'WCU_VM_CONFIGURE_TIMEOUT',
   'WCU_VM_RECONNECT_FAILED', 'WCU_VM_CONFIGURE_FAILED', 'WCU_SETTINGS_UNAVAILABLE',
@@ -587,7 +587,7 @@ export const ALLOWED_VM_CONFIGURE_CODES = Object.freeze(new Set([
   'WCU_VBOX_NOT_RUNNING', 'WCU_VBOX_SIGNIN', 'WCU_VBOX_VERSION', 'WCU_VBOX_UNAVAILABLE',
   'WCU_WSB_HOME_EDITION', 'WCU_WSB_UNAVAILABLE', 'WCU_WSB_PLATFORM',
   'WCU_WSB_NODE_REQUIRED', 'WCU_WSB_ALREADY_RUNNING',
-]));
+]);
 
 export function sanitizeVmConfigureCode(raw) {
   return typeof raw === 'string' && ALLOWED_VM_CONFIGURE_CODES.has(raw) ? raw : null;
