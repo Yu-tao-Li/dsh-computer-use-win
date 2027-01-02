@@ -5,22 +5,80 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TOOL_NAMES } from './catalog.mjs';
-import { trustedRequest } from './diagnostics.mjs';
+import { extractVmConfigureCode, sanitizeVmConfigureCode, trustedRequest } from './diagnostics.mjs';
 import { consumeGrant, mintGrant } from './policy.mjs';
 import { validateRpcEnvelope } from './protocol.mjs';
 import { vmBackend } from './vm-backends.mjs';
 
 export const HYPERV_ROUTE = '/dsh-computer-use-win/api/hyperv';
+export const VM_CONFIGURE_MAX_BODY_BYTES = 4096;
+export { sanitizeVmConfigureCode };
 const pngHeader = Buffer.from('89504e470d0a1a0a', 'hex');
 const ownPng = /^[a-f0-9-]{36}\.png$/;
 let nextSweep = 0;
 
 const targetForBackend = (config, backendId) => (
-  backendId === 'winrm' ? config.remoteHost
-    : backendId === 'virtualbox' ? config.virtualboxVm
-    : backendId === 'hyperv' ? config.hypervVm
+  backendId === 'winrm' ? config?.remoteHost
+    : backendId === 'virtualbox' ? config?.virtualboxVm
+    : backendId === 'hyperv' ? config?.hypervVm
       : ''
 );
+
+async function readConfigurePrecondition(request, maxBytes = VM_CONFIGURE_MAX_BODY_BYTES) {
+  let rawText = '';
+  if (typeof request?.[Symbol.asyncIterator] === 'function' || typeof request?.on === 'function') {
+    const chunks = [];
+    let total = 0;
+    try {
+      for await (const chunk of request) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+        total += buf.length;
+        if (total > maxBytes) {
+          return { ok: false, status: 413, error: 'WCU_REQUEST_TOO_LARGE' };
+        }
+        chunks.push(buf);
+      }
+    } catch {
+      return { ok: false, status: 400, error: 'WCU_INVALID_REQUEST' };
+    }
+    rawText = Buffer.concat(chunks).toString('utf8');
+  } else if (request?.body !== undefined) {
+    return { ok: false, status: 400, error: 'WCU_INVALID_REQUEST' };
+  }
+
+  const trimmed = rawText.trim();
+  if (!trimmed) return { ok: true, conditional: false };
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { ok: false, status: 400, error: 'WCU_INVALID_REQUEST' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, status: 400, error: 'WCU_INVALID_REQUEST' };
+  }
+  const keys = Object.keys(parsed);
+  if (keys.length === 0) return { ok: true, conditional: false };
+  if (keys.some(key => key !== 'expectedBackend' && key !== 'expectedTarget')) {
+    return { ok: false, status: 400, error: 'WCU_INVALID_REQUEST' };
+  }
+  if (typeof parsed.expectedBackend !== 'string' || !parsed.expectedBackend.trim()) {
+    return { ok: false, status: 400, error: 'WCU_INVALID_REQUEST' };
+  }
+  const expectedBackend = parsed.expectedBackend.trim();
+  try { vmBackend(expectedBackend); }
+  catch { return { ok: false, status: 400, error: 'WCU_VM_BACKEND_UNKNOWN' }; }
+  if (expectedBackend === 'wsb') {
+    if (parsed.expectedTarget !== undefined && (typeof parsed.expectedTarget !== 'string' || parsed.expectedTarget.trim() !== '')) {
+      return { ok: false, status: 400, error: 'WCU_INVALID_REQUEST' };
+    }
+    return { ok: true, conditional: true, expectedBackend, expectedTarget: '' };
+  }
+  if (typeof parsed.expectedTarget !== 'string' || !parsed.expectedTarget.trim()) {
+    return { ok: false, status: 400, error: 'WCU_INVALID_REQUEST' };
+  }
+  return { ok: true, conditional: true, expectedBackend, expectedTarget: parsed.expectedTarget.trim() };
+}
 
 export function createHypervSetupHandler({
   settings,
@@ -31,6 +89,7 @@ export function createHypervSetupHandler({
     const result = await backend.probe();
     return { capabilities: backend.capabilities, ...result, backend: result?.backend ?? backendId };
   },
+  onConfigureOutcome,
 }) {
   let active = false;
   return async (request, response) => {
@@ -42,32 +101,172 @@ export function createHypervSetupHandler({
       if (!trustedRequest(request)) return send(403, { ok: false });
       const backendId = new URL(request.url || HYPERV_ROUTE, 'http://127.0.0.1').searchParams.get('backend') || 'hyperv';
       try { vmBackend(backendId); }
-      catch (error) { return send(400, { ok: false, error: String(error.message || error).slice(0, 400) }); }
+      catch { return send(400, { ok: false, errorCode: 'WCU_VM_BACKEND_UNKNOWN', error: 'WCU_VM_BACKEND_UNKNOWN' }); }
       try { return send(200, await probe(backendId)); }
-      catch (error) { return send(500, { ok: false, error: String(error.message || error).slice(0, 400) }); }
+      catch (error) {
+        const code = extractVmConfigureCode(String(error?.message || error)) || 'WCU_VM_CONFIGURE_FAILED';
+        return send(500, { ok: false, errorCode: code, error: code });
+      }
     }
     if (request.method !== 'POST') return send(405, { ok: false });
     if (!trustedRequest(request)) return send(403, { ok: false });
-    if (active) return send(409, { ok: false });
-    const config = settings();
+
+    const parsed = await readConfigurePrecondition(request);
+    if (!parsed.ok) {
+      return send(parsed.status, { ok: false, stage: 'precheck', errorCode: parsed.error, error: parsed.error });
+    }
+    // Atomically check concurrency, read latest persisted settings, validate selection, and claim active.
+    if (active) return send(409, { ok: false, stage: 'precheck', errorCode: 'WCU_VM_CONFIGURE_BUSY' });
+    const readFreshSettings = () => {
+      try {
+        const cfg = settings();
+        return cfg && typeof cfg === 'object' ? { ok: true, config: cfg } : { ok: false };
+      } catch {
+        return { ok: false };
+      }
+    };
+    const initialRead = readFreshSettings();
+    if (!initialRead.ok) {
+      return send(500, { ok: false, stage: 'precheck', errorCode: 'WCU_SETTINGS_UNAVAILABLE', error: 'WCU_SETTINGS_UNAVAILABLE' });
+    }
+    const config = initialRead.config;
     const backendId = config.vmBackend ?? 'hyperv';
     try { vmBackend(backendId); }
-    catch (error) { return send(400, { ok: false, error: String(error.message || error).slice(0, 400) }); }
-    const target = targetForBackend(config, backendId);
-    if (backendId !== 'wsb' && !target) {
-      return send(400, { ok: false, error: backendId === 'winrm' ? 'WCU_REMOTE_HOST_REQUIRED' : backendId === 'virtualbox' ? 'WCU_VBOX_VM_REQUIRED' : 'WCU_HYPERV_VM_REQUIRED' });
-    }
-    active = true;
-    try {
-      const result = await setup(target, backendId);
-      const latest = settings();
-      const latestBackend = latest.vmBackend ?? 'hyperv';
-      if (result.ok && !result.missing && latestBackend === backendId && targetForBackend(latest, latestBackend) === target) {
-        await reconnect?.(target, backendId);
+    catch { return send(400, { ok: false, stage: 'precheck', errorCode: 'WCU_VM_BACKEND_UNKNOWN', error: 'WCU_VM_BACKEND_UNKNOWN' }); }
+    const target = String(targetForBackend(config, backendId) ?? '').trim();
+    const selectionMatches = (cfg) => {
+      if (!cfg || typeof cfg !== 'object') return false;
+      const cfgBackend = cfg.vmBackend ?? 'hyperv';
+      const cfgTarget = String(targetForBackend(cfg, cfgBackend) ?? '').trim();
+      if (cfgBackend !== backendId || cfgTarget !== target) return false;
+      if (parsed.conditional) {
+        if (cfg.computerUseEnabled === false || cfg.desktopTarget !== 'hyperv') return false;
+      } else {
+        if (cfg.computerUseEnabled === false) return false;
+        if (cfg.desktopTarget !== undefined && cfg.desktopTarget !== 'hyperv') return false;
       }
-      send(200, result);
-    } catch (error) {
-      send(500, { ok: false, error: String(error.message || error).slice(0, 400) });
+      return true;
+    };
+    if (parsed.conditional) {
+      if (config.computerUseEnabled === false || config.desktopTarget !== 'hyperv' ||
+          backendId !== parsed.expectedBackend || target !== parsed.expectedTarget) {
+        return send(409, { ok: false, stage: 'precheck', errorCode: 'WCU_VM_TARGET_CHANGED', error: 'WCU_VM_TARGET_CHANGED' });
+      }
+    } else {
+      if (config.computerUseEnabled === false || (config.desktopTarget !== undefined && config.desktopTarget !== 'hyperv')) {
+        return send(409, { ok: false, stage: 'precheck', errorCode: 'WCU_VM_TARGET_CHANGED', error: 'WCU_VM_TARGET_CHANGED' });
+      }
+      if (backendId !== 'wsb' && !target) {
+        const code = backendId === 'winrm' ? 'WCU_REMOTE_HOST_REQUIRED' : backendId === 'virtualbox' ? 'WCU_VBOX_VM_REQUIRED' : 'WCU_HYPERV_VM_REQUIRED';
+        return send(400, { ok: false, stage: 'precheck', errorCode: code, error: code });
+      }
+    }
+
+    active = true;
+    const supportsCredentials = backendId !== 'wsb';
+    const record = (payload) => {
+      try {
+        onConfigureOutcome?.({
+          at: new Date().toISOString(),
+          backend: backendId,
+          target,
+          ...payload,
+        });
+      } catch {}
+    };
+    const verifyAfter = (stage, { savedCreds = false } = {}) => {
+      const fresh = readFreshSettings();
+      if (!fresh.ok) {
+        return {
+          status: 500,
+          body: {
+            ok: false,
+            stage,
+            errorCode: 'WCU_SETTINGS_UNAVAILABLE',
+            error: 'WCU_SETTINGS_UNAVAILABLE',
+            ...(savedCreds ? { credentialsSaved: true } : {}),
+          },
+          matched: false,
+          readFailed: true,
+        };
+      }
+      if (!selectionMatches(fresh.config)) {
+        return {
+          status: 409,
+          body: {
+            ok: false,
+            stage,
+            errorCode: 'WCU_VM_TARGET_CHANGED',
+            error: 'WCU_VM_TARGET_CHANGED',
+            ...(savedCreds ? { credentialsSaved: true } : {}),
+          },
+          matched: false,
+          readFailed: false,
+        };
+      }
+      return { matched: true, readFailed: false };
+    };
+    try {
+      let result;
+      try {
+        result = await setup(target, backendId);
+      } catch (error) {
+        const errorCode = extractVmConfigureCode(String(error?.message || error)) || 'WCU_VM_CONFIGURE_FAILED';
+        const postErrorCheck = verifyAfter('setup');
+        if (postErrorCheck.readFailed) return send(postErrorCheck.status, postErrorCheck.body);
+        if (!postErrorCheck.matched) {
+          if (parsed.conditional) return send(postErrorCheck.status, postErrorCheck.body);
+          return send(500, { ok: false, stage: 'setup', errorCode, error: errorCode });
+        }
+        record({ stage: 'setup', ok: false, cancelled: false, missing: null, errorCode, credentialsSaved: false });
+        return send(500, { ok: false, stage: 'setup', errorCode, error: errorCode });
+      }
+      if (result?.cancelled) {
+        const postCancelCheck = verifyAfter('setup');
+        if (postCancelCheck.readFailed) return send(postCancelCheck.status, postCancelCheck.body);
+        if (!postCancelCheck.matched) {
+          if (parsed.conditional) return send(postCancelCheck.status, postCancelCheck.body);
+          return send(200, result);
+        }
+        record({ stage: 'setup', ok: false, cancelled: true, missing: null, errorCode: null, credentialsSaved: false });
+        return send(200, result);
+      }
+      const safeMissing = sanitizeVmConfigureCode(result?.missing) ?? (result?.guestLocked ? 'WCU_HYPERV_DESKTOP_LOCKED' : null);
+      const savedCreds = Boolean(supportsCredentials && result?.ok === true);
+      const postSetupCheck = verifyAfter('post-setup', { savedCreds });
+      if (postSetupCheck.readFailed) return send(postSetupCheck.status, postSetupCheck.body);
+      if (!postSetupCheck.matched) {
+        if (parsed.conditional) return send(postSetupCheck.status, postSetupCheck.body);
+        return send(200, result);
+      }
+      if (result?.ok && !result?.missing && !result?.guestLocked) {
+        try {
+          await reconnect?.(target, backendId);
+        } catch (error) {
+          const errorCode = extractVmConfigureCode(String(error?.message || error)) || 'WCU_VM_RECONNECT_FAILED';
+          const postReconnectErrCheck = verifyAfter('reconnect', { savedCreds });
+          if (postReconnectErrCheck.readFailed) return send(postReconnectErrCheck.status, postReconnectErrCheck.body);
+          if (!postReconnectErrCheck.matched) {
+            if (parsed.conditional) return send(postReconnectErrCheck.status, postReconnectErrCheck.body);
+            return send(500, { ok: false, stage: 'reconnect', errorCode, ...(savedCreds ? { credentialsSaved: true } : {}), error: errorCode });
+          }
+          record({ stage: 'reconnect', ok: false, cancelled: false, missing: null, errorCode, credentialsSaved: savedCreds });
+          return send(500, {
+            ok: false,
+            stage: 'reconnect',
+            errorCode,
+            ...(savedCreds ? { credentialsSaved: true } : {}),
+            error: errorCode,
+          });
+        }
+        const postReconnectCheck = verifyAfter('post-reconnect', { savedCreds });
+        if (postReconnectCheck.readFailed) return send(postReconnectCheck.status, postReconnectCheck.body);
+        if (!postReconnectCheck.matched && parsed.conditional) {
+          return send(postReconnectCheck.status, postReconnectCheck.body);
+        }
+      }
+      record({ stage: 'setup', ok: Boolean(result?.ok), cancelled: false, missing: safeMissing, errorCode: safeMissing, credentialsSaved: savedCreds });
+      return send(200, result);
     } finally { active = false; }
   };
 }

@@ -2029,8 +2029,12 @@ export function createHostHypervRoute({
   reconnect,
   probeBackend,
   setup,
+  env,
+  onConfigureOutcome,
+  onProbeResult,
 } = {}) {
   const targetScope = new AsyncLocalStorage();
+  const resolveEnv = () => (typeof env === 'function' ? env() : env);
   const targetForBackend = (cfg, backendId) => (
     backendId === 'winrm'
       ? (cfg?.remoteHost ?? '')
@@ -2045,20 +2049,32 @@ export function createHostHypervRoute({
     return createHypervSetupHandler({
       settings,
       reconnect,
-      ...(typeof setup === 'function' ? { setup } : {}),
+      ...(typeof onConfigureOutcome === 'function' ? { onConfigureOutcome } : {}),
+      setup: typeof setup === 'function'
+        ? setup
+        : async (target, backendId = 'hyperv') => {
+          const { vmBackend } = await import('./vm-backends.mjs');
+          const resolvedEnv = resolveEnv();
+          return await vmBackend(backendId).configure(target, resolvedEnv);
+        },
       probe: async (backendId = 'hyperv') => {
         const queryTarget = targetScope.getStore();
         const cfg = typeof settings === 'function' ? settings() : {};
         const target = typeof queryTarget === 'string' && queryTarget.trim()
           ? queryTarget.trim()
           : String(targetForBackend(cfg, backendId) ?? '').trim();
+        const resolvedEnv = resolveEnv();
         if (typeof probeBackend === 'function') {
-          return await probeBackend(backendId, { target });
+          const customResult = await probeBackend(backendId, { target, ...(resolvedEnv ? { env: resolvedEnv } : {}) });
+          try { onProbeResult?.(backendId, target, customResult); } catch {}
+          return customResult;
         }
         const { vmBackend } = await import('./vm-backends.mjs');
         const backend = vmBackend(backendId);
-        const result = await backend.probe(target ? { target } : {});
-        return { capabilities: backend.capabilities, ...result, backend: result?.backend ?? backendId };
+        const result = await backend.probe({ ...(target ? { target } : {}), ...(resolvedEnv ? { env: resolvedEnv } : {}) });
+        const payload = { capabilities: backend.capabilities, ...result, backend: result?.backend ?? backendId };
+        try { onProbeResult?.(backendId, target, payload); } catch {}
+        return payload;
       },
     });
   });
@@ -2129,6 +2145,8 @@ export function createHostDoctorProbes({
   getHandoffSnapshot,
   getHibernationState,
   probeVm,
+  vmEnv,
+  onVmProbeResult,
   platform = process.platform,
   inWsl = IN_WSL,
 } = {}) {
@@ -2278,11 +2296,16 @@ export function createHostDoctorProbes({
           const effectiveProbeVm = typeof probeVm === 'function'
             ? probeVm
             : (await import('./vm-backends.mjs')).probeVmForDoctor;
+          const resolvedVmEnv = typeof vmEnv === 'function' ? vmEnv() : vmEnv;
           vmProbe = await effectiveProbeVm({
             backendId: vmBackendId,
             target: vmTarget,
             lastError: stateLastError,
+            ...(resolvedVmEnv ? { env: resolvedVmEnv } : {}),
           });
+          if (vmProbe && typeof onVmProbeResult === 'function') {
+            try { onVmProbeResult(vmBackendId, vmTarget, vmProbe.probe ?? vmProbe); } catch {}
+          }
         } catch (error) {
           vmProbeError = String(error?.message ?? error);
         }
@@ -2296,6 +2319,9 @@ export function createHostDoctorProbes({
           stateLastError.includes('WCU_HYPERV_DESKTOP_LOCKED'),
         );
         const vmReady = vmConfigured && vmAvailable && !guestLocked;
+        const winrmServiceRunning = vmBackendId === 'winrm' && typeof vmProbe?.probe?.details?.serviceRunning === 'boolean'
+          ? vmProbe.probe.details.serviceRunning
+          : undefined;
         return {
           ...baseFacts,
           vmMode: true,
@@ -2308,6 +2334,7 @@ export function createHostDoctorProbes({
           screenshotOk: vmReady && stateInfo?.screenshotOk !== false,
           ...(vmProbe?.reason ? { vmReason: vmProbe.reason } : {}),
           ...(vmProbe?.vmmsStatus ? { vmmsStatus: vmProbe.vmmsStatus } : {}),
+          ...(typeof winrmServiceRunning === 'boolean' ? { winrmServiceRunning } : {}),
           ...(typeof vmProbe?.trustedHostMatched === 'boolean' ? { trustedHostMatched: vmProbe.trustedHostMatched } : {}),
           ...(vmProbe?.guestAdditions ? { guestAdditions: vmProbe.guestAdditions } : {}),
           ...(vmProbe?.guestLockState ? { guestLockState: vmProbe.guestLockState } : {}),
@@ -7314,6 +7341,23 @@ export async function apply(ctx, config) {
   };
   const forceExtensionHostSetup = (settings, opts) => extensionHost.forceSetup(settings, opts);
   let firstBridgeStartupMs;
+  const dshVmEnv = () => (process.env.WCU_DSH_HOST === '1' ? process.env : { ...process.env, WCU_DSH_HOST: '1' });
+  let lastVmConfigure = null;
+  let lastVmProbe = null;
+  const recordVmProbeSnapshot = (backendId, target, result) => {
+    if (!backendId || !result || typeof result !== 'object') return;
+    const details = result.details && typeof result.details === 'object' ? result.details : {};
+    lastVmProbe = {
+      backend: backendId,
+      target: String(target ?? '').trim(),
+      ...(typeof result.available === 'boolean' ? { available: result.available } : {}),
+      ...(typeof result.reason === 'string' || result.reason === null ? { reason: result.reason } : {}),
+      ...(typeof details.serviceRunning === 'boolean' ? { serviceRunning: details.serviceRunning } : {}),
+      ...(typeof details.trustedHostsConfigured === 'boolean' ? { trustedHostsConfigured: details.trustedHostsConfigured } : {}),
+      ...(typeof result.trustedHostMatched === 'boolean' || result.trustedHostMatched === null ? { trustedHostMatched: result.trustedHostMatched } : {}),
+      ...(typeof result.vmmsStatus === 'string' || result.vmmsStatus === null ? { vmmsStatus: result.vmmsStatus } : {}),
+    };
+  };
   const collectDiagnostics = async () => {
     const profiles = ctx.get?.('desktopProfiles');
     let current; try { current = profiles?.current; } catch {}
@@ -7334,10 +7378,36 @@ export async function apply(ctx, config) {
       nativeHostIssue: setupResult?.nativeHostIssue,
       aclRuleHint: setupResult?.aclRuleHint ?? undefined,
     }) : undefined;
-    return diagnosticsMod.exportDiagnostics({ version, settings: desired, calls: callLog.list(), host: desktop ? 'DSH Desktop' : 'DSH',
-      mcpClient: support.version, bridge: { ...bridgeDiagnostics(bridge, connection, ctx.tools, enabledToolsForSettings(desired).length, support.peerMismatches, lastBridgeErrorCode),
+    const diagSettings = (() => { try { return readSavedConfig() ?? desired; } catch { return desired; } })();
+    let isolatedDesktop;
+    if (diagSettings.desktopTarget === 'hyperv') {
+      const currentBackend = diagSettings.vmBackend || 'hyperv';
+      const currentTarget = String(vmTargetOf(diagSettings) ?? '').trim();
+      let credentialConfigured = null;
+      try {
+        const { hasVmCredential } = await import('./vm-backends.mjs');
+        credentialConfigured = hasVmCredential(currentBackend, currentTarget, { env: dshVmEnv() });
+      } catch {}
+      const localProbe = lastVmProbe && lastVmProbe.backend === currentBackend && lastVmProbe.target === currentTarget
+        ? (({ backend: _b, target: _t, ...rest }) => rest)(lastVmProbe)
+        : undefined;
+      const lastConfigure = lastVmConfigure && lastVmConfigure.backend === currentBackend && lastVmConfigure.target === currentTarget
+        ? (({ target: _t, ...rest }) => rest)(lastVmConfigure)
+        : undefined;
+      isolatedDesktop = {
+        desktopTarget: 'hyperv',
+        vmBackend: currentBackend,
+        targetConfigured: currentBackend === 'wsb' ? true : Boolean(currentTarget),
+        credentialConfigured,
+        ...(localProbe && Object.keys(localProbe).length ? { localProbe } : {}),
+        ...(lastConfigure ? { lastConfigure } : {}),
+      };
+    }
+    return diagnosticsMod.exportDiagnostics({ version, settings: diagSettings, calls: callLog.list(), host: desktop ? 'DSH Desktop' : 'DSH',
+      mcpClient: support.version, bridge: { ...bridgeDiagnostics(bridge, connection, ctx.tools, enabledToolsForSettings(diagSettings).length, support.peerMismatches, lastBridgeErrorCode),
         liveAdapterCount: liveAdapters.size, firstBridgeStartupMs },
       browserExtension,
+      isolatedDesktop,
       dshLocale: getLocale(), installSpec: diagnosticsMod.readInstallSpec(pluginRoot, current?.dir ?? profile?.dir),
       secrets: [runtime.approvalSecret], serverPath: fileURLToPath(new URL('./server.mjs', import.meta.url)) });
   };
@@ -8043,6 +8113,8 @@ export async function apply(ctx, config) {
     getExtensionHostResult: () => extensionHost.getResult?.(),
     getHandoffSnapshot: () => handoffStore.getSnapshot(),
     getHibernationState: () => idleController.checkNow(),
+    vmEnv: dshVmEnv,
+    onVmProbeResult: recordVmProbeSnapshot,
   });
   let doctorHttpInvalidate = null;
   const invalidateAllDoctorCaches = (opts) => {
@@ -8191,7 +8263,21 @@ export async function apply(ctx, config) {
       catch (error) { owner.logger.warn('dsh-computer-use-win: the problem-report route is unavailable: %s', error?.message ?? error); return () => {}; }
     });
     if (typeof owner.webServer.register === 'function') {
-      registerRoute(HYPERV_ROUTE, createHostHypervRoute({ settings: () => desired, reconnect: (target, backend) => applySettings(desired, desiredJson, { target, backend }) }));
+      const readPersistedVmSettings = () => {
+        const latest = readSavedConfig();
+        if (!latest) throw new Error('WCU_SETTINGS_UNAVAILABLE');
+        return latest;
+      };
+      registerRoute(HYPERV_ROUTE, createHostHypervRoute({
+        settings: readPersistedVmSettings,
+        reconnect: (target, backend) => {
+          const latest = readPersistedVmSettings();
+          return applySettings(latest, JSON.stringify(latest), { target, backend });
+        },
+        env: dshVmEnv,
+        onConfigureOutcome: outcome => { lastVmConfigure = outcome; },
+        onProbeResult: recordVmProbeSnapshot,
+      }));
       registerRoute(RESTART_ROUTE, createLazyRouteHandler(async () => {
         const { createRestartHandler } = await import('./restart.mjs');
         return createRestartHandler({ logger: owner.logger });
@@ -9334,6 +9420,14 @@ export async function apply(ctx, config) {
         } catch {}
       }
       if (!desired.computerUseEnabled || desired.desktopTarget === 'hyperv') runtime.buildTrust?.clear();
+      if (prevDesired.desktopTarget !== nextSettings.desktopTarget
+        || prevDesired.vmBackend !== nextSettings.vmBackend
+        || prevDesired.remoteHost !== nextSettings.remoteHost
+        || prevDesired.hypervVm !== nextSettings.hypervVm
+        || prevDesired.virtualboxVm !== nextSettings.virtualboxVm) {
+        lastVmConfigure = null;
+        lastVmProbe = null;
+      }
       desiredJson = json;
       desiredKey = toolSelectionKey(desired);
       settingsChangedAt = Date.now();

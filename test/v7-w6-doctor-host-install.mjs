@@ -390,6 +390,26 @@ try {
     assert.equal(rFallback.status, 200);
     assert.deepEqual(probedArgs.at(-1), { backendId: 'virtualbox', target: '11111111-1111-4111-8111-111111111111' });
 
+    // Scoped WCU_DSH_HOST env forwarding without mutating process.env
+    const prevDshHost = process.env.WCU_DSH_HOST;
+    let seenProbeEnv = null;
+    const scopedRoute = createHostHypervRoute({
+      settings: () => savedSettings,
+      env: () => ({ ...process.env, WCU_DSH_HOST: '1' }),
+      probeBackend: async (backendId, opts) => {
+        seenProbeEnv = opts.env;
+        return { ok: true, backend: backendId, available: true };
+      },
+    });
+    const rScoped = makeMockRes();
+    await scopedRoute(makeMockJsonReq({
+      method: 'GET',
+      url: `${HYPERV_ROUTE}?backend=winrm`,
+    }), rScoped);
+    assert.equal(rScoped.status, 200);
+    assert.equal(seenProbeEnv?.WCU_DSH_HOST, '1');
+    assert.equal(process.env.WCU_DSH_HOST, prevDshHost, 'Scoped VM env must not mutate global process.env');
+
     results.red09HandoffAndHypervTarget = true;
   }
 

@@ -3,9 +3,9 @@
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { createHypervSetupHandler, relay } from '../mcp/hyperv-relay.mjs';
-import { hypervBackend, wsbBackend, winrmBackend, parseRemoteHost, vmBackend, VM_BACKENDS } from '../mcp/vm-backends.mjs';
+import { hypervBackend, wsbBackend, winrmBackend, parseRemoteHost, vmBackend, VM_BACKENDS, makeConfigure } from '../mcp/vm-backends.mjs';
 
 assert.equal(vmBackend('hyperv'), hypervBackend);
 assert.equal(vmBackend('wsb'), wsbBackend);
@@ -277,4 +277,218 @@ try {
   output.end();
 }
 
-console.log(JSON.stringify({ passed: true, interface: true, parseRemoteHost: true, routeProbe: true, routeSetup: true, platformProbe: process.platform === 'win32', relayLazyStart: true, relaySurvivedGuestExit: true }));
+// Issue #312: conditional POST preconditions, bounded JSON body validation, atomic concurrency,
+// fail-closed settings reads, setup/reconnect error & drift handling, redaction, WSB credentialsSaved,
+// and makeConfigure timeout + env forwarding.
+{
+  const makeStreamPost = (payload, headers = trustedHeaders) => {
+    const req = Readable.from(payload === undefined ? [] : [payload]);
+    req.method = 'POST';
+    req.url = '/dsh-computer-use-win/api/hyperv';
+    req.headers = headers;
+    return req;
+  };
+  let cfg = { computerUseEnabled: true, desktopTarget: 'hyperv', vmBackend: 'winrm', remoteHost: '192.168.56.10', hypervVm: '', virtualboxVm: '' };
+  let settingsShouldThrow = false;
+  let nextSetup = async () => ({ ok: true, missing: null });
+  let nextReconnect = async () => {};
+  const recorded = [];
+  const calls = { setup: [], reconnect: [] };
+  const strictHandler = createHypervSetupHandler({
+    settings: () => {
+      if (settingsShouldThrow) throw new Error('settings store offline at C:\\Users\\Secret\\dsh');
+      return cfg;
+    },
+    setup: async (target, backendId) => { calls.setup.push([target, backendId]); return await nextSetup(target, backendId); },
+    reconnect: async (target, backendId) => { calls.reconnect.push([target, backendId]); return await nextReconnect(target, backendId); },
+    onConfigureOutcome: outcome => recorded.push(outcome),
+  });
+
+  // Malformed JSON, non-object, unknown key, partial or non-string precondition must never run unconditionally.
+  for (const badBody of [
+    '{bad json',
+    '[]',
+    '"winrm"',
+    JSON.stringify({ expectedBackend: 'winrm', expectedTarget: '192.168.56.10', extra: 1 }),
+    JSON.stringify({ expectedBackend: 'winrm' }),
+    JSON.stringify({ expectedTarget: '192.168.56.10' }),
+    JSON.stringify({ expectedBackend: 'winrm', expectedTarget: 12345 }),
+    JSON.stringify({ expectedBackend: 123, expectedTarget: '192.168.56.10' }),
+    JSON.stringify({ expectedBackend: 'wsb', expectedTarget: 'unexpected' }),
+  ]) {
+    const r = makeResponse();
+    await strictHandler(makeStreamPost(badBody), r);
+    assert.equal(r.status, 400, `Expected 400 for ${badBody}`);
+    assert.equal(JSON.parse(r.body).errorCode, 'WCU_INVALID_REQUEST');
+  }
+  assert.equal(calls.setup.length, 0);
+
+  // Oversized body (> 4096 bytes) rejected with 413.
+  {
+    const r = makeResponse();
+    await strictHandler(makeStreamPost(JSON.stringify({ expectedBackend: 'winrm', expectedTarget: 'a'.repeat(5000) })), r);
+    assert.equal(r.status, 413);
+    assert.equal(JSON.parse(r.body).errorCode, 'WCU_REQUEST_TOO_LARGE');
+    assert.equal(calls.setup.length, 0);
+  }
+
+  // Conditional precondition mismatch: target, backend, desktopTarget, computerUseEnabled all rejected before setup.
+  for (const [overrideCfg, body] of [
+    [{ ...cfg }, { expectedBackend: 'winrm', expectedTarget: '192.168.56.99' }],
+    [{ ...cfg }, { expectedBackend: 'hyperv', expectedTarget: '192.168.56.10' }],
+    [{ ...cfg, desktopTarget: 'quiet' }, { expectedBackend: 'winrm', expectedTarget: '192.168.56.10' }],
+    [{ ...cfg, computerUseEnabled: false }, { expectedBackend: 'winrm', expectedTarget: '192.168.56.10' }],
+  ]) {
+    cfg = overrideCfg;
+    const r = makeResponse();
+    await strictHandler(makeStreamPost(JSON.stringify(body)), r);
+    assert.equal(r.status, 409);
+    assert.deepEqual(JSON.parse(r.body), { ok: false, stage: 'precheck', errorCode: 'WCU_VM_TARGET_CHANGED', error: 'WCU_VM_TARGET_CHANGED' });
+  }
+  // Legacy empty {} also stops before setup when explicitly switched off VM or disabled.
+  for (const legacyOff of [{ ...cfg, desktopTarget: 'quiet' }, { ...cfg, computerUseEnabled: false }]) {
+    cfg = legacyOff;
+    const r = makeResponse();
+    await strictHandler(makeStreamPost('{}'), r);
+    assert.equal(r.status, 409);
+    assert.equal(JSON.parse(r.body).errorCode, 'WCU_VM_TARGET_CHANGED');
+  }
+  assert.equal(calls.setup.length, 0);
+
+  // Settings read failure fails closed with WCU_SETTINGS_UNAVAILABLE and zero raw leak.
+  cfg = { computerUseEnabled: true, desktopTarget: 'hyperv', vmBackend: 'winrm', remoteHost: '192.168.56.10', hypervVm: '', virtualboxVm: '' };
+  settingsShouldThrow = true;
+  {
+    const r = makeResponse();
+    await strictHandler(makeStreamPost(JSON.stringify({ expectedBackend: 'winrm', expectedTarget: '192.168.56.10' })), r);
+    assert.equal(r.status, 500);
+    assert.equal(JSON.parse(r.body).errorCode, 'WCU_SETTINGS_UNAVAILABLE');
+    assert.doesNotMatch(r.body, /Secret|dsh/);
+    assert.equal(calls.setup.length, 0);
+  }
+  settingsShouldThrow = false;
+
+  // Concurrent POST requests after async body read: second gets 409 WCU_VM_CONFIGURE_BUSY, zero double setup.
+  {
+    let releaseSetup;
+    nextSetup = () => new Promise(resolve => { releaseSetup = () => resolve({ ok: true, missing: null }); });
+    const r1 = makeResponse(), r2 = makeResponse();
+    const p1 = strictHandler(makeStreamPost(JSON.stringify({ expectedBackend: 'winrm', expectedTarget: '192.168.56.10' })), r1);
+    const p2 = strictHandler(makeStreamPost(JSON.stringify({ expectedBackend: 'winrm', expectedTarget: '192.168.56.10' })), r2);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(calls.setup.length, 1, 'Concurrent POST must not start setup twice');
+    releaseSetup();
+    await Promise.all([p1, p2]);
+    assert.deepEqual([r1.status, r2.status].sort((a, b) => a - b), [200, 409]);
+    const busyBody = JSON.parse(r1.status === 409 ? r1.body : r2.body);
+    assert.equal(busyBody.errorCode, 'WCU_VM_CONFIGURE_BUSY');
+  }
+
+  // Redacted setup failure: safe code only, zero IP/path/sentinel leakage in HTTP response.
+  nextSetup = async () => { throw new Error('WCU_REMOTE_TRUST: 10.99.88.77 C:\\Users\\Secret\\cred.xml'); };
+  {
+    const r = makeResponse();
+    await strictHandler(makeStreamPost(JSON.stringify({ expectedBackend: 'winrm', expectedTarget: '192.168.56.10' })), r);
+    assert.equal(r.status, 500);
+    const body = JSON.parse(r.body);
+    assert.deepEqual(body, { ok: false, stage: 'setup', errorCode: 'WCU_REMOTE_TRUST', error: 'WCU_REMOTE_TRUST' });
+    assert.doesNotMatch(r.body, /10\.99\.88\.77|Secret/);
+  }
+  nextSetup = async () => { throw new Error('WCU_PRIVATE_SENTINEL: 10.99.88.77'); };
+  {
+    const r = makeResponse();
+    await strictHandler(makeStreamPost(JSON.stringify({ expectedBackend: 'winrm', expectedTarget: '192.168.56.10' })), r);
+    assert.equal(r.status, 500);
+    const body = JSON.parse(r.body);
+    assert.deepEqual(body, { ok: false, stage: 'setup', errorCode: 'WCU_VM_CONFIGURE_FAILED', error: 'WCU_VM_CONFIGURE_FAILED' });
+    assert.doesNotMatch(r.body, /WCU_PRIVATE_SENTINEL|10\.99\.88\.77/);
+  }
+
+  // Drift during setup (success, error, cancel) must return 409 WCU_VM_TARGET_CHANGED, skip reconnect, and NOT record under new target.
+  for (const [label, fn, expectCredsSaved] of [
+    ['success', async () => { cfg = { ...cfg, remoteHost: '192.168.56.20' }; return { ok: true, missing: null }; }, true],
+    ['error', async () => { cfg = { ...cfg, remoteHost: '192.168.56.20' }; throw new Error('WCU_REMOTE_UNREACHABLE: 10.99.88.77'); }, false],
+    ['cancel', async () => { cfg = { ...cfg, remoteHost: '192.168.56.20' }; return { cancelled: true }; }, false],
+  ]) {
+    cfg = { computerUseEnabled: true, desktopTarget: 'hyperv', vmBackend: 'winrm', remoteHost: '192.168.56.10', hypervVm: '', virtualboxVm: '' };
+    const recBefore = recorded.length, reconBefore = calls.reconnect.length;
+    nextSetup = fn;
+    const r = makeResponse();
+    await strictHandler(makeStreamPost(JSON.stringify({ expectedBackend: 'winrm', expectedTarget: '192.168.56.10' })), r);
+    assert.equal(r.status, 409, `Expected 409 on target drift during setup (${label})`);
+    const body = JSON.parse(r.body);
+    assert.equal(body.errorCode, 'WCU_VM_TARGET_CHANGED');
+    assert.equal(Boolean(body.credentialsSaved), expectCredsSaved);
+    assert.equal(calls.reconnect.length, reconBefore);
+    assert.equal(recorded.length, recBefore, `Drifted ${label} must not record outcome onto changed target`);
+  }
+
+  // Settings read failure AFTER setup succeeded preserves credentialsSaved=true and does NOT masquerade as target changed.
+  cfg = { computerUseEnabled: true, desktopTarget: 'hyperv', vmBackend: 'winrm', remoteHost: '192.168.56.10', hypervVm: '', virtualboxVm: '' };
+  nextSetup = async () => { settingsShouldThrow = true; return { ok: true, missing: null }; };
+  {
+    const r = makeResponse();
+    await strictHandler(makeStreamPost(JSON.stringify({ expectedBackend: 'winrm', expectedTarget: '192.168.56.10' })), r);
+    settingsShouldThrow = false;
+    assert.equal(r.status, 500);
+    assert.deepEqual(JSON.parse(r.body), {
+      ok: false, stage: 'post-setup', errorCode: 'WCU_SETTINGS_UNAVAILABLE', error: 'WCU_SETTINGS_UNAVAILABLE', credentialsSaved: true,
+    });
+  }
+
+  // Reconnect failure after WinRM setup: stage='reconnect', credentialsSaved=true, zero raw leak.
+  nextSetup = async () => ({ ok: true, missing: null });
+  nextReconnect = async () => { throw new Error('bridge crash C:\\Users\\Secret\\host'); };
+  {
+    const r = makeResponse();
+    await strictHandler(makeStreamPost(JSON.stringify({ expectedBackend: 'winrm', expectedTarget: '192.168.56.10' })), r);
+    assert.equal(r.status, 500);
+    assert.deepEqual(JSON.parse(r.body), {
+      ok: false, stage: 'reconnect', errorCode: 'WCU_VM_RECONNECT_FAILED', credentialsSaved: true, error: 'WCU_VM_RECONNECT_FAILED',
+    });
+    assert.doesNotMatch(r.body, /Secret|bridge crash/);
+  }
+
+  // WSB reconnect failure and post-reconnect drift MUST NEVER report credentialsSaved.
+  cfg = { computerUseEnabled: true, desktopTarget: 'hyperv', vmBackend: 'wsb', remoteHost: '', hypervVm: '', virtualboxVm: '' };
+  {
+    const r = makeResponse();
+    await strictHandler(makeStreamPost(JSON.stringify({ expectedBackend: 'wsb' })), r);
+    assert.equal(r.status, 500);
+    const body = JSON.parse(r.body);
+    assert.equal(body.stage, 'reconnect');
+    assert.equal(body.credentialsSaved, undefined, 'WSB has no credentials and must never report credentialsSaved');
+  }
+  nextReconnect = async () => { cfg = { ...cfg, desktopTarget: 'quiet' }; };
+  {
+    const r = makeResponse();
+    await strictHandler(makeStreamPost(JSON.stringify({ expectedBackend: 'wsb' })), r);
+    assert.equal(r.status, 409);
+    const body = JSON.parse(r.body);
+    assert.equal(body.stage, 'post-reconnect');
+    assert.equal(body.errorCode, 'WCU_VM_TARGET_CHANGED');
+    assert.equal(body.credentialsSaved, undefined, 'WSB post-reconnect drift must never report credentialsSaved');
+  }
+
+  // makeConfigure timeout + env forwarding.
+  let seenEnv = null;
+  const fakeTimeoutConfigure = makeConfigure((_mode, _target, env) => {
+    seenEnv = env;
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => {
+      child.stdout.end();
+      child.stderr.end();
+      queueMicrotask(() => child.emit('close', null));
+    };
+    return child;
+  }, 'fallback error', 40);
+  await assert.rejects(
+    fakeTimeoutConfigure('192.168.56.10', { WCU_DSH_HOST: '1' }),
+    /WCU_VM_CONFIGURE_TIMEOUT/,
+  );
+  assert.equal(seenEnv?.WCU_DSH_HOST, '1');
+}
+
+console.log(JSON.stringify({ passed: true, interface: true, parseRemoteHost: true, routeProbe: true, routeSetup: true, conditionalPrecheckAndTimeout: true, platformProbe: process.platform === 'win32', relayLazyStart: true, relaySurvivedGuestExit: true }));

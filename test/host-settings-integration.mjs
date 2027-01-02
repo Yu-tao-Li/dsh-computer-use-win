@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
+import { Readable } from 'node:stream';
 const modules = process.argv[2];
 if (!modules) throw new Error('Pass the installed DSH node_modules directory');
 const require = createRequire(path.join(modules, '../package.json'));
@@ -113,6 +114,43 @@ try {
   assert.equal(browserResult.path,missingBrowser);
   assert.equal(browserResult.failure.reason,'notFound');
   await settings.update(entry.options.id,{browserPath:''});
+  // Issue #312: /api/hyperv reads the newly persisted settings immediately, before the 250 ms poll.
+  {
+    const hypervHandler = routes.get('/dsh-computer-use-win/api/hyperv');
+    assert.equal(typeof hypervHandler, 'function', 'Host must register /api/hyperv');
+    await settings.update(entry.options.id, { desktopTarget: 'hyperv', vmBackend: 'winrm', remoteHost: '192.168.56.20' });
+    const postStaleBackend = Readable.from([JSON.stringify({ expectedBackend: 'hyperv', expectedTarget: 'OldVM' })]);
+    postStaleBackend.method = 'POST';
+    postStaleBackend.url = '/dsh-computer-use-win/api/hyperv';
+    postStaleBackend.headers = { 'x-wcu-request': '1' };
+    let staleBackendRes;
+    await hypervHandler(postStaleBackend, {
+      writeHead(status) { staleBackendRes = { status }; },
+      end(body) { staleBackendRes.body = JSON.parse(body); },
+    });
+    assert.equal(staleBackendRes.status, 409, 'Immediate POST before 250 ms poll must see newly saved winrm backend');
+    assert.equal(staleBackendRes.body.errorCode, 'WCU_VM_TARGET_CHANGED');
+    const postStaleHost = Readable.from([JSON.stringify({ expectedBackend: 'winrm', expectedTarget: '192.168.56.10' })]);
+    postStaleHost.method = 'POST';
+    postStaleHost.url = '/dsh-computer-use-win/api/hyperv';
+    postStaleHost.headers = { 'x-wcu-request': '1' };
+    let staleHostRes;
+    await hypervHandler(postStaleHost, {
+      writeHead(status) { staleHostRes = { status }; },
+      end(body) { staleHostRes.body = JSON.parse(body); },
+    });
+    assert.equal(staleHostRes.status, 409, 'Immediate POST before 250 ms poll must see newly saved remoteHost');
+    assert.equal(staleHostRes.body.errorCode, 'WCU_VM_TARGET_CHANGED');
+    let probeImmediate;
+    await hypervHandler({ method: 'GET', url: '/dsh-computer-use-win/api/hyperv?backend=winrm', headers: { 'x-wcu-request': '1' } }, {
+      writeHead(status) { probeImmediate = { status }; },
+      end(body) { probeImmediate.body = JSON.parse(body); },
+    });
+    assert.equal(probeImmediate.status, 200);
+    assert.equal(probeImmediate.body.backend, 'winrm');
+    assert.equal(probeImmediate.body.details?.targetHost, '192.168.56.20', 'Immediate GET probe must read freshly saved remoteHost before poll');
+    await settings.update(entry.options.id, { desktopTarget: 'quiet', vmBackend: 'hyperv', remoteHost: '' });
+  }
   // #74: the overlay follows the DSH interface language, which the real settings
   // service exposes as the `locale` entry's preference; a change is announced
   // with settings/document-updated. No choice means the system locale.

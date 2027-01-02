@@ -8,7 +8,7 @@ import path from 'node:path';
 import { runFourLayerDoctor } from '../mcp/doctor.mjs';
 import {
   DESKTOP_VERSION_PATTERN, ISSUE_URL, browserExtensionDiagnostics, createDiagnosticsHandler, describeArgs, diagnosticsText, environmentSummary, exportDiagnostics,
-  dshCrashReports, dshLogDirs, installCallLog, makeRedactor, pluginLogLines, readInstallSpec, revealAndOpen, sanitizeBrowserExtensionDiagnostics, trustedRequest,
+  dshCrashReports, dshLogDirs, installCallLog, makeRedactor, pluginLogLines, readInstallSpec, revealAndOpen, sanitizeBrowserExtensionDiagnostics, sanitizeIsolatedDesktopDiagnostics, trustedRequest,
 } from '../mcp/diagnostics.mjs';
 
 assert.doesNotMatch(JSON.stringify(describeArgs({testCase:{values:{city:'private test input'}}})),/private test input/);
@@ -114,6 +114,74 @@ try {
   assert.ok(!saved.includes('unknownField') && !saved.includes('x.tgz'));
   assert.ok(saved.includes('crash-2026-11-18T01-59-00-000Z-host.log: source host, phase running, app DeepSeek Harness 0.2.2-rc.5\r\n  error: Error: dsh desktop host exited with 1: wincu failed at <path>'), 'A crash report, redacted like the log lines');
   assert.ok(saved.includes('\r\n  host: TypeError: boom\r\n'));
+
+  // Issue #312: unavailable bridge status note, isolated desktop section, local self-test note, and strict sentinel stripping.
+  const sanitizedIso = sanitizeIsolatedDesktopDiagnostics({
+    vmBackend: 'winrm',
+    targetConfigured: true,
+    credentialConfigured: false,
+    target: '192.168.1.20',
+    localProbe: {
+      available: true,
+      reason: null,
+      serviceRunning: true,
+      trustedHostsConfigured: true,
+      trustedHostMatched: false,
+      targetHost: '192.168.1.20',
+    },
+    lastConfigure: {
+      at: '2027-01-02T10:00:00.000Z',
+      backend: 'winrm',
+      stage: 'setup',
+      ok: false,
+      cancelled: false,
+      missing: 'WCU_REMOTE_TRUST: 10.99.88.77',
+      errorCode: 'WCU_PRIVATE_SENTINEL',
+      credentialsSaved: false,
+      rawError: 'C:\\Users\\Alice\\secret.xml',
+    },
+  });
+  assert.deepEqual(sanitizedIso, {
+    desktopTarget: 'hyperv',
+    vmBackend: 'winrm',
+    targetConfigured: true,
+    credentialConfigured: false,
+    localProbe: { available: true, reason: null, serviceRunning: true, trustedHostsConfigured: true, trustedHostMatched: false },
+    lastConfigure: { at: '2027-01-02T10:00:00.000Z', backend: 'winrm', stage: 'setup', ok: false, cancelled: false, credentialsSaved: false },
+  });
+  const isoExport = await exportDiagnostics({
+    version: '0.7.4',
+    settings: { ...facts.settings, desktopTarget: 'hyperv', vmBackend: 'winrm', remoteHost: '192.168.1.20' },
+    bridge: { configuredToolCount: 26, registeredToolCount: 26, state: 'unavailable' },
+    isolatedDesktop: {
+      vmBackend: 'winrm',
+      targetConfigured: true,
+      credentialConfigured: false,
+      lastConfigure: {
+        at: '2027-01-02T10:00:00.000Z',
+        backend: 'winrm',
+        stage: 'setup',
+        ok: false,
+        cancelled: false,
+        missing: null,
+        errorCode: 'WCU_HYPERV_READINESS_FAILED',
+        credentialsSaved: false,
+        extra: 'WCU_PRIVATE_SENTINEL',
+      },
+    },
+    outDir: out,
+    at: new Date(2027, 0, 2, 10, 0, 0),
+    selfTest: { ok: true, backend: { powershell: 'persistent' } },
+    facts: { system: {}, browsers: {}, logs: [], crashes: [] },
+  });
+  const isoText = await readFile(isoExport.file, 'utf8');
+  assert.ok(isoText.includes('"state": "unavailable"'), 'Do not forge connected when live status is absent');
+  assert.ok(isoText.includes('本次未取得实时连接状态，请结合工具注册数判断'));
+  assert.ok(isoText.includes('== 隔离桌面 / Isolated desktop =='));
+  assert.ok(isoText.includes('WCU_HYPERV_READINESS_FAILED'));
+  assert.ok(isoText.includes('本机自检仅检查宿主机本地进程，未连接虚拟机或远程 Windows 目标'));
+  assert.ok(!isoText.includes('192.168.1.20'), 'Remote host IP must not appear in diagnostics');
+  assert.ok(!isoText.includes('WCU_PRIVATE_SENTINEL'), 'Non-allowlisted sentinel must be stripped');
 
   const concurrent = await Promise.all([1, 2].map(() => exportDiagnostics({
     outDir: out, at: new Date(2026, 10, 18, 2, 3, 4),

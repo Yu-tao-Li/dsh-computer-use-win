@@ -301,6 +301,37 @@ try {
     assert.equal(wsbNotReady.layers[0].status, 'warn');
     assert.equal(wsbNotReady.layers[0].code, 'VM_NOT_CONFIGURED');
 
+    // 2f-winrm. WinRM local setup ready stays honest (local check only, factual stopped-service note,
+    // never warns or recommends relaxing TrustedHosts when trustedHostMatched === false).
+    for (const [locale, expectedSummary, expectedLocalNote, expectedStopped] of [
+      ['zh', '远程 Windows 本机配置已就绪（winrm）', '仅完成本机检查，未探测远端目标', '本机 WinRM 服务未运行'],
+      ['en', 'Remote Windows local setup ready (winrm)', 'local check only; remote target not probed', 'local WinRM service stopped'],
+    ]) {
+      const winrmLocal = await runFourLayerDoctor({
+        desktopBackend: {
+          bridgeState: 'connected',
+          registeredTools: 26,
+          uiaOk: true,
+          screenshotOk: true,
+          controlDirWritable: true,
+          desktopTarget: 'hyperv',
+          vmBackend: 'winrm',
+          vmTarget: '192.168.56.20',
+          vmConfigured: true,
+          trustedHostMatched: false,
+          winrmServiceRunning: false,
+        },
+        ...vmExtDisabledProbes,
+      }, { locale });
+      assert.equal(winrmLocal.overall, 'ok');
+      assert.equal(winrmLocal.layers[0].status, 'ok');
+      assert.equal(winrmLocal.layers[0].code, 'OK');
+      assert.equal(winrmLocal.layers[0].summary, expectedSummary);
+      assert.ok(winrmLocal.layers[0].detail.includes(expectedLocalNote));
+      assert.ok(winrmLocal.layers[0].detail.includes(expectedStopped));
+      assert.doesNotMatch(winrmLocal.layers[0].detail, /TrustedHosts/i);
+    }
+
     // 2g. Direct vmMode: true on Layer 2/3 works even without Layer 1 hyperv target
     const directVmL2 = await runFourLayerDoctor({
       desktopBackend: { bridgeState: 'connected', registeredTools: 26, uiaOk: true, screenshotOk: true, controlDirWritable: true },

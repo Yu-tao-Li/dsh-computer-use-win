@@ -2882,7 +2882,73 @@ app.whenReady().then(async()=>{
   await until("document.getElementById('wincu-page-vmBackend-winrm').checked&&!!document.getElementById('wincu-page-remoteHost')&&!document.querySelector('[data-wincu-hyperv-unavailable]')&&window.snapshot.value.vmBackend==='winrm'");
   assert.equal(await evaluate("document.querySelector('[data-wincu-hyperv-steps] [role=radiogroup]').getAttribute('aria-label')"),'连接方式');
   await evaluate("window.clickButton('配置连接')");
-  await until("document.querySelector('[data-wincu-hyperv-result]')?.textContent.startsWith('远程 Windows 的连接没有配置成功。 WCU_HYPERV_READINESS_FAILED')");
+  await until("document.querySelector('[data-wincu-hyperv-result]')?.textContent.includes('已建立远程 Windows 会话')&&document.querySelector('[data-wincu-hyperv-result]')?.textContent.includes('Hyper-V 无关')");
+  assert.equal(await evaluate("(li=>li.dataset.tone+'|'+[...li.parentNode.children].indexOf(li))(document.querySelector('[data-wincu-hyperv-steps] li[data-tone]'))"),'error|1');
+  // Issue #312: delayed save A -> B disables Configure until saved, avoids GET per keystroke, sends
+  // expectedBackend/expectedTarget precondition, discards late responses on target/external/toggle changes,
+  // and distinguishes reconnect/timeout/target-changed outcomes without claiming credentialsSaved for WSB.
+  {
+    await evaluate(`window.winrmPosts=[];window.winrmGets=0;
+      window.fakeFetch=call=>{
+        if(call.url==='/dsh-computer-use-win/api/hyperv?backend=winrm'&&call.method==='GET'){window.winrmGets++;return {status:200,body:{ok:true,backend:'winrm',available:true,reason:null,details:{serviceRunning:true}}};}
+        if(call.url==='/dsh-computer-use-win/api/hyperv'&&call.method==='POST'){window.winrmPosts.push(call.body);if(window.holdHypervPost)return new Promise(resolve=>{window.resolveHypervPost=resolve;});return {status:200,body:{ok:true}};}
+        return window.previousFetch(call);
+      };void 0`);
+    const getsBeforeType = await evaluate('window.winrmGets');
+    await evaluate("window.releaseSave=null;window.saveGate=new Promise(r=>{window.releaseSave=r;});window.setOverlayInput('remoteHost','192.168.56.20:5985');void 0");
+    assert.equal(await evaluate('window.winrmGets'), getsBeforeType, 'Typing remoteHost must not trigger GET probe per keystroke');
+    await evaluate("window.enterInput('remoteHost');void 0");
+    await until("document.getElementById('wincu-page-remoteHost').value==='192.168.56.20:5985'");
+    assert.equal(await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='配置连接').disabled"), true, 'Configure must stay disabled while A -> B save is pending');
+    assert.equal(await evaluate('window.winrmGets'), getsBeforeType, 'Pending unsaved remoteHost must not trigger GET probe early');
+    await evaluate("window.saveGate=null;window.releaseSave();void 0");
+    await until("window.snapshot.value.remoteHost==='192.168.56.20:5985'&&!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='配置连接').disabled");
+    await until(`window.winrmGets>${getsBeforeType}`);
+    await evaluate("window.clickButton('配置连接');void 0");
+    await until("document.querySelector('[data-wincu-hyperv-result]')?.textContent==='连接已配置，DSH 之后在那台 Windows 里操作。'");
+    assert.deepEqual(await evaluate('window.winrmPosts.at(-1)'), { expectedBackend: 'winrm', expectedTarget: '192.168.56.20:5985' });
+    // Late response after same-backend target change (B -> C) is discarded and never rendered under C.
+    await evaluate("window.holdHypervPost=true;window.clickButton('配置连接');void 0");
+    await until("!!window.resolveHypervPost");
+    await evaluate("window.setOverlayInput('remoteHost','192.168.56.30:5985');window.enterInput('remoteHost');void 0");
+    await until("window.snapshot.value.remoteHost==='192.168.56.30:5985'");
+    await evaluate("window.holdHypervPost=false;window.resolveHypervPost({status:200,body:{ok:true}});window.resolveHypervPost=null;void 0");
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-hyperv-result]')"), false, 'Late response for previous WinRM host must be discarded after target change');
+    // Late response after external snapshot update is also discarded.
+    await evaluate("window.holdHypervPost=true;window.clickButton('配置连接');void 0");
+    await until("!!window.resolveHypervPost");
+    await evaluate("window.snapshot={...window.snapshot,revision:window.snapshot.revision+1,value:{...window.snapshot.value,remoteHost:'192.168.56.40:5985'}};for(const fn of window.listeners)fn();void 0");
+    await until("document.getElementById('wincu-page-remoteHost').value==='192.168.56.40:5985'");
+    await evaluate("window.holdHypervPost=false;window.resolveHypervPost({status:200,body:{ok:true}});window.resolveHypervPost=null;void 0");
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-hyperv-result]')"), false, 'Late response must be discarded after external settings update');
+    // Reconnect failure, timeout, and 409 target-changed render distinct guidance for WinRM.
+    await evaluate("window.fakeFetch=call=>call.url==='/dsh-computer-use-win/api/hyperv'&&call.method==='POST'?{status:500,body:{ok:false,stage:'reconnect',credentialsSaved:true,errorCode:'WCU_VM_RECONNECT_FAILED',error:'WCU_VM_RECONNECT_FAILED'}}:window.previousFetch(call);window.clickButton('配置连接');void 0");
+    await until("document.querySelector('[data-wincu-hyperv-result]')?.textContent.includes('无需重复输入凭据')");
+    await evaluate("window.fakeFetch=call=>call.url==='/dsh-computer-use-win/api/hyperv'&&call.method==='POST'?{status:500,body:{ok:false,stage:'setup',errorCode:'WCU_VM_CONFIGURE_TIMEOUT',error:'WCU_VM_CONFIGURE_TIMEOUT'}}:window.previousFetch(call);window.clickButton('配置连接');void 0");
+    await until("document.querySelector('[data-wincu-hyperv-result]')?.textContent.includes('连接配置超时')");
+    await evaluate("window.fakeFetch=call=>call.url==='/dsh-computer-use-win/api/hyperv'&&call.method==='POST'?{status:409,body:{ok:false,stage:'precheck',errorCode:'WCU_VM_TARGET_CHANGED',error:'WCU_VM_TARGET_CHANGED'}}:window.previousFetch(call);window.clickButton('配置连接');void 0");
+    await until("document.querySelector('[data-wincu-hyperv-result]')?.textContent.includes('目标或模式已变更')");
+    // Desktop master toggle off cancels in-flight configure and discards late response.
+    await evaluate("window.holdHypervPost=true;window.fakeFetch=call=>call.url.startsWith('/dsh-computer-use-win/api/hyperv')?(call.method==='GET'?{status:200,body:{ok:true,backend:'winrm',available:true,reason:null,details:{serviceRunning:true}}}:new Promise(resolve=>{window.resolveHypervPost=resolve;})):window.previousFetch(call);window.clickButton('配置连接');void 0");
+    await until("!!window.resolveHypervPost");
+    await evaluate("document.getElementById('wincu-page-computerUseEnabled').click();void 0");
+    await until("window.snapshot.value.computerUseEnabled===false");
+    await evaluate("window.holdHypervPost=false;window.resolveHypervPost({status:200,body:{ok:true}});window.resolveHypervPost=null;void 0");
+    await evaluate("document.getElementById('wincu-page-computerUseEnabled').click();void 0");
+    await until("window.snapshot.value.computerUseEnabled===true");
+    assert.equal(await evaluate("!!document.querySelector('[data-wincu-hyperv-result]')"), false, 'Late response must not survive disabling desktop control');
+    // WSB reconnect failure must never claim credentials were saved.
+    await evaluate("window.fakeFetch=call=>call.url.startsWith('/dsh-computer-use-win/api/hyperv')?(call.method==='GET'?{status:200,body:{ok:true,backend:'wsb',available:true,reason:null}}:{status:500,body:{ok:false,stage:'reconnect',errorCode:'WCU_VM_RECONNECT_FAILED',error:'WCU_VM_RECONNECT_FAILED'}}):window.previousFetch(call);document.getElementById('wincu-page-vmBackend-wsb').click();void 0");
+    await until("window.snapshot.value.vmBackend==='wsb'");
+    await evaluate("window.clickButton('检查环境');void 0");
+    await until("document.querySelector('[data-wincu-hyperv-result]')?.textContent.includes('沙盒环境检查已通过')");
+    assert.equal(await evaluate("document.querySelector('[data-wincu-hyperv-result]')?.textContent.includes('凭据')"), false, 'WSB reconnect failure must never mention saved credentials');
+    // Restore WinRM ready state before capturing work-mode-vm-winrm.png.
+    await evaluate("window.fakeFetch=call=>call.url.startsWith('/dsh-computer-use-win/api/hyperv')?{status:200,body:{ok:true,backend:'winrm',available:true,reason:null,details:{serviceRunning:true}}}:window.previousFetch(call);document.getElementById('wincu-page-vmBackend-winrm').click();void 0");
+    await until("window.snapshot.value.vmBackend==='winrm'&&!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='配置连接').disabled");
+  }
   await evaluate("window.fakeFetch=call=>call.url.startsWith('/dsh-computer-use-win/api/hyperv')?{status:200,body:{ok:true}}:window.previousFetch(call);window.clickButton('配置连接')");
   await until("document.querySelector('[data-wincu-hyperv-result]')?.textContent==='连接已配置，DSH 之后在那台 Windows 里操作。'");
   await evaluate("document.querySelector('[data-wincu-hyperv-steps]').scrollIntoView({block:'start'})");
