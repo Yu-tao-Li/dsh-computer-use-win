@@ -1409,6 +1409,12 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
       : ` · 最近拦截 ${lastInterception.code || lastInterception.reason}${lastInterception.channel ? `(${lastInterception.channel})` : ''}`)
     : '';
   const vmNote = vmMode ? ` · VM ${vmBackend}${vmTarget ? `(${vmTarget})` : ''}` : '';
+  const winrmLocalNote = vmMode && vmBackend === 'winrm'
+    ? (isEn ? ' · local check only; remote target not probed' : ' · 仅完成本机检查，未探测远端目标')
+      + (raw.winrmServiceRunning === false
+        ? (isEn ? ' · local WinRM service stopped' : ' · 本机 WinRM 服务未运行')
+        : '')
+    : '';
   const registration = registeredTools === null ? '' : raw.lazyTools && registeredTools === 1
     ? (isEn ? 'One global entry, tools loaded on demand' : '全局已注册 1 个入口，工具按需加载')
     : (isEn ? `Globally registered tools: ${registeredTools}` : `全局已注册 ${registeredTools} 项工具`);
@@ -1421,10 +1427,12 @@ function evaluateLayer1DesktopBackend(raw, redact, context = {}) {
     code: 'OK',
     summary: raw.browserOnly
       ? (isEn ? 'Browser tools registered' : '浏览器工具已注册')
-      : vmMode
-        ? (isEn ? `VM desktop service ready (${vmBackend})` : `虚拟机桌面服务已就绪（${vmBackend}）`)
-        : (isEn ? 'Desktop service ready' : '桌面服务已就绪'),
-    detail: [registration, isEn ? `${privilegeLabel} privileges` : `${privilegeLabel}权限`].filter(Boolean).join(' · ') + vmNote + interceptNote,
+      : vmMode && vmBackend === 'winrm'
+        ? (isEn ? 'Remote Windows local setup ready (winrm)' : '远程 Windows 本机配置已就绪（winrm）')
+        : vmMode
+          ? (isEn ? `VM desktop service ready (${vmBackend})` : `虚拟机桌面服务已就绪（${vmBackend}）`)
+          : (isEn ? 'Desktop service ready' : '桌面服务已就绪'),
+    detail: [registration, isEn ? `${privilegeLabel} privileges` : `${privilegeLabel}权限`].filter(Boolean).join(' · ') + vmNote + winrmLocalNote + interceptNote,
     facts,
     fix: null,
   };

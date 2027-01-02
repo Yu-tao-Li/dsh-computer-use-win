@@ -565,12 +565,99 @@ const crashReportText = report => [
   ...['error', 'host', 'plugin'].flatMap(kind => (report[kind] ?? []).map(line => `  ${kind}: ${line}`)),
 ].join('\n');
 
+const VM_DIAG_BACKENDS = new Set(['hyperv', 'wsb', 'virtualbox', 'winrm']);
+const VM_DIAG_STAGES = new Set(['precheck', 'setup', 'reconnect', 'post-setup', 'post-reconnect']);
+const VM_DIAG_PROBE_REASONS = new Set([
+  'platform', 'home-edition', 'not-enabled', 'vmms-stopped', 'permission',
+  'winrm-missing', 'service-disabled', 'winrm-service-stopped', 'client-stopped',
+  'node-required', 'already-running',
+]);
+const VM_DIAG_VMMS_STATUSES = new Set(['Running', 'Stopped', 'Paused', 'StartPending', 'StopPending', 'Missing']);
+const ALLOWED_VM_CONFIGURE_CODES = new Set([
+  'WCU_INVALID_REQUEST', 'WCU_REQUEST_TOO_LARGE', 'WCU_VM_BACKEND_UNKNOWN',
+  'WCU_VM_CONFIGURE_BUSY', 'WCU_VM_TARGET_CHANGED', 'WCU_VM_CONFIGURE_TIMEOUT',
+  'WCU_VM_RECONNECT_FAILED', 'WCU_VM_CONFIGURE_FAILED', 'WCU_SETTINGS_UNAVAILABLE',
+  'WCU_HYPERV_UNAVAILABLE', 'WCU_HYPERV_PERMISSION', 'WCU_HYPERV_VM_UNAVAILABLE',
+  'WCU_HYPERV_NODE_REQUIRED', 'WCU_HYPERV_DESKTOP_REQUIRED', 'WCU_HYPERV_DESKTOP_LOCKED',
+  'WCU_HYPERV_VM_UNKNOWN', 'WCU_HYPERV_VM_REQUIRED', 'WCU_HYPERV_SIGNIN_FAILED',
+  'WCU_HYPERV_READINESS_FAILED', 'WCU_HYPERV_CONFIG_REQUIRED',
+  'WCU_REMOTE_UNREACHABLE', 'WCU_REMOTE_UNAVAILABLE', 'WCU_REMOTE_HOST_REQUIRED',
+  'WCU_REMOTE_TRUST', 'WCU_REMOTE_CLIENT', 'WCU_REMOTE_SIGNIN_FAILED', 'WCU_REMOTE_ACCESS_DENIED',
+  'WCU_VBOX_SERVICE_BUSY', 'WCU_VBOX_VM_REQUIRED', 'WCU_VBOX_ADDITIONS',
+  'WCU_VBOX_NOT_RUNNING', 'WCU_VBOX_SIGNIN', 'WCU_VBOX_VERSION', 'WCU_VBOX_UNAVAILABLE',
+  'WCU_WSB_HOME_EDITION', 'WCU_WSB_UNAVAILABLE', 'WCU_WSB_PLATFORM',
+  'WCU_WSB_NODE_REQUIRED', 'WCU_WSB_ALREADY_RUNNING',
+]);
+
+export function sanitizeVmConfigureCode(raw) {
+  return typeof raw === 'string' && ALLOWED_VM_CONFIGURE_CODES.has(raw) ? raw : null;
+}
+
+export function extractVmConfigureCode(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (ALLOWED_VM_CONFIGURE_CODES.has(trimmed)) return trimmed;
+  const match = trimmed.match(/^(WCU_[A-Z_]+)(?::|\s|$)/);
+  return match && ALLOWED_VM_CONFIGURE_CODES.has(match[1]) ? match[1] : null;
+}
+
+export function sanitizeIsolatedDesktopDiagnostics(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  if (!VM_DIAG_BACKENDS.has(raw.vmBackend)) return undefined;
+  const out = {
+    desktopTarget: 'hyperv',
+    vmBackend: raw.vmBackend,
+  };
+  if (typeof raw.targetConfigured === 'boolean') out.targetConfigured = raw.targetConfigured;
+  if (typeof raw.credentialConfigured === 'boolean' || raw.credentialConfigured === null) {
+    out.credentialConfigured = raw.credentialConfigured;
+  }
+  if (raw.localProbe && typeof raw.localProbe === 'object' && !Array.isArray(raw.localProbe)) {
+    const lp = {};
+    if (typeof raw.localProbe.available === 'boolean') lp.available = raw.localProbe.available;
+    if (raw.localProbe.reason === null || VM_DIAG_PROBE_REASONS.has(raw.localProbe.reason)) lp.reason = raw.localProbe.reason;
+    if (typeof raw.localProbe.serviceRunning === 'boolean') lp.serviceRunning = raw.localProbe.serviceRunning;
+    if (typeof raw.localProbe.trustedHostsConfigured === 'boolean') lp.trustedHostsConfigured = raw.localProbe.trustedHostsConfigured;
+    if (typeof raw.localProbe.trustedHostMatched === 'boolean' || raw.localProbe.trustedHostMatched === null) lp.trustedHostMatched = raw.localProbe.trustedHostMatched;
+    if (raw.localProbe.vmmsStatus === null || VM_DIAG_VMMS_STATUSES.has(raw.localProbe.vmmsStatus)) lp.vmmsStatus = raw.localProbe.vmmsStatus;
+    if (Object.keys(lp).length) out.localProbe = lp;
+  }
+  if (raw.lastConfigure && typeof raw.lastConfigure === 'object' && !Array.isArray(raw.lastConfigure)) {
+    const lc = {};
+    if (typeof raw.lastConfigure.at === 'string' && EXT_ISO_TIME.test(raw.lastConfigure.at)) lc.at = raw.lastConfigure.at;
+    if (VM_DIAG_BACKENDS.has(raw.lastConfigure.backend)) lc.backend = raw.lastConfigure.backend;
+    if (VM_DIAG_STAGES.has(raw.lastConfigure.stage)) lc.stage = raw.lastConfigure.stage;
+    if (typeof raw.lastConfigure.ok === 'boolean') lc.ok = raw.lastConfigure.ok;
+    if (typeof raw.lastConfigure.cancelled === 'boolean') lc.cancelled = raw.lastConfigure.cancelled;
+    if (raw.lastConfigure.missing === null) lc.missing = null;
+    else {
+      const safeMissing = sanitizeVmConfigureCode(raw.lastConfigure.missing);
+      if (safeMissing) lc.missing = safeMissing;
+    }
+    if (raw.lastConfigure.errorCode === null) lc.errorCode = null;
+    else {
+      const safeError = sanitizeVmConfigureCode(raw.lastConfigure.errorCode);
+      if (safeError) lc.errorCode = safeError;
+    }
+    if (typeof raw.lastConfigure.credentialsSaved === 'boolean') lc.credentialsSaved = raw.lastConfigure.credentialsSaved;
+    if (Object.keys(lc).length) out.lastConfigure = lc;
+  }
+  return out;
+}
+
 export function diagnosticsText(facts, { calls = [], logs = [], crashes = [], at = new Date() } = {}) {
   const oneLine = text => String(text ?? '').replace(/\s*\r?\n\s*/g, ' ');
   const section = (title, body) => ['', `== ${title} ==`, body];
   const callLines = calls.length
     ? calls.map(call => [call.at, call.tool, `${call.ms ?? '?'} ms`, call.ok ? 'ok' : `error: ${oneLine(call.error)}`, JSON.stringify(call.args ?? {})].join('  ')).join('\n')
     : '这次启动 DSH 后还没有电脑操控调用。/ No computer-use calls since DSH started.';
+  const isIsolatedMode = facts.settings?.desktopTarget === 'hyperv' || Boolean(facts.isolatedDesktop);
+  const bridgeNote = facts.bridge?.state === 'unavailable' && facts.bridge?.bridgeToolCount === undefined
+    ? '\n说明：本次未取得实时连接状态，请结合工具注册数判断。/ Note: Live connection status was not available for this report; check registeredToolCount alongside this field.'
+    : '';
+  const selfTestNote = isIsolatedMode
+    ? '\n说明：本机自检仅检查宿主机本地进程，未连接虚拟机或远程 Windows 目标。/ Note: Local self-test checks the host process only and does not connect to the VM or remote Windows target.'
+    : '';
   return [
     'dsh-computer-use-win 诊断信息 / diagnostics',
     `导出时间 / Exported: ${at.toISOString()} · 插件 / plugin ${facts.version}`,
@@ -578,9 +665,14 @@ export function diagnosticsText(facts, { calls = [], logs = [], crashes = [], at
     'Review the logs and errors before attaching this file. Tool input text is kept as its length; screenshots are excluded.',
     ...section('环境 / Environment', environmentSummary(facts)),
     ...section('设置 / Settings', JSON.stringify(facts.settings ?? {}, null, 2)),
-    ...(facts.bridge ? section('宿主 MCP 注册 / Host MCP registration', JSON.stringify(facts.bridge, null, 2)) : []),
+    ...(facts.isolatedDesktop ? section(
+      '隔离桌面 / Isolated desktop',
+      '说明：desktopTarget="hyperv" 是所有隔离桌面后端共用的内部键，实际后端见 vmBackend；隔离模式下本机浏览器扩展管道默认停用。/ Note: desktopTarget="hyperv" is the shared internal key for all isolated desktop backends (see vmBackend); the local browser extension pipe is inactive in isolated mode.\n'
+        + JSON.stringify(facts.isolatedDesktop, null, 2),
+    ) : []),
+    ...(facts.bridge ? section('宿主 MCP 注册 / Host MCP registration', JSON.stringify(facts.bridge, null, 2) + bridgeNote) : []),
     ...(facts.browserExtension ? section('浏览器扩展连接 / Browser extension', JSON.stringify(facts.browserExtension, null, 2)) : []),
-    ...section('自检 / Self-test', JSON.stringify(facts.selfTest ?? { ok: false, error: 'not run' }, null, 2)),
+    ...section('自检 / Self-test', JSON.stringify(facts.selfTest ?? { ok: false, error: 'not run' }, null, 2) + selfTestNote),
     ...section(`最近的电脑操控调用 / Recent computer-use calls (${calls.length})`, callLines),
     ...section(`DSH 日志里和本插件相关的行 / Plugin lines in the DSH log (${logs.length})`, logs.length ? logs.join('\n') : '没有找到。/ None found.'),
     ...section(`DSH 最近的崩溃报告 / Recent DSH crash reports (${crashes.length})`, crashes.length ? crashes.map(crashReportText).join('\n') : '没有找到。/ None found.'),
@@ -610,7 +702,7 @@ function diagnosticSettings(settings) {
 
 // Collects, writes and returns { file, fileName }. Settings keep their shape;
 // the banner text the user wrote is kept as its length.
-export async function exportDiagnostics({ version, settings = {}, calls = [], host, mcpClient, bridge, browserExtension, dshLocale, installSpec, serverPath, defaultBrowser, env = process.env, secrets = [], at = new Date(), outDir, selfTest, facts: given, saveAs = saveDiagnosticsAs } = {}) {
+export async function exportDiagnostics({ version, settings = {}, calls = [], host, mcpClient, bridge, browserExtension, isolatedDesktop, dshLocale, installSpec, serverPath, defaultBrowser, env = process.env, secrets = [], at = new Date(), outDir, selfTest, facts: given, saveAs = saveDiagnosticsAs } = {}) {
   const redact = makeRedactor({ secrets: [...secrets, env.WCU_APPROVAL_SECRET] });
   const [system,health] = await Promise.all([
     given?.system ?? systemFacts(),
@@ -618,7 +710,7 @@ export async function exportDiagnostics({ version, settings = {}, calls = [], ho
   ]);
   const installSource = !installSpec ? undefined : /^(?:file|link):/.test(installSpec) ? 'local' : /^(?:git|https?:|github:)/.test(installSpec) ? 'git' : 'registry';
   const facts = {
-    version, host, mcpClient, bridge, browserExtension: sanitizeBrowserExtensionDiagnostics(browserExtension), dshLocale, installSource, settings: diagnosticSettings(settings),
+    version, host, mcpClient, bridge, browserExtension: sanitizeBrowserExtensionDiagnostics(browserExtension), isolatedDesktop: sanitizeIsolatedDesktopDiagnostics(isolatedDesktop), dshLocale, installSource, settings: diagnosticSettings(settings),
     desktopVersions: host === 'DSH Desktop' ? system.desktopVersions : undefined,
     node: process.versions.node, electron: process.versions.electron, arch: process.arch, osRelease: `${os.type()} ${os.release()}`,
     windows: system.windows, powershell: system.powershell, pwsh: system.pwsh, screens: system.screens, systemDpi: system.systemDpi,

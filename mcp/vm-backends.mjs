@@ -314,16 +314,21 @@ function attachDiagnostics(backendId, probeResult, options = {}) {
   };
 }
 
-function makeConfigure(startFn, fallbackError = 'The VM connection could not be configured.') {
-  return target => new Promise((resolve, reject) => {
-    const worker = startFn('Configure', target);
+export function makeConfigure(startFn, fallbackError = 'The VM connection could not be configured.', timeoutMs = 85_000) {
+  return (target, env = process.env) => new Promise((resolve, reject) => {
+    const worker = startFn('Configure', target, env);
     let stdout = '', stderr = '';
-    const deadline = setTimeout(() => worker.kill(), 85_000);
+    let timedOut = false;
+    const deadline = setTimeout(() => { timedOut = true; worker.kill(); }, timeoutMs);
     worker.stdout.setEncoding('utf8').on('data', chunk => { stdout = (stdout + chunk).slice(-8192); });
     worker.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-2048); });
     worker.once('error', error => { clearTimeout(deadline); reject(error); });
     worker.once('close', code => {
       clearTimeout(deadline);
+      if (timedOut) {
+        reject(new Error('WCU_VM_CONFIGURE_TIMEOUT: Connection setup timed out.'));
+        return;
+      }
       if (code !== 0) { reject(new Error(stderr.trim() || fallbackError)); return; }
       try { resolve(normalizeVmConfigureResult(JSON.parse(stdout.trim().split(/\r?\n/).at(-1)))); }
       catch { reject(new Error('Windows did not return a connection result.')); }

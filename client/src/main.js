@@ -1414,7 +1414,7 @@ window.__ModuleLoader__.load({
     // A connection result names the setup step that fixes it: [message, step].
     const HYPERV_ISSUES={WCU_HYPERV_UNAVAILABLE:['hypervErrUnavailable',1],WCU_HYPERV_PERMISSION:['hypervErrPermission',2],WCU_HYPERV_VM_UNAVAILABLE:['hypervErrVmState',3],WCU_HYPERV_NODE_REQUIRED:['hypervMissingNode',3],
       WCU_HYPERV_DESKTOP_REQUIRED:['hypervMissingDesktop',4],WCU_HYPERV_DESKTOP_LOCKED:['hypervDesktopLocked',4],WCU_HYPERV_VM_UNKNOWN:['hypervErrVmUnknown',5],WCU_HYPERV_VM_REQUIRED:['hypervVmRequired',5],WCU_HYPERV_SIGNIN_FAILED:['hypervErrSignIn',6]};
-    const WINRM_ISSUES={WCU_REMOTE_UNREACHABLE:['winrmErrUnreachable',1],WCU_REMOTE_UNAVAILABLE:['winrmErrUnreachable',1],WCU_HYPERV_NODE_REQUIRED:['hypervMissingNodeRemote',2],WCU_HYPERV_DESKTOP_REQUIRED:['hypervMissingDesktopRemote',2],WCU_HYPERV_DESKTOP_LOCKED:['winrmDesktopLocked',2],
+    const WINRM_ISSUES={WCU_REMOTE_UNREACHABLE:['winrmErrUnreachable',1],WCU_REMOTE_UNAVAILABLE:['winrmErrUnreachable',1],WCU_HYPERV_NODE_REQUIRED:['hypervMissingNodeRemote',2],WCU_HYPERV_DESKTOP_REQUIRED:['hypervMissingDesktopRemote',2],WCU_HYPERV_DESKTOP_LOCKED:['winrmDesktopLocked',2],WCU_HYPERV_READINESS_FAILED:['winrmErrReadiness',2],
       WCU_REMOTE_HOST_REQUIRED:['winrmHostRequired',3],WCU_REMOTE_TRUST:['winrmErrTrust',4],WCU_REMOTE_CLIENT:['winrmErrClient',4],
       WCU_REMOTE_SIGNIN_FAILED:['winrmErrSignIn',5],WCU_REMOTE_ACCESS_DENIED:['winrmErrAccessDenied',5]};
     const VBOX_ISSUES={WCU_VBOX_SERVICE_BUSY:['vboxServiceBusy'],WCU_VBOX_VM_REQUIRED:['vboxChoose'],WCU_VBOX_ADDITIONS:['vboxAdditions'],WCU_VBOX_NOT_RUNNING:['vboxNotRunning'],WCU_VBOX_SIGNIN:['vboxSignIn'],WCU_HYPERV_DESKTOP_REQUIRED:['vboxDesktop'],WCU_HYPERV_DESKTOP_LOCKED:['vboxDesktopLocked'],WCU_HYPERV_NODE_REQUIRED:['vboxNode'],WCU_VBOX_VERSION:['vboxMissing'],WCU_VBOX_UNAVAILABLE:['vboxMissing']};
@@ -6676,6 +6676,7 @@ window.__ModuleLoader__.load({
         void probeInstallable().then(answer=>{if(live&&answer!==undefined)setInstallable(answer);});
         return ()=>{live=false;};
       },[view.updateCheck]);
+      const savedProbeTarget=view.vmBackend==='winrm'?saved.remoteHost:'';
       React.useEffect(()=>{
         if(!view.computerUseEnabled||view.desktopTarget!=='hyperv'){setVmProbes(cur=>Object.keys(cur).length?{}:cur);return;}
         const backend=view.vmBackend||'hyperv';
@@ -6684,7 +6685,17 @@ window.__ModuleLoader__.load({
           .then(({data})=>{if(!cancelled&&data)setVmProbes(prev=>({...prev,[backend]:{...data,backend:data.backend||backend}}));})
           .catch(()=>{if(!cancelled&&backend==='virtualbox')setVmProbes(prev=>({...prev,[backend]:{backend,ok:false}}));});
         return ()=>{cancelled=true;};
-      },[view.computerUseEnabled,view.desktopTarget,view.vmBackend,vmRefresh]);
+      },[view.computerUseEnabled,view.desktopTarget,view.vmBackend,savedProbeTarget,vmRefresh]);
+      const VM_SETTING_KEYS=['computerUseEnabled','desktopTarget','vmBackend','remoteHost','hypervVm','virtualboxVm'];
+      const activeVmIdentity=JSON.stringify([view.computerUseEnabled,view.desktopTarget,view.vmBackend,view.remoteHost,view.hypervVm,view.virtualboxVm]);
+      const lastVmIdentityRef=React.useRef(activeVmIdentity);
+      React.useEffect(()=>{
+        if(lastVmIdentityRef.current===activeVmIdentity)return;
+        lastVmIdentityRef.current=activeVmIdentity;
+        vmConfigureSeqRef.current++;
+        setHypervConfiguring(false);
+        setHypervMessage('');
+      },[activeVmIdentity]);
       const activeProbe=view.computerUseEnabled&&view.desktopTarget==='hyperv'&&vmProbes[view.vmBackend]?.backend===view.vmBackend?vmProbes[view.vmBackend]:null;
       // A typed value: the field shows it until it applies (Enter or leaving
       // the field) or Escape puts the stored value back.
@@ -6732,7 +6743,7 @@ window.__ModuleLoader__.load({
       // Work mode and its virtual machine. A machine still missing its name or
       // address is shown with its setup but not saved yet.
       const changeWork=patch=>{
-        if('vmBackend' in patch||'desktopTarget' in patch){vmConfigureSeqRef.current++;setHypervConfiguring(false);}
+        if('vmBackend' in patch||'desktopTarget' in patch||'remoteHost' in patch||'hypervVm' in patch||'virtualboxVm' in patch){vmConfigureSeqRef.current++;setHypervConfiguring(false);}
         setHypervMessage('');
         const base={...saved,...pending},choice={...held,...patch},next={...base,...choice};
         if(!vmReady(next)){setHeld(choice);return;}
@@ -6745,6 +6756,7 @@ window.__ModuleLoader__.load({
       // (saved while it was off), DSH works in Low disruption and the page
       // keeps the machine waiting for that field.
       const setComputerUse=on=>{
+        vmConfigureSeqRef.current++;setHypervConfiguring(false);setHypervMessage('');
         const base={...saved,...pending};
         if(on&&!vmReady(base)){setHeld(current=>({...current,desktopTarget:'hyperv'}));commit({computerUseEnabled:true,desktopTarget:'quiet'});return;}
         commit({computerUseEnabled:on});
@@ -6804,23 +6816,44 @@ window.__ModuleLoader__.load({
       // The result says which setup step to look at; Windows' own words stay
       // in the tooltip.
       const configureHyperv = async () => {
+        const backend=saved.vmBackend||'hyperv';
+        const expectedTarget=backend==='winrm'?String(saved.remoteHost??'').trim():backend==='virtualbox'?String(saved.virtualboxVm??'').trim():backend==='hyperv'?String(saved.hypervVm??'').trim():'';
+        const stillSameSelection=()=>{
+          const latestSaved={...defaults,...scope.getSnapshot().value};
+          latestSaved.desktopTarget=LEGACY_DESKTOP_TARGETS[latestSaved.desktopTarget]??latestSaved.desktopTarget;
+          const latestView=viewRef.current;
+          const targetOf=c=>backend==='winrm'?String(c.remoteHost??'').trim():backend==='virtualbox'?String(c.virtualboxVm??'').trim():backend==='hyperv'?String(c.hypervVm??'').trim():'';
+          return latestSaved.computerUseEnabled===true&&latestView.computerUseEnabled===true
+            &&latestSaved.desktopTarget==='hyperv'&&latestView.desktopTarget==='hyperv'
+            &&(latestSaved.vmBackend||'hyperv')===backend&&(latestView.vmBackend||'hyperv')===backend
+            &&targetOf(latestSaved)===expectedTarget&&targetOf(latestView)===expectedTarget;
+        };
+        if(!stillSameSelection()||VM_SETTING_KEYS.some(key=>key in pending||key in held)||(backend==='winrm'&&'remoteHost' in typed)||(backend==='hyperv'&&'hypervVm' in typed))return;
         const seq=++vmConfigureSeqRef.current;
         setHypervConfiguring(true);setHypervMessage('');
-        const backend=saved.vmBackend||'hyperv';
         const issues=backend==='virtualbox'?VBOX_ISSUES:backend==='winrm'?WINRM_ISSUES:backend==='wsb'?WSB_ISSUES:HYPERV_ISSUES;
         const readyKey=backend==='virtualbox'?'vboxReady':backend==='winrm'?'winrmReady':backend==='wsb'?'wsbReady':'hypervReady';
         const failedKey=backend==='virtualbox'?'vboxFailed':backend==='winrm'?'winrmFailed':backend==='wsb'?'wsbFailed':'hypervFailed';
         try {
-          const {status,data}=await requestJson('/dsh-computer-use-win/api/hyperv',{method:'POST',body:{},headers:{'x-wcu-request':'1'},timeoutMs:165000});
-          if(vmConfigureSeqRef.current!==seq)return;
+          const body={expectedBackend:backend,...(backend==='wsb'?{}:{expectedTarget})};
+          const {status,data}=await requestJson('/dsh-computer-use-win/api/hyperv',{method:'POST',body,headers:{'x-wcu-request':'1'},timeoutMs:165000});
+          if(vmConfigureSeqRef.current!==seq||!stillSameSelection())return;
           const detail=String(data?.error||'');
-          const missingCode=data?.ok?String(data.missing||(data.guestLocked?'WCU_HYPERV_DESKTOP_LOCKED':'')):String(detail.match(/^WCU_(?:HYPERV|REMOTE|WSB|VBOX)_[A-Z_]+/)?.[0]||'');
+          const codeFromPayload=typeof data?.errorCode==='string'?data.errorCode:'';
+          const missingCode=data?.ok
+            ?String(data.missing||(data.guestLocked?'WCU_HYPERV_DESKTOP_LOCKED':''))
+            :(codeFromPayload||String(detail.match(/^WCU_(?:HYPERV|REMOTE|WSB|VBOX|VM)_[A-Z_]+/)?.[0]||''));
           const issue=missingCode?issues[missingCode]:undefined;
+          const credsConfirmed=backend!=='wsb'&&data?.credentialsSaved===true;
           setHypervMessage(data?.cancelled?{text:t('reportCancelledConnection')}
             :data?.ok?(issue?{text:t(issue[0]),tone:'warning',step:issue[1]}:missingCode?{text:t(failedKey)+' ('+missingCode+')',tone:'warning'}:{text:t(readyKey),tone:'success'})
+            :missingCode==='WCU_VM_TARGET_CHANGED'?{text:t('vmConfigureTargetChanged'),tone:'warning'}
+            :missingCode==='WCU_SETTINGS_UNAVAILABLE'?{text:t(credsConfirmed?'vmSetupSettingsUnavailableSaved':'vmSetupSettingsUnavailable'),tone:'error',detail}
+            :data?.stage==='reconnect'?{text:t(backend==='wsb'?'wsbReconnectFailed':credsConfirmed?'vmReconnectFailed':'vmReconnectFailedUnconfirmed'),tone:'error',detail}
+            :missingCode==='WCU_VM_CONFIGURE_TIMEOUT'?{text:t('vmConfigureTimeout'),tone:'error',detail}
             :issue?{text:t(issue[0]),tone:'error',step:issue[1],detail}
             :{text:t(failedKey)+(detail?' '+detail:status===409?' '+t('hypervBusy'):''),tone:'error'});
-        } catch {if(vmConfigureSeqRef.current===seq)setHypervMessage({text:t(failedKey),tone:'error'});}
+        } catch {if(vmConfigureSeqRef.current===seq&&stillSameSelection())setHypervMessage({text:t(failedKey),tone:'error'});}
         finally {if(vmConfigureSeqRef.current===seq)setHypervConfiguring(false);}
       };
       // Check environment: the Python the setting selects, its packages and
@@ -7164,10 +7197,14 @@ window.__ModuleLoader__.load({
             const capKeys=capabilityKeysFor(view.vmBackend,activeProbe?.capabilities);
             const winrmWarning=view.vmBackend==='winrm'&&activeProbe&&(activeProbe.available===false||activeProbe.details?.serviceRunning===false||['winrm-service-stopped','client-stopped','service-disabled','winrm-missing'].includes(activeProbe.reason));
             const wsbBanner=view.vmBackend==='wsb'&&activeProbe&&(activeProbe.available===false||Boolean(activeProbe.reason));
-            const result=hypervMessage&&h('span',{role:'status','data-wincu-hyperv-result':hypervMessage.tone||'info','data-tone':hypervMessage.tone,'data-leaving':hypervMessage.leaving?'true':undefined,title:hypervMessage.detail||undefined},hypervMessage.text);
+            const targetField=view.vmBackend==='winrm'?'remoteHost':view.vmBackend==='hyperv'?'hypervVm':null;
+            const targetEditing=Boolean(targetField&&targetField in typed&&typed[targetField]!==String(view[targetField]??''));
+            const result=!targetEditing&&hypervMessage&&h('span',{role:'status','data-wincu-hyperv-result':hypervMessage.tone||'info','data-tone':hypervMessage.tone,'data-leaving':hypervMessage.leaving?'true':undefined,title:hypervMessage.detail||undefined},hypervMessage.text);
             const warnIcon=()=>h('span',{className:'wcu-warn-icon','aria-hidden':true},
               h('svg',{viewBox:'0 0 16 16'},h('path',{d:'M8 2.2 14.2 13H1.8L8 2.2ZM8 6.2v3.3M8 11.4h.01'})));
-            const stepTone=n=>hypervMessage&&hypervMessage.step===n?hypervMessage.tone:undefined;
+            const stepTone=n=>!targetEditing&&hypervMessage&&hypervMessage.step===n?hypervMessage.tone:undefined;
+            const vmKeysPending=VM_SETTING_KEYS.some(key=>key in pending||key in held);
+            const vmSelectionPending=vmKeysPending||saved.computerUseEnabled!==view.computerUseEnabled||saved.desktopTarget!==view.desktopTarget||saved.vmBackend!==view.vmBackend;
             return h('div',{className:'wcu-notice','data-wincu-hyperv-steps':true},
               h('div',{className:'wcu-segment wcu-vm-backends',role:'radiogroup','aria-label':t('vmBackend'),style:{marginBottom:'6px'}},
                 ...[['hyperv','vmBackendHyperv'],['wsb','vmBackendWsb'],['virtualbox','vmBackendVirtualBox'],['winrm','vmBackendWinrm']].map(([value,label])=>h('label',{key:value,title:t(label)},
@@ -7204,7 +7241,7 @@ window.__ModuleLoader__.load({
                     :!activeProbe.ok?t(VBOX_ISSUES[String(activeProbe.error||'').match(/^WCU_VBOX_[A-Z_]+/)?.[0]]?.[0]||'vboxProbeFailed')
                     :!activeProbe.available?t('vboxMissing'):!activeProbe.machines?.length?t('vboxEmpty'):''),
                   button(hypervConfiguring?'hypervConfiguring':'hypervConfigure',{className:'wcu-small',
-                    disabled:desktopDisabled||hypervConfiguring||saved.desktopTarget!=='hyperv'||saved.vmBackend!=='virtualbox'||saved.virtualboxVm!==view.virtualboxVm||!activeProbe?.machines?.some(vm=>vm.id===saved.virtualboxVm),
+                    disabled:desktopDisabled||hypervConfiguring||vmSelectionPending||saved.desktopTarget!=='hyperv'||saved.vmBackend!=='virtualbox'||saved.virtualboxVm!==view.virtualboxVm||!activeProbe?.machines?.some(vm=>vm.id===saved.virtualboxVm),
                     onClick:configureHyperv}),result)
                 :view.vmBackend==='winrm'
                 ?h('ol',null,...[1,2,3,4,5].map(n=>h('li',{key:n,'data-tone':stepTone(n)},t('winrmStep'+n),
@@ -7212,16 +7249,16 @@ window.__ModuleLoader__.load({
                   n===3&&h('input',{className:'wcu-control',id:idPrefix+'-remoteHost','aria-label':t('remoteHost'),placeholder:t('remoteHostExample'),type:'text',maxLength:255,disabled:desktopDisabled,...typedProps('remoteHost',()=>applyVmField('remoteHost'))}),
                   n===4&&(winrmHostCommand?h('span',{className:'wcu-address'},h('code',null,winrmHostCommand),h(CopyButton,{text:winrmHostCommand,t})):h('span',{className:'wcu-hint'},t('winrmHostRequired'))),
                   n===5&&h('div',{className:'wcu-hyperv-action'},
-                    button(hypervConfiguring?'hypervConfiguring':'hypervConfigure',{className:'wcu-small',disabled:desktopDisabled||hypervConfiguring||saved.desktopTarget!=='hyperv'||saved.vmBackend!=='winrm'||!saved.remoteHost||'remoteHost' in typed,onClick:configureHyperv}),result))))
+                    button(hypervConfiguring?'hypervConfiguring':'hypervConfigure',{className:'wcu-small',disabled:desktopDisabled||hypervConfiguring||vmSelectionPending||saved.desktopTarget!=='hyperv'||saved.vmBackend!=='winrm'||!saved.remoteHost||saved.remoteHost!==view.remoteHost||'remoteHost' in typed,onClick:configureHyperv}),result))))
                 :view.vmBackend==='wsb'
                   ?h('ol',null,...[1,2,3].map(n=>h('li',{key:n,'data-tone':stepTone(n)},t('wsbStep'+n),
                     n===3&&h('div',{className:'wcu-hyperv-action'},
-                      button(hypervConfiguring?'hypervConfiguring':'wsbConfigure',{className:'wcu-small',disabled:desktopDisabled||hypervConfiguring||saved.desktopTarget!=='hyperv'||saved.vmBackend!=='wsb',onClick:configureHyperv}),result))))
+                      button(hypervConfiguring?'hypervConfiguring':'wsbConfigure',{className:'wcu-small',disabled:desktopDisabled||hypervConfiguring||vmSelectionPending||saved.desktopTarget!=='hyperv'||saved.vmBackend!=='wsb',onClick:configureHyperv}),result))))
                 :h('ol',null,...[1,2,3,4,5,6].map(n=>h('li',{key:n,'data-tone':stepTone(n)},t('hypervStep'+n),
                   n===2&&h('span',{className:'wcu-address'},h('code',null,HYPERV_GROUP_COMMAND),h(CopyButton,{text:HYPERV_GROUP_COMMAND,t})),
                   n===5&&h('input',{className:'wcu-control',id:idPrefix+'-hypervVm','aria-label':t('hypervVm'),placeholder:t('hypervVm'),type:'text',maxLength:120,disabled:desktopDisabled,...typedProps('hypervVm',()=>applyVmField('hypervVm'))}),
                   n===6&&h('div',{className:'wcu-hyperv-action'},
-                    button(hypervConfiguring?'hypervConfiguring':'hypervConfigure',{className:'wcu-small',disabled:desktopDisabled||hypervConfiguring||saved.desktopTarget!=='hyperv'||saved.vmBackend!=='hyperv'||!saved.hypervVm||'hypervVm' in typed,onClick:configureHyperv}),result)))));
+                    button(hypervConfiguring?'hypervConfiguring':'hypervConfigure',{className:'wcu-small',disabled:desktopDisabled||hypervConfiguring||vmSelectionPending||saved.desktopTarget!=='hyperv'||saved.vmBackend!=='hyperv'||!saved.hypervVm||saved.hypervVm!==view.hypervVm||'hypervVm' in typed,onClick:configureHyperv}),result)))));
           })())),
         // 3. Web pages: the two browsers DSH can use, each in its own box.
         // The connected personal browser is preferred. The dedicated browser
